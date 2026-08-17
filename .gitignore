@@ -216,3 +216,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# mystery_quant runtime data
+data/
+outputs/
+tests/
+
+AGENTS.MD
+ai员工python编码规范.md
+mystery_quant-项目结构规划.md

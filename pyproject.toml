@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mystery-quant"
+version = "0.1.0"
+description = "A-share quantitative stock selection research project."
+requires-python = ">=3.11"
+dependencies = [
+    "pandas",
+    "tushare",
+    "pydantic",
+    "pydantic-settings",
+    "pyyaml",
+    "typer",
+]
+
+[project.optional-dependencies]
+dev = [
+    "mypy",
+    "pre-commit",
+    "pytest",
+    "pytest-cov",
+    "ruff",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+src = ["src"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "T20", "RUF"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+
+[tool.pytest.ini_options]
+addopts = "--cov=mystery_quant --cov-report=term-missing"
+testpaths = ["tests"]

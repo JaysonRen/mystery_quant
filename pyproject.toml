@@ -8,8 +8,11 @@ version = "0.1.0"
 description = "A-share quantitative stock selection research project."
 requires-python = ">=3.11"
 dependencies = [
-    "pandas",
+    "duckdb>=1.0,<2.0",
+    "numpy>=1.26,<2.3",
+    "pandas>=2.2",
     "tushare",
+    "tzdata>=2024.1",
     "pydantic",
     "pydantic-settings",
     "pyyaml",
@@ -19,11 +22,15 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "mypy",
+    "pandas-stubs",
     "pre-commit",
     "pytest",
     "pytest-cov",
     "ruff",
 ]
+
+[project.scripts]
+mystery-quant = "mystery_quant.cli.main:app"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -34,6 +41,7 @@ src = ["src"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "T20", "RUF"]
+ignore = ["RUF002", "RUF003"]
 
 [tool.mypy]
 python_version = "3.11"

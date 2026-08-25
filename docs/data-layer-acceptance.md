@@ -1,0 +1,89 @@
+# Raw-only 数据层验收计划
+
+本文定义 raw-only 数据层的验收口径，不把旧数据库中的表、行数、质量问题或 readiness 结果带入新库。当前文档只描述目标 schema、运行规则和待执行证据；在真实回补完成前，不宣称数据已成功或 readiness 已通过。
+
+## 1. 目标范围
+
+新活动库只允许存在以下表：
+
+| 层 | 表 |
+| --- | --- |
+| raw | `raw.stock_basic` |
+| raw | `raw.stock_daily` |
+| raw | `raw.stock_daily_basic` |
+| raw | `raw.stock_adj_factor` |
+| raw | `raw.stock_st` |
+| raw | `raw.stock_suspend` |
+| raw | `raw.stock_limit` |
+| raw | `raw.stock_factor_pro` |
+| meta | `meta.sync_run` |
+| meta | `meta.sync_checkpoint` |
+| meta | `meta.dataset_partition_observation` |
+
+`core` 表、申万分类/成分、指数权重、过滤证据、字段 provenance、coverage、quality issue、repair 和供应商差异修复表均不属于新库。旧活动库不会被原地清理，必须在备份校验后通过临时库构建和原子替换完成切换。
+
+## 2. Schema 合同
+
+- raw 表只保存接口显式请求的源字段和组成主键所需的键。
+- raw 业务主键至少包含 `ts_code` 和日期字段；`stock_basic` 使用 `snapshot_date`，`stock_suspend` 另包含 `suspend_type`。
+- 除主键外的源字段全部允许 `NULL`，不做数值范围、有限性、复权因子存在性、字段完整性、交易日密度或 BSE/ST 状态校验。
+- 不写 `retrieved_at`、`source_api`、`schema_version`、`available_date`、过滤字段、派生字段或本地 provenance 字段。
+- 未登记的供应商扩展字段不自动改变 schema；显式请求字段清单是每个接口的 schema 权威来源。
+
+## 3. 同步合同
+
+默认历史范围为 `20160101` 至 `20260821`，命令支持 `--start-date` 和 `--end-date`。同步器按自然日遍历范围；接口若在 `20160101` 前没有可用数据，以首次取得非空响应的日期作为有效起点，不生成伪造行。
+
+同步会读取 `meta.sync_checkpoint`：完整日期从下一日继续，分页中断从已提交页的 `last_success_cursor` 继续。每次供应商调用（包括空响应、异常和重试）均执行请求间隔；写入只持有短事务。CLI 可用 `--request-interval` 覆盖运行时节流，`rebuild-raw --validate-only` 只验收临时库而不替换活动库。
+
+完整页继续请求；只有端点明确允许时短页才终止。供应商忽略游标造成重复页时记录 `pagination_failure`，不会把截断页误判为完成。checkpoint 的恢复范围固定为 `(dataset, scope='all')`，已完成日期不重复请求。
+
+空响应、空字段和覆盖不完整属于正常 raw 观测：
+
+- 空响应写入 `empty_confirmed` 分区观测，并推进该日期的 checkpoint。
+- 有数据响应写入 raw 表和 `rows_observed` 分区观测，并推进 checkpoint。
+- 缺少非键源字段时写入 `NULL`。
+- BSE、ST 和其他供应商返回行全部保留。
+- 分页成功页立即入库；后续分页失败时保留已写入页，并记录失败运行。
+
+以下情况才阻断当前接口运行：
+
+- 接口明确返回失败或重试耗尽；
+- 响应不是约定的表格类型；
+- 分页游标、页码或响应协议失败；
+- 行无法组成完整主键，或主键值为空。
+
+## 4. `stock_basic` 快照
+
+`stock_basic` 不支持历史状态回溯。全量回补只在 `snapshot_date=20260821` 请求一次；供应商返回的所有代码行按 raw 合同保留。该快照不能被解释为 2016 年以来的历史股票池。
+
+## 5. 审计与 readiness
+
+`meta.sync_run` 记录每个接口运行的状态、请求范围、计数和脱敏失败分类；`meta.sync_checkpoint` 记录接口和日期范围断点；`meta.dataset_partition_observation` 记录每个接口日期分区的行数和观测状态。
+
+readiness 按每个数据集最新的 `sync_run` 检查明确失败状态。最新失败运行为错误；空响应、空字段、无业务行、未执行或覆盖不完整只作为提示，退出状态保持成功；空库和 schema 不匹配也只给 warning。readiness 不检查旧 quality issue、coverage、过滤、因子完整性、交易日历或 realtime。
+
+## 6. 重建与回补验收顺序
+
+1. 对现有 `data/market.duckdb` 创建独立备份，独立校验文件大小和 SHA-256。
+2. 在临时 DuckDB 创建全新 raw-only schema，确认旧 core 表、旧业务行和旧派生字段没有迁移。
+3. 使用 fake SDK 和临时库验证空响应成功、非键字段缺失、NULL 覆盖、BSE/ST 保留、主键缺失失败、分页部分成功、接口异常失败、日期范围和末日快照。
+4. 校验新库的表清单、字段清单、可空性和主键定义。
+5. 离线门禁全绿后，在临时库执行 `20260820` 至 `20260821` 的真实验收，使用 `--validate-only`，不得替换旧活动库。
+6. 两日验收中 `stock_basic` 和七个日期接口均无明确失败，且 schema、主键、WAL、checkpoint、partition 审计完整后，才执行 `20160101` 至 `20260821` 的全量 raw 回补。
+7. 全量完成后核对表清单、字段清单、主键、最新运行状态、分区观测、checkpoint 和 WAL；任何失败均不替换旧活动库。
+8. 全部接口成功且验收证据完整后，执行 `CHECKPOINT`、关闭连接并校验 WAL，在活动库写锁下原子替换主文件和 sidecar；没有活动库时直接安装临时库。
+9. 任一重建或恢复失败都清理临时数据库、WAL 和锁文件；显式 `--resume-path` 失败产物也不得保留，旧活动库及其 sidecar 必须保持可恢复。
+
+## 7. 验收命令
+
+```text
+uv run --no-sync ruff check .
+uv run --no-sync ruff format --check .
+uv run --no-sync mypy src
+uv run --no-sync pytest
+uv run --no-sync mystery-quant data check-readiness
+uv run --no-sync mystery-quant data rebuild-raw --start-date 20260820 --end-date 20260821 --validate-only
+```
+
+真实回补前的离线测试通过不等于供应商数据已成功；文档、日志和命令输出不得用 fake 结果替代真实运行证据。

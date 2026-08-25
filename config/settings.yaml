@@ -1,3 +1,11 @@
-# Non-sensitive project defaults. Secrets belong in the root .env file.
+# 非敏感默认配置；真实密钥只允许放在根目录 .env。
 timezone: Asia/Shanghai
-db_path: data/market.db
+db_path: data/market.duckdb
+backup_dir: data/backups/market
+initial_backfill_date: 2016-01-01
+final_backfill_date: 2026-08-21
+request_timeout_seconds: 30
+max_retries: 3
+backoff_base_seconds: 1
+backoff_max_seconds: 30
+request_interval_seconds: 0.5

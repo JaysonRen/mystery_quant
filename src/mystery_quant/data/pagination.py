@@ -190,7 +190,7 @@ class _PageRunner:
                     partition_date,
                     run_id,
                     received + len(page.frame.index),
-                    written + len(page.frame.index),
+                    written,
                     None if page.complete else str(page.next_offset),
                     page.complete,
                 )
@@ -217,15 +217,15 @@ class _PageRunner:
         complete: bool,
     ) -> int:
         with self.storage.connect() as connection, transaction(connection):
-            written = self.storage.upsert_frame(connection, dataset, page)
+            page_written = self.storage.upsert_frame(connection, dataset, page)
             if complete:
-                row = (dataset, partition_date, run_id, rows_received, rows_written,
+                row = (dataset, partition_date, run_id, rows_received, rows_written + page_written,
                        OBSERVATION_ROWS_OBSERVED, self.now())  # fmt: skip
                 write_partition_observation(connection, row)
             write_checkpoint(
                 connection, (dataset, SCOPE_ALL, partition_date, cursor, run_id, self.now())
             )
-        return written
+        return page_written
 
     def _finish_partition(
         self,

@@ -464,15 +464,11 @@ class RawHistorySynchronizer:
             resume=resume,
         )
         results = [snapshot]
-        if snapshot.status == STATUS_FAILED:
-            return RawHistoryResult(STATUS_FAILED, tuple(results))
         for endpoint in build_date_endpoints(self.fetcher):
             result = self.synchronizer.sync_date_endpoint(
                 endpoint, start_date, end_date, resume=resume
             )
             results.append(result)
-            if result.status == STATUS_FAILED:
-                break
         status = (
             STATUS_FAILED
             if any(item.status == STATUS_FAILED for item in results)

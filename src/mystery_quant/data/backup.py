@@ -82,7 +82,7 @@ class DuckDBBackupService:
         kind: str = "daily",
         created_at: datetime | None = None,
     ) -> BackupResult:
-        """生成一致性备份，不自动清理已有备份。"""
+        """生成一致性备份并执行已配置的保留策略。"""
         _validate_kind(kind)
         timestamp = _normalize_datetime(created_at, self.timezone)
         self.backup_dir.mkdir(parents=True, exist_ok=True)
@@ -96,6 +96,7 @@ class DuckDBBackupService:
                 _fsync_file(temporary_path / _DATABASE_NAME)
                 _fsync_file(temporary_path / _MANIFEST_NAME)
                 temporary_path.replace(final_path)
+                self._prune_locked(protected_path=final_path)
         except BackupError:
             raise
         except Exception as exc:
@@ -184,12 +185,22 @@ class DuckDBBackupService:
             return base
         return self.backup_dir / f"{kind}-{stamp}-{uuid4().hex[:8]}"
 
-    def _prune_locked(self) -> tuple[Path, ...]:
+    def _prune_locked(self, *, protected_path: Path | None = None) -> tuple[Path, ...]:
         """在已经持有写锁时执行安全的日/月保留清理。"""
         removed: list[Path] = []
         for kind, limit in _RETENTION_LIMITS.items():
             artifacts = self._artifacts(kind)
-            for artifact, _ in artifacts[limit:]:
+            protected = [artifact for artifact, _ in artifacts if artifact == protected_path]
+            retained = (
+                protected
+                + [artifact for artifact, _ in artifacts if artifact != protected_path][
+                    : limit - len(protected)
+                ]
+            )
+            retained_paths = set(retained)
+            for artifact, _ in artifacts:
+                if artifact in retained_paths:
+                    continue
                 if artifact.parent != self.backup_dir:
                     continue
                 shutil.rmtree(artifact)

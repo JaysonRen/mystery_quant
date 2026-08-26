@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import call, patch
 
@@ -27,9 +27,13 @@ from mystery_quant.data.backup import BackupError, DuckDBBackupService
 from mystery_quant.data.exceptions import DataError, SyncError
 from mystery_quant.data.fetcher import DateRequest, TushareFetcher
 from mystery_quant.data.lock import LockError, SingleWriterLock
-from mystery_quant.data.raw_sync import DateEndpoint, RawSynchronizer
+from mystery_quant.data.raw_sync import DateEndpoint, RawHistorySynchronizer, RawSynchronizer
 from mystery_quant.data.readiness import ReadinessChecker
-from mystery_quant.data.rebuild import RawDatabaseRebuilder, RawRebuildError
+from mystery_quant.data.rebuild import (
+    RawDatabaseRebuilder,
+    RawRebuildError,
+    list_rebuild_artifacts,
+)
 from mystery_quant.data.schemas import TABLE_SCHEMAS, get_table_schema
 from mystery_quant.data.storage import (
     DuckDBStorage,
@@ -63,6 +67,10 @@ def _daily_frame(trade_date: date = date(2020, 1, 2)) -> pd.DataFrame:
         ],
         columns=list(schema.column_names),
     )
+
+
+def _duplicate_daily_frame() -> pd.DataFrame:
+    return pd.concat([_daily_frame(), _daily_frame()], ignore_index=True)
 
 
 def test_date_checkpoint_resumes_from_next_partition(storage, test_settings) -> None:
@@ -132,9 +140,35 @@ def test_page_checkpoint_resumes_at_last_successful_offset(storage, test_setting
     assert observation == ("rows_observed",)
 
 
+def test_sync_all_continues_after_a_failed_endpoint(storage, test_settings) -> None:
+    endpoint_names = [
+        "daily",
+        "daily_basic",
+        "adj_factor",
+        "stock_st",
+        "suspend_d",
+        "stk_limit",
+        "stk_factor_pro",
+    ]
+    client = FakeTushareClient(
+        {
+            "stock_basic": [RuntimeError("provider down")],
+            **{name: [pd.DataFrame()] for name in endpoint_names},
+        }
+    )
+    history = RawHistorySynchronizer(
+        RawSynchronizer(storage, test_settings), TushareFetcher(client)
+    ).sync_all(date(2020, 1, 2), date(2020, 1, 2))
+
+    assert history.status == STATUS_FAILED
+    assert len(history.results) == 8
+    assert history.results[0].status == STATUS_FAILED
+    assert all(result.status == STATUS_SUCCEEDED for result in history.results[1:])
+    assert [name for name, _ in client.calls] == ["stock_basic", *endpoint_names]
+
+
 def test_readiness_failure_is_cleared_by_a_later_success(storage, test_settings) -> None:
-    invalid = _daily_frame()
-    invalid.loc[0, "ts_code"] = None
+    invalid = _duplicate_daily_frame()
     client = FakeTushareClient({"daily": [invalid, _daily_frame()]})
     endpoint = DateEndpoint(STOCK_DAILY_DATASET, 2, TushareFetcher(client).fetch_daily)
     synchronizer = RawSynchronizer(storage, test_settings)
@@ -151,7 +185,7 @@ def test_readiness_failure_is_cleared_by_a_later_success(storage, test_settings)
 
 
 def test_readiness_blocks_when_the_latest_run_fails(storage, test_settings) -> None:
-    invalid = _daily_frame().assign(ts_code=None)
+    invalid = _duplicate_daily_frame()
     client = FakeTushareClient({"daily": [invalid, _daily_frame(), invalid]})
     endpoint = DateEndpoint(
         STOCK_DAILY_DATASET, 2, TushareFetcher(client).fetch_daily, short_page_is_final=True
@@ -292,6 +326,33 @@ def test_backup_restore_removes_target_wal_and_preserves_checksum(storage, test_
     assert backup_service.verify_backup(backup.path) == backup.sha256
 
 
+def test_backup_prunes_daily_and_monthly_artifacts(storage, test_settings) -> None:
+    backup_service = DuckDBBackupService(
+        storage.db_path,
+        test_settings.backup_dir,
+        timezone=test_settings.timezone,
+    )
+    for offset in range(8):
+        backup_service.create_backup(
+            kind="daily",
+            created_at=datetime(2026, 1, 1) + timedelta(days=offset),
+        )
+    for offset in range(4):
+        backup_service.create_backup(
+            kind="monthly",
+            created_at=datetime(2026, 1, 1) + timedelta(days=offset),
+        )
+
+    old_backup = backup_service.create_backup(
+        kind="daily",
+        created_at=datetime(2025, 1, 1),
+    )
+
+    assert len(list(test_settings.backup_dir.glob("daily-*"))) == 7
+    assert len(list(test_settings.backup_dir.glob("monthly-*"))) == 3
+    assert old_backup.path.is_dir()
+
+
 def test_restore_failure_does_not_replace_active_database(storage, test_settings) -> None:
     backup_service = DuckDBBackupService(
         storage.db_path,
@@ -362,7 +423,7 @@ def test_rebuild_installs_when_activity_database_is_missing(test_settings) -> No
 def test_failed_rebuild_does_not_replace_activity_database(storage, test_settings) -> None:
     with storage.connect() as connection, transaction(connection):
         storage.upsert_frame(connection, STOCK_DAILY_DATASET, _daily_frame())
-    client = FakeTushareClient({"daily": [_daily_frame().assign(ts_code=None)]})
+    client = FakeTushareClient({"daily": [_duplicate_daily_frame()]})
 
     with pytest.raises(RawRebuildError):
         RawDatabaseRebuilder(test_settings).rebuild(
@@ -376,7 +437,7 @@ def test_failed_rebuild_does_not_replace_activity_database(storage, test_setting
 
 
 def test_failed_rebuild_cleans_auto_and_explicit_resume_artifacts(test_settings) -> None:
-    invalid = _daily_frame().assign(ts_code=None)
+    invalid = _duplicate_daily_frame()
     failing_fetcher = TushareFetcher(FakeTushareClient({"daily": [invalid]}))
     rebuilder = RawDatabaseRebuilder(test_settings)
 
@@ -396,6 +457,20 @@ def test_failed_rebuild_cleans_auto_and_explicit_resume_artifacts(test_settings)
     assert not resume_path.exists()
     assert not database_wal_path(resume_path).exists()
     assert not resume_path.with_name(resume_path.name + ".write.lock").exists()
+
+
+def test_rebuild_artifact_inventory_is_read_only(test_settings) -> None:
+    staging_path = test_settings.db_path.with_name(".market.duckdb.raw-rebuild-interrupted.tmp")
+    wal_path = staging_path.with_name(staging_path.name + ".wal")
+    staging_path.write_bytes(b"partial rebuild")
+    wal_path.write_bytes(b"partial wal")
+    try:
+        assert list_rebuild_artifacts(test_settings.db_path) == (staging_path, wal_path)
+        assert staging_path.exists()
+        assert wal_path.exists()
+    finally:
+        staging_path.unlink(missing_ok=True)
+        wal_path.unlink(missing_ok=True)
 
 
 def test_cli_registers_raw_only_commands() -> None:

@@ -15,6 +15,7 @@ from mystery_quant.constants import (
     STATUS_SUCCEEDED,
     STOCK_BASIC_DATASET,
     STOCK_DAILY_DATASET,
+    STOCK_SUSPEND_DATASET,
     SYNC_CHECKPOINT_DATASET,
     SYNC_RUN_DATASET,
 )
@@ -64,6 +65,17 @@ def _stock_basic_source() -> pd.DataFrame:
             "is_hs": ["N", "H"],
         }
     )
+
+
+def _single_raw_frame(dataset: str) -> pd.DataFrame:
+    schema = get_table_schema(dataset)
+    values: dict[str, list[object]] = {column: [None] for column in schema.column_names}
+    values["ts_code"] = ["600000.SH"]
+    date_column = "snapshot_date" if dataset == STOCK_BASIC_DATASET else "trade_date"
+    values[date_column] = [date(2020, 1, 2)]
+    if "suspend_type" in schema.key_columns:
+        values["suspend_type"] = ["S"]
+    return pd.DataFrame(values).loc[:, list(schema.column_names)]
 
 
 def test_new_schema_has_only_raw_and_minimal_meta(storage) -> None:
@@ -153,8 +165,10 @@ def test_null_update_overwrites_existing_raw_value(storage) -> None:
     assert pd.isna(result.loc[0, "close"])
 
 
-def test_missing_primary_key_fails_without_fabricating_row(storage, test_settings) -> None:
-    source = _daily_source()
+def test_missing_primary_key_rows_are_skipped_without_fabricating_rows(
+    storage, test_settings
+) -> None:
+    source = _daily_source(rows=2)
     source.loc[0, "ts_code"] = None
     client = FakeTushareClient({"daily": [source]})
     result = RawSynchronizer(storage, test_settings).sync_date_endpoint(
@@ -162,15 +176,74 @@ def test_missing_primary_key_fails_without_fabricating_row(storage, test_setting
         date(2020, 1, 2),
         date(2020, 1, 2),
     )
-    assert result.status == STATUS_FAILED
-    assert result.error_type == "primary_key_failure"
+    assert result.status == STATUS_SUCCEEDED
+    assert result.rows_received == 2
+    assert result.rows_written == 1
     with storage.connect(read_only=True) as connection:
         rows = connection.execute('SELECT COUNT(*) FROM "raw"."stock_daily"').fetchone()
         partition = connection.execute(
-            f"SELECT observation_status FROM {DATASET_PARTITION_OBSERVATION_DATASET}"
+            f"SELECT rows_received, rows_written, observation_status "
+            f"FROM {DATASET_PARTITION_OBSERVATION_DATASET}"
         ).fetchone()
-    assert rows == (0,)
-    assert partition == ("failed",)
+        checkpoint = connection.execute(
+            f"SELECT last_success_date FROM {SYNC_CHECKPOINT_DATASET}"
+        ).fetchone()
+    assert rows == (1,)
+    assert partition == (2, 1, "rows_observed")
+    assert checkpoint == (date(2020, 1, 2),)
+
+
+@pytest.mark.parametrize(
+    ("dataset", "invalid_field", "invalid_value"),
+    [
+        (STOCK_DAILY_DATASET, "ts_code", "   "),
+        (STOCK_DAILY_DATASET, "trade_date", None),
+        (STOCK_SUSPEND_DATASET, "suspend_type", None),
+    ],
+)
+def test_invalid_natural_key_rows_advance_without_fabrication(
+    storage, test_settings, dataset: str, invalid_field: str, invalid_value: object
+) -> None:
+    source = _single_raw_frame(dataset)
+    source.loc[0, invalid_field] = invalid_value
+    endpoint = DateEndpoint(
+        dataset,
+        2,
+        lambda _: source,
+        short_page_is_final=True,
+    )
+
+    result = RawSynchronizer(storage, test_settings).sync_date_endpoint(
+        endpoint, date(2020, 1, 2), date(2020, 1, 2)
+    )
+
+    assert result.status == STATUS_SUCCEEDED
+    assert result.rows_received == 1
+    assert result.rows_written == 0
+    assert DuckDBRepository(storage).get_raw(dataset, date(2020, 1, 2), date(2020, 1, 2)).empty
+    with storage.connect(read_only=True) as connection:
+        partition = connection.execute(
+            f"SELECT rows_received, rows_written, observation_status "
+            f"FROM {DATASET_PARTITION_OBSERVATION_DATASET}"
+        ).fetchone()
+        checkpoint = connection.execute(
+            f"SELECT last_success_date FROM {SYNC_CHECKPOINT_DATASET}"
+        ).fetchone()
+    assert partition == (1, 0, "rows_observed")
+    assert checkpoint == (date(2020, 1, 2),)
+
+
+def test_duplicate_natural_keys_still_fail(storage, test_settings) -> None:
+    source = pd.concat([_daily_source(), _daily_source()], ignore_index=True)
+    client = FakeTushareClient({"daily": [source]})
+    result = RawSynchronizer(storage, test_settings).sync_date_endpoint(
+        DateEndpoint(STOCK_DAILY_DATASET, 2, TushareFetcher(client).fetch_daily),
+        date(2020, 1, 2),
+        date(2020, 1, 2),
+    )
+
+    assert result.status == STATUS_FAILED
+    assert result.error_type == "primary_key_failure"
 
 
 def test_partial_pagination_keeps_successful_pages(storage, test_settings) -> None:
@@ -245,8 +318,7 @@ def test_readiness_only_blocks_explicit_failed_runs(storage, test_settings) -> N
     assert initial.status == STATUS_SUCCEEDED
     assert initial.ready is True
 
-    source = _daily_source()
-    source.loc[0, "ts_code"] = None
+    source = pd.concat([_daily_source(), _daily_source()], ignore_index=True)
     client = FakeTushareClient({"daily": [source]})
     RawSynchronizer(storage, test_settings).sync_date_endpoint(
         DateEndpoint(STOCK_DAILY_DATASET, 2, TushareFetcher(client).fetch_daily),

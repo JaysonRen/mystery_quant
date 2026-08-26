@@ -26,7 +26,7 @@ class Settings(BaseSettings):
 
     timezone: str = DEFAULT_TIMEZONE
     db_path: Path = Path("data/market.duckdb")
-    backup_dir: Path = Path("data/backups/market")
+    backup_dir: Path = Path.home() / "mystery_quant_backups"
     initial_backfill_date: date = DEFAULT_START_DATE
     final_backfill_date: date = DEFAULT_END_DATE
     request_timeout_seconds: float = 30.0

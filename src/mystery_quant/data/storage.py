@@ -250,7 +250,7 @@ class DuckDBStorage:
             frame: DataFrame in the exact registered column order.
 
         Returns:
-            Number of source rows submitted to DuckDB.
+            Number of source rows with valid natural keys submitted to DuckDB.
 
         Raises:
             DataError: If columns, natural keys, or the database write is invalid.
@@ -259,12 +259,13 @@ class DuckDBStorage:
         if schema is None:
             raise DataError(f"dataset is not registered: dataset={dataset}")
         _validate_frame_columns(schema, frame)
-        _validate_natural_keys(schema, frame)
-        if frame.empty:
+        valid_frame = _drop_invalid_natural_key_rows(schema, frame)
+        _validate_natural_keys(schema, valid_frame)
+        if valid_frame.empty:
             return 0
 
         staging_name = f"staging_{uuid4().hex}"
-        selected = frame.loc[:, list(schema.column_names)]
+        selected = valid_frame.loc[:, list(schema.column_names)]
         columns = ", ".join(_quote_identifier(name) for name in schema.column_names)
         keys = ", ".join(_quote_identifier(name) for name in schema.key_columns)
         updates = ", ".join(
@@ -446,17 +447,22 @@ def _validate_frame_columns(schema: TableSchema, frame: pd.DataFrame) -> None:
         )
 
 
-def _validate_natural_keys(schema: TableSchema, frame: pd.DataFrame) -> None:
-    """Reject rows that cannot form the registered natural key."""
+def _drop_invalid_natural_key_rows(schema: TableSchema, frame: pd.DataFrame) -> pd.DataFrame:
+    """Return only rows that can form the registered natural key."""
     if frame.empty:
-        return
+        return frame
+    valid_rows = pd.Series(True, index=frame.index, dtype="bool")
     for key in schema.key_columns:
         values = frame[key]
-        if values.isna().any():
-            raise DataError(f"natural key is missing: dataset={schema.dataset} field={key}")
-        if (values.dtype == "object" or pd.api.types.is_string_dtype(values)) and (
-            values.astype("string").str.strip().eq("").any()
-        ):
-            raise DataError(f"natural key is empty: dataset={schema.dataset} field={key}")
+        valid_rows &= values.notna()
+        if values.dtype == "object" or pd.api.types.is_string_dtype(values):
+            valid_rows &= values.astype("string").str.strip().ne("").fillna(False)
+    return frame.loc[valid_rows]
+
+
+def _validate_natural_keys(schema: TableSchema, frame: pd.DataFrame) -> None:
+    """Reject duplicate natural keys that cannot be written deterministically."""
+    if frame.empty:
+        return
     if frame.duplicated(subset=list(schema.key_columns)).any():
         raise DataError(f"duplicate natural key: dataset={schema.dataset}")

@@ -143,6 +143,14 @@ class RawDatabaseRebuilder:
             )
 
 
+def list_rebuild_artifacts(active_path: Path) -> tuple[Path, ...]:
+    """List possible interrupted rebuild files without modifying them."""
+    prefix = f".{active_path.name}.raw-rebuild-"
+    return tuple(
+        sorted(path for path in active_path.parent.glob(f"{prefix}*.tmp*") if path.is_file())
+    )
+
+
 def _raise_for_failed_history(history: RawHistoryResult) -> None:
     if history.status == "succeeded":
         return

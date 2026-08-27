@@ -42,6 +42,7 @@ class StockBasicRequest:
     """A paginated stock-basic snapshot request."""
 
     snapshot_date: date
+    list_status: str
     offset: int = 0
     limit: int | None = None
 
@@ -70,6 +71,7 @@ class TushareFetcher:
         response = self._call(
             "stock_basic",
             fields=schema.request_fields,
+            list_status=request.list_status,
             offset=request.offset,
             limit=(request.limit if request.limit is not None else STOCK_BASIC_PAGE_SIZE),
         )

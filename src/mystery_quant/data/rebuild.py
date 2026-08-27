@@ -65,6 +65,7 @@ class RawDatabaseRebuilder:
         install: bool = True,
         preflight: bool = True,
         reuse_existing: bool = True,
+        refresh_stock_basic: bool = False,
         preflight_callback: PreflightCallback | None = None,
     ) -> RawRebuildResult:
         """Run a rebuild, optionally stopping after temporary-database validation."""
@@ -103,6 +104,7 @@ class RawDatabaseRebuilder:
                 fetcher,
                 progress_callback,
                 preflight,
+                refresh_stock_basic,
                 preflight_callback,
             )
             _raise_for_failed_history(history)
@@ -222,6 +224,7 @@ class RawDatabaseRebuilder:
         fetcher: TushareFetcher | None,
         progress_callback: ProgressCallback | None,
         preflight: bool,
+        refresh_stock_basic: bool,
         preflight_callback: PreflightCallback | None,
     ) -> RawHistoryResult:
         temporary_settings = settings_with_database(self.settings, temporary_path)
@@ -235,6 +238,7 @@ class RawDatabaseRebuilder:
             start_date,
             end_date,
             resume=True,
+            refresh_stock_basic=refresh_stock_basic,
             preflight=preflight,
             preflight_callback=preflight_callback,
         )

@@ -7,6 +7,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from functools import partial
 from time import sleep
 from typing import TypeVar
 from uuid import uuid4
@@ -30,6 +31,7 @@ from mystery_quant.constants import (
 from mystery_quant.data.exceptions import DataError, PaginationError, SyncError
 from mystery_quant.data.fetcher import DateRequest, StockBasicRequest
 from mystery_quant.data.schemas import get_table_schema
+from mystery_quant.data.stock_universe import filter_target_stock_rows
 from mystery_quant.data.storage import (
     DuckDBStorage,
     transaction,
@@ -44,6 +46,7 @@ RequestFactory = Callable[[int], RequestT]
 RetryFetcher = Callable[[PageFetcher[RequestT], RequestT], pd.DataFrame]
 DatePageFetcher = Callable[[DateRequest], pd.DataFrame]
 SnapshotPageFetcher = Callable[[StockBasicRequest], pd.DataFrame]
+SegmentPageFetcher = Callable[[str, int], pd.DataFrame]
 ProgressCallback = Callable[["SyncProgress"], None]
 
 
@@ -55,6 +58,7 @@ class DateEndpoint:
     page_size: int
     fetch_page: DatePageFetcher
     short_page_is_final: bool = False
+    oversized_page_is_final: bool = False
 
 
 @dataclass(frozen=True)
@@ -77,6 +81,7 @@ class SyncProgress:
     partitions_completed: int
     partitions_total: int
     rows_received: int
+    rows_filtered: int
     rows_written: int
     checkpoint_date: date | None
     checkpoint_cursor: str | None
@@ -92,6 +97,7 @@ class RawSyncResult:
     requested_start: date
     requested_end: date
     rows_received: int
+    rows_filtered: int
     rows_written: int
     partitions: int
     observed_start: date | None
@@ -110,6 +116,7 @@ class _CheckpointState:
 @dataclass(frozen=True)
 class _PartitionResult:
     rows_received: int
+    rows_filtered: int
     rows_written: int
     observation_status: str
     error: DataError | None
@@ -120,6 +127,7 @@ class _PartitionResult:
 @dataclass
 class _RunTotals:
     rows_received: int = 0
+    rows_filtered: int = 0
     rows_written: int = 0
     partitions: int = 0
     observed_start: date | None = None
@@ -131,6 +139,8 @@ class FetchedPage:
     """A validated page and the cursor needed for the next request."""
 
     frame: pd.DataFrame
+    rows_received: int
+    rows_filtered: int
     next_offset: int
     complete: bool
 
@@ -154,10 +164,12 @@ class _PageRunner:
         run_id: str,
         page_size: int,
         short_page_is_final: bool,
+        oversized_page_is_final: bool,
         page_fetcher: PageFetcher[RequestT],
         request_factory: RequestFactory[RequestT],
     ) -> _PartitionResult:
         received = 0
+        filtered = 0
         written = 0
         offset = start_offset
         seen_digests: set[str] = set()
@@ -175,6 +187,7 @@ class _PageRunner:
                     offset,
                     page_size,
                     short_page_is_final,
+                    oversized_page_is_final,
                     request_factory,
                     page_fetcher,
                     retry_fetcher,
@@ -182,13 +195,14 @@ class _PageRunner:
                 )
             except DataError as exc:
                 self._record_failure(dataset, partition_date, run_id, received, written)
-                return _failed_partition(received, written, exc)
-            if page.frame.empty:
+                return _failed_partition(received, filtered, written, exc)
+            if page.rows_received == 0:
                 return self._finish_partition(
                     dataset,
                     partition_date,
                     run_id,
                     received,
+                    filtered,
                     written,
                     _empty_status(received, start_offset),
                 )
@@ -198,21 +212,143 @@ class _PageRunner:
                     page.frame,
                     partition_date,
                     run_id,
-                    received + len(page.frame.index),
+                    received + page.rows_received,
                     written,
                     None if page.complete else str(page.next_offset),
                     page.complete,
                 )
             except DataError as exc:
                 self._record_failure(dataset, partition_date, run_id, received, written)
-                return _failed_partition(received, written, exc)
-            received += len(page.frame.index)
+                return _failed_partition(received, filtered, written, exc)
+            received += page.rows_received
+            filtered += page.rows_filtered
             written += page_written
             if page.complete:
                 return _PartitionResult(
-                    received, written, OBSERVATION_ROWS_OBSERVED, None, partition_date, None
+                    received,
+                    filtered,
+                    written,
+                    OBSERVATION_ROWS_OBSERVED,
+                    None,
+                    partition_date,
+                    None,
                 )
             offset = page.next_offset
+
+    def sync_segments(
+        self,
+        dataset: str,
+        partition_date: date,
+        start_cursor: str,
+        run_id: str,
+        page_size: int,
+        segments: tuple[str, ...],
+        page_fetcher: SegmentPageFetcher,
+    ) -> _PartitionResult:
+        """Synchronize ordered paginated segments as one logical partition."""
+        segment_index, offset = _parse_segment_cursor(start_cursor, segments)
+        received = 0
+        filtered = 0
+        written = 0
+        request_interval_seconds = _request_interval_for(
+            dataset, self.settings.request_interval_seconds
+        )
+
+        def retry_fetcher(
+            fetcher: PageFetcher[tuple[str, int]], request: tuple[str, int]
+        ) -> pd.DataFrame:
+            return self._fetch_with_retries(fetcher, request, request_interval_seconds)
+
+        for index in range(segment_index, len(segments)):
+            segment = segments[index]
+            current_offset = offset if index == segment_index else 0
+            seen_digests: set[str] = set()
+            while True:
+                try:
+                    page = fetch_page(
+                        dataset,
+                        current_offset,
+                        page_size,
+                        True,
+                        False,
+                        partial(_segment_request, segment),
+                        lambda request: page_fetcher(*request),
+                        retry_fetcher,
+                        seen_digests,
+                    )
+                except DataError as exc:
+                    self._record_failure(dataset, partition_date, run_id, received, written)
+                    return _failed_partition(received, filtered, written, exc)
+
+                is_last_segment = index == len(segments) - 1
+                if page.rows_received == 0:
+                    if is_last_segment:
+                        return self._finish_partition(
+                            dataset,
+                            partition_date,
+                            run_id,
+                            received,
+                            filtered,
+                            written,
+                            _segment_empty_status(received, start_cursor, segments),
+                        )
+                    next_segment_cursor = f"{segments[index + 1]}:0"
+                    try:
+                        self._commit_page(
+                            dataset,
+                            page.frame,
+                            partition_date,
+                            run_id,
+                            received,
+                            written,
+                            next_segment_cursor,
+                            False,
+                        )
+                    except DataError as exc:
+                        self._record_failure(dataset, partition_date, run_id, received, written)
+                        return _failed_partition(received, filtered, written, exc)
+                    break
+
+                next_cursor: str | None = (
+                    None
+                    if page.complete and is_last_segment
+                    else f"{segments[index + 1]}:0"
+                    if page.complete
+                    else f"{segment}:{page.next_offset}"
+                )
+                is_partition_complete = page.complete and is_last_segment
+                try:
+                    page_written = self._commit_page(
+                        dataset,
+                        page.frame,
+                        partition_date,
+                        run_id,
+                        received + page.rows_received,
+                        written,
+                        next_cursor,
+                        is_partition_complete,
+                    )
+                except DataError as exc:
+                    self._record_failure(dataset, partition_date, run_id, received, written)
+                    return _failed_partition(received, filtered, written, exc)
+                received += page.rows_received
+                filtered += page.rows_filtered
+                written += page_written
+                if is_partition_complete:
+                    return _PartitionResult(
+                        received,
+                        filtered,
+                        written,
+                        OBSERVATION_ROWS_OBSERVED,
+                        None,
+                        partition_date,
+                        None,
+                    )
+                if page.complete:
+                    break
+                current_offset = page.next_offset
+
+        raise PaginationError("stock-basic segment pagination did not complete")
 
     def _commit_page(
         self,
@@ -242,6 +378,7 @@ class _PageRunner:
         partition_date: date,
         run_id: str,
         received: int,
+        filtered: int,
         written: int,
         status: str,
     ) -> _PartitionResult:
@@ -254,8 +391,8 @@ class _PageRunner:
                 )
         except DataError as exc:
             self._record_failure(dataset, partition_date, run_id, received, written)
-            return _failed_partition(received, written, exc)
-        return _PartitionResult(received, written, status, None, partition_date, None)
+            return _failed_partition(received, filtered, written, exc)
+        return _PartitionResult(received, filtered, written, status, None, partition_date, None)
 
     def _record_failure(
         self, dataset: str, partition_date: date, run_id: str, received: int, written: int
@@ -326,6 +463,7 @@ def _emit_progress(
             completed,
             total,
             totals.rows_received,
+            totals.rows_filtered,
             totals.rows_written,
             result.checkpoint_date,
             result.checkpoint_cursor,
@@ -338,20 +476,31 @@ def fetch_page(
     offset: int,
     page_size: int,
     short_page_is_final: bool,
+    oversized_page_is_final: bool,
     request_factory: RequestFactory[RequestT],
     page_fetcher: PageFetcher[RequestT],
     retry_fetcher: RetryFetcher[RequestT],
     seen_digests: set[str],
 ) -> FetchedPage:
     """Fetch, validate, and classify one raw endpoint page."""
-    page = retry_fetcher(page_fetcher, request_factory(offset))
-    _validate_page(dataset, page)
-    _record_page_digest(page, seen_digests)
-    if page.empty:
-        return FetchedPage(page, offset, True)
-    next_offset = offset + len(page.index)
-    complete = short_page_is_final and len(page.index) < page_size
-    return FetchedPage(page, next_offset, complete)
+    raw_page = retry_fetcher(page_fetcher, request_factory(offset))
+    _validate_page(dataset, raw_page)
+    _record_page_digest(raw_page, seen_digests)
+    rows_received = len(raw_page.index)
+    if raw_page.empty:
+        return FetchedPage(raw_page, 0, 0, offset, True)
+    filtered = filter_target_stock_rows(raw_page)
+    next_offset = offset + rows_received
+    complete = short_page_is_final and (
+        rows_received < page_size or (oversized_page_is_final and rows_received > page_size)
+    )
+    return FetchedPage(
+        filtered.frame,
+        rows_received,
+        filtered.rows_filtered,
+        next_offset,
+        complete,
+    )
 
 
 def _validate_page(dataset: str, page: object) -> None:
@@ -435,6 +584,7 @@ def _record_completed(
         0,
         0,
         0,
+        0,
         state.last_date,
         state.last_date,
     )
@@ -464,6 +614,7 @@ def _resume_position(
 
 def _add_partition(totals: _RunTotals, result: _PartitionResult, partition_date: date) -> None:
     totals.rows_received += result.rows_received
+    totals.rows_filtered += result.rows_filtered
     totals.rows_written += result.rows_written
     totals.partitions += 1
     if result.rows_received:
@@ -479,8 +630,34 @@ def _empty_status(received: int, start_offset: int) -> str:
     )
 
 
-def _failed_partition(received: int, written: int, error: DataError) -> _PartitionResult:
-    return _PartitionResult(received, written, OBSERVATION_FAILED, error, None, None)
+def _parse_segment_cursor(cursor: str, segments: tuple[str, ...]) -> tuple[int, int]:
+    try:
+        segment, raw_offset = cursor.split(":", maxsplit=1)
+        offset = int(raw_offset)
+        index = segments.index(segment)
+    except (ValueError, TypeError) as exc:
+        raise DataError("sync checkpoint cursor is invalid") from exc
+    if offset < 0:
+        raise DataError("sync checkpoint cursor is invalid")
+    return index, offset
+
+
+def _segment_request(segment: str, offset: int) -> tuple[str, int]:
+    return segment, offset
+
+
+def _segment_empty_status(received: int, start_cursor: str, segments: tuple[str, ...]) -> str:
+    return (
+        OBSERVATION_EMPTY_CONFIRMED
+        if received == 0 and start_cursor == f"{segments[0]}:0"
+        else OBSERVATION_ROWS_OBSERVED
+    )
+
+
+def _failed_partition(
+    received: int, filtered: int, written: int, error: DataError
+) -> _PartitionResult:
+    return _PartitionResult(received, filtered, written, OBSERVATION_FAILED, error, None, None)
 
 
 def _observed_date(partition_date: date, rows: int) -> date | None:
@@ -497,6 +674,7 @@ def _success_result(
         start_date,
         end_date,
         totals.rows_received,
+        totals.rows_filtered,
         totals.rows_written,
         totals.partitions,
         totals.observed_start,

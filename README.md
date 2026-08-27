@@ -20,7 +20,7 @@
 | meta | `sync_checkpoint` | 数据集和日期范围断点 |
 | meta | `dataset_partition_observation` | 每个接口分区的返回观测 |
 
-raw 表只保留接口显式请求的源字段和组成主键所需的键。股票 raw 表的主键至少包含 `ts_code` 与日期字段，`stock_suspend` 另含 `suspend_type`。非键源字段允许 `NULL`，不填充默认值，不写本地审计列，不过滤 BSE、ST 或其他供应商返回行。
+raw 表只保留接口显式请求的源字段和组成主键所需的键。股票 raw 表的主键至少包含 `ts_code` 与日期字段，`stock_suspend` 另含 `suspend_type`。非键源字段允许 `NULL`，不填充默认值，不写本地审计列；只保留 `00/30*.SZ` 与 `60/68*.SH`，ST、暂停上市和已退市历史保留，B 股、北交所、新三板及其他证券排除。
 
 ## 历史回补
 

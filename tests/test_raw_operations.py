@@ -24,6 +24,7 @@ from mystery_quant.constants import (
     SCOPE_ALL,
     STATUS_FAILED,
     STATUS_SUCCEEDED,
+    STOCK_BASIC_DATASET,
     STOCK_DAILY_DATASET,
     STOCK_FACTOR_PRO_DATASET,
     STOCK_FACTOR_PRO_PAGE_SIZE,
@@ -34,7 +35,7 @@ from mystery_quant.constants import (
 )
 from mystery_quant.data.backup import BackupError, DuckDBBackupService
 from mystery_quant.data.exceptions import DataError, SyncError
-from mystery_quant.data.fetcher import DateRequest, TushareFetcher
+from mystery_quant.data.fetcher import DateRequest, StockBasicRequest, TushareFetcher
 from mystery_quant.data.lock import LockError, SingleWriterLock
 from mystery_quant.data.pagination import SyncProgress
 from mystery_quant.data.raw_sync import (
@@ -205,7 +206,23 @@ def test_raw_endpoint_contract_uses_official_methods_and_limits(test_settings) -
 
     endpoints = {endpoint.dataset: endpoint for endpoint in build_date_endpoints(fetcher)}
     assert endpoints[STOCK_LIMIT_DATASET].page_size == STOCK_LIMIT_PAGE_SIZE
+    assert endpoints[STOCK_LIMIT_DATASET].oversized_page_is_final is True
     assert endpoints[STOCK_FACTOR_PRO_DATASET].page_size == STOCK_FACTOR_PRO_PAGE_SIZE
+
+
+def test_stock_basic_request_passes_required_list_status(test_settings) -> None:
+    client = FakeTushareClient({"stock_basic": [pd.DataFrame()]})
+
+    TushareFetcher(client).fetch_stock_basic(
+        StockBasicRequest(test_settings.final_backfill_date, "D", 7, 11)
+    )
+
+    name, params = client.calls[0]
+    assert name == "stock_basic"
+    assert params["list_status"] == "D"
+    assert params["offset"] == 7
+    assert params["limit"] == 11
+    assert params["fields"] == get_table_schema(STOCK_BASIC_DATASET).request_fields
 
 
 def test_preflight_checks_all_interfaces_without_writing(storage, test_settings) -> None:
@@ -227,7 +244,12 @@ def test_preflight_checks_all_interfaces_without_writing(storage, test_settings)
 
     results = synchronizer.preflight(date(2020, 1, 1), date(2020, 1, 3), callback=events.append)
 
-    assert [name for name, _ in client.calls] == endpoint_names
+    assert [name for name, _ in client.calls] == ["stock_basic"] * 3 + endpoint_names[1:]
+    assert [params["list_status"] for name, params in client.calls if name == "stock_basic"] == [
+        "L",
+        "D",
+        "P",
+    ]
     assert [result.status for result in results] == ["passed"] * 8
     assert events == list(results)
     with storage.connect(read_only=True) as connection:
@@ -262,7 +284,7 @@ def test_preflight_reports_all_failures_and_blocks_history_sync(storage, test_se
         synchronizer.sync_all(date(2020, 1, 1), date(2020, 1, 3))
 
     assert error.value.failed_datasets == (STOCK_LIMIT_DATASET,)
-    assert [name for name, _ in client.calls] == endpoint_names
+    assert [name for name, _ in client.calls] == ["stock_basic"] * 3 + endpoint_names[1:]
     with storage.connect(read_only=True) as connection:
         count = connection.execute(f"SELECT COUNT(*) FROM {SYNC_RUN_DATASET}").fetchone()
     assert count == (0,)
@@ -334,6 +356,7 @@ def test_tqdm_progress_reports_multiple_datasets_and_closes_partial_bars() -> No
             1,
             2,
             10,
+            2,
             8,
             date(2020, 1, 1),
             None,
@@ -347,6 +370,7 @@ def test_tqdm_progress_reports_multiple_datasets_and_closes_partial_bars() -> No
             2,
             2,
             20,
+            4,
             16,
             date(2020, 1, 2),
             None,
@@ -361,6 +385,7 @@ def test_tqdm_progress_reports_multiple_datasets_and_closes_partial_bars() -> No
             1,
             0,
             0,
+            0,
             date(2020, 1, 2),
             None,
         )
@@ -373,6 +398,7 @@ def test_tqdm_progress_reports_multiple_datasets_and_closes_partial_bars() -> No
             1,
             2,
             100,
+            10,
             90,
             date(2020, 1, 2),
             "1",
@@ -423,6 +449,7 @@ def test_tqdm_progress_uses_cumulative_deltas_and_closes_empty_or_failed_bars() 
                 1,
                 2,
                 10,
+                2,
                 8,
                 date(2020, 1, 1),
                 None,
@@ -436,6 +463,7 @@ def test_tqdm_progress_uses_cumulative_deltas_and_closes_empty_or_failed_bars() 
                 2,
                 2,
                 20,
+                4,
                 16,
                 date(2020, 1, 2),
                 None,
@@ -450,6 +478,7 @@ def test_tqdm_progress_uses_cumulative_deltas_and_closes_empty_or_failed_bars() 
                 1,
                 0,
                 0,
+                0,
                 date(2020, 1, 2),
                 None,
             )
@@ -462,6 +491,7 @@ def test_tqdm_progress_uses_cumulative_deltas_and_closes_empty_or_failed_bars() 
                 1,
                 2,
                 100,
+                10,
                 90,
                 date(2020, 1, 2),
                 "1",
@@ -474,6 +504,7 @@ def test_tqdm_progress_uses_cumulative_deltas_and_closes_empty_or_failed_bars() 
     assert bars[0].options["dynamic_ncols"] is True
     assert bars[0].postfixes[-1] == {
         "rows": 16,
+        "filtered": 4,
         "date": "2020-01-02",
         "checkpoint": "2020-01-02:-",
     }
@@ -888,6 +919,8 @@ def test_rebuild_reuses_completed_activity_without_historical_requests(test_sett
     assert result.installed is False
     assert [name for name, _ in client.calls] == [
         "stock_basic",
+        "stock_basic",
+        "stock_basic",
         "daily",
         "daily_basic",
         "adj_factor",
@@ -896,6 +929,27 @@ def test_rebuild_reuses_completed_activity_without_historical_requests(test_sett
         "stk_limit",
         "stk_factor_pro",
     ]
+
+
+def test_rebuild_refreshes_only_completed_stock_basic_snapshot(test_settings) -> None:
+    storage = DuckDBStorage.from_settings(test_settings)
+    RawHistorySynchronizer(
+        RawSynchronizer(storage, test_settings), TushareFetcher(FakeTushareClient({}))
+    ).sync_all(date(2020, 1, 1), date(2020, 1, 3), preflight=False)
+    client = FakeTushareClient({})
+
+    result = RawDatabaseRebuilder(test_settings).rebuild(
+        date(2020, 1, 1),
+        date(2020, 1, 3),
+        fetcher=TushareFetcher(client),
+        install=False,
+        preflight=False,
+        refresh_stock_basic=True,
+    )
+
+    assert result.installed is False
+    assert [name for name, _ in client.calls] == ["stock_basic"] * 3
+    assert [params["list_status"] for _, params in client.calls] == ["L", "D", "P"]
 
 
 def test_rebuild_does_not_treat_narrow_activity_range_as_full_resume(
@@ -1140,7 +1194,14 @@ def test_rebuild_artifact_inventory_is_read_only(test_settings) -> None:
 
 def test_cli_registers_raw_only_commands() -> None:
     runner = CliRunner()
-    for command in ("sync-daily-all", "check-readiness", "backup", "restore", "rebuild-raw"):
+    for command in (
+        "sync-daily-all",
+        "check-readiness",
+        "backup",
+        "restore",
+        "rebuild-raw",
+        "govern-stock-universe",
+    ):
         result = runner.invoke(app, ["data", command, "--help"])
         assert result.exit_code == 0, result.stdout
     rebuild_help = runner.invoke(app, ["data", "rebuild-raw", "--help"])
@@ -1148,3 +1209,6 @@ def test_cli_registers_raw_only_commands() -> None:
     assert "--resume-path" in rebuild_help.stdout
     assert "--preflight" in rebuild_help.stdout
     assert "--reuse-existing" in rebuild_help.stdout
+    assert "--refresh-stock-basic" in rebuild_help.stdout
+    govern_help = runner.invoke(app, ["data", "govern-stock-universe", "--help"])
+    assert "--validate-only" in govern_help.stdout

@@ -26,10 +26,10 @@
 
 - raw 表只保存接口显式请求的源字段和组成主键所需的键。
 - raw 业务主键至少包含 `ts_code` 和日期字段；`stock_basic` 使用 `snapshot_date`，`stock_suspend` 另包含 `suspend_type`。
-- 除主键外的源字段全部允许 `NULL`，不做数值范围、有限性、复权因子存在性、字段完整性、交易日密度或 BSE/ST 状态校验。
+- 除主键外的源字段全部允许 `NULL`，不做数值范围、有限性、复权因子存在性、字段完整性或交易日密度校验。
 - 不写 `retrieved_at`、`source_api`、`schema_version`、`available_date`、过滤字段、派生字段或本地 provenance 字段。
 - 未登记的供应商扩展字段不自动改变 schema；显式请求字段清单是每个接口的 schema 权威来源。
-- `raw.stock_limit` 对应官方 `stk_limit`，不使用语义不同的 `limit_list_d`；`raw.stock_factor_pro` 对应官方专业版 `stk_factor_pro`，只请求当前 schema 登记的官方字段子集。`stk_limit` 页大小不得超过 5800，`stk_factor_pro` 的有效请求间隔不得低于 2 秒。
+- `raw.stock_limit` 对应官方 `stk_limit`，不使用语义不同的 `limit_list_d`；`raw.stock_factor_pro` 对应官方专业版 `stk_factor_pro`，只请求当前 schema 登记的官方字段子集。`stk_limit` 请求页大小不得超过 5800；供应商返回超页响应时按完整单页终止，避免 offset 重复页。`stk_factor_pro` 的有效请求间隔不得低于 2 秒。
 
 ## 3. 同步合同
 
@@ -44,7 +44,7 @@
 - 空响应写入 `empty_confirmed` 分区观测，并推进该日期的 checkpoint。
 - 有数据响应写入 raw 表和 `rows_observed` 分区观测，并推进 checkpoint。
 - 缺少非键源字段时写入 `NULL`。
-- BSE、ST 和其他供应商返回行全部保留。
+- 只保留 `00/30*.SZ` 与 `60/68*.SH`；ST、暂停上市和已退市沪深 A 股保留，ETF/LOF/分级基金、B 股、北交所和新三板排除。
 - 无法组成主键的行丢弃且不伪造键；同一页合法行照常写入。整页都无法组成主键时记录观测并前进，不在该日期上无限重试。
 - 分页成功页立即入库；后续分页失败时保留已写入页，记录失败，达到重试上限后继续后续日期或后续接口。
 
@@ -58,7 +58,7 @@
 
 ## 4. `stock_basic` 快照
 
-`stock_basic` 不支持历史状态回溯。全量回补只在 `snapshot_date=20260821` 请求一次；供应商返回的所有代码行按 raw 合同保留。该快照不能被解释为 2016 年以来的历史股票池。
+`stock_basic` 不支持历史状态回溯。全量回补只保存 `snapshot_date=20260821` 的快照，并按 `list_status=L/D/P` 分段请求后执行统一证券过滤。该快照能补充退市和暂停上市证券的静态清单，但不能被解释为 2016 年以来逐日变化的股票池。
 
 ## 5. 审计与 readiness
 
@@ -70,7 +70,7 @@ readiness 按每个数据集最新的 `sync_run` 检查明确失败状态。最�
 
 1. 对现有 `data/market.duckdb` 在项目外创建独立备份，独立校验文件大小和 SHA-256；通过 `.env` 的 `MQ_BACKUP_DIR` 指定目录，项目 `data/` 只保留活动库。
 2. 在临时 DuckDB 创建全新 raw-only schema，确认旧 core 表、旧业务行和旧派生字段没有迁移。
-3. 使用 fake SDK 和临时库验证空响应成功并推进 checkpoint、非键字段缺失、NULL 覆盖、BSE/ST 保留、缺主键行丢弃且合法行仍写入、分页部分成功、接口异常在重试耗尽后记录失败、日期范围和末日快照。
+3. 使用 fake SDK 和临时库验证空响应成功并推进 checkpoint、非键字段缺失、NULL 覆盖、目标证券过滤、ST/D/P 沪深 A 股保留、缺主键行丢弃且合法行仍写入、分页部分成功、接口异常在重试耗尽后记录失败、日期范围和末日快照。
 4. 校验新库的表清单、字段清单、可空性和主键定义。
 5. 离线门禁全绿后，在临时库执行 `20260820` 至 `20260821` 的真实验收，使用 `--validate-only`，不得替换旧活动库。
 6. 两日验收中 `stock_basic` 和七个日期接口均无明确失败，且 schema、主键、WAL、checkpoint、partition 审计完整后，才执行 `20160101` 至 `20260821` 的全量 raw 回补。

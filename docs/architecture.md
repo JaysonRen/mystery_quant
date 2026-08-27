@@ -13,7 +13,8 @@
 1. Tushare 只出现在 `data/fetcher.py`，DuckDB 只由数据层访问。上层只通过 `data.repository` 读数。
 2. raw 表字段等于接口显式请求字段和必要主键，不混入本地审计或派生字段。
 3. 每张股票 raw 表主键必须包含 `ts_code` 和日期字段；停复牌表额外使用 `suspend_type`。
-4. 除主键外的源字段全部可空，供应商返回的 BSE、ST、退市和异常值不被过滤。
+4. 除主键外的源字段全部可空；统一证券宇宙只保留 `00/30*.SZ` 与 `60/68*.SH`，
+   其中 ST、暂停上市和已退市历史保留，目标证券的异常值不被过滤。
 5. 空 DataFrame、空字段和覆盖不完整是成功或可提示的观测，必须推进 checkpoint；不伪造业务行。
 6. 无法组成主键的行丢弃且不伪造键，同一页合法行照常写入。整页都无法组成主键时记录观测并前进，不把该日变成永久失败节点。
 7. 重试有上限。认证或配置错误可以停止整次运行；其它单页/单日失败记录后继续后续日期或后续接口，禁止死循环。
@@ -58,7 +59,7 @@ mystery_quant/
     └── data-layer-acceptance.md
 ```
 
-旧的 `core`、申万/指数、过滤、fallback、provenance、repair、coverage 和质量解决模块不属于当前支持的采集链路；无调用方的遗留实现应删除，不能继续被 CLI 注册。
+旧的 `core`、申万/指数、fallback、provenance、repair、coverage 和质量解决模块不属于当前支持的采集链路；证券宇宙过滤是 raw 写入边界的一部分，不恢复旧过滤证据或质量模块。无调用方的遗留实现应删除，不能继续被 CLI 注册。
 
 ## 4. 数据库结构
 
@@ -75,7 +76,7 @@ raw 表为：
 | `raw.stock_limit` | `ts_code, trade_date` | `stk_limit` 源字段 |
 | `raw.stock_factor_pro` | `ts_code, trade_date` | 已登记的 `stk_factor_pro` 源字段 |
 
-`raw.stock_limit` 使用官方 `stk_limit` 接口；`limit_list_d` 是不同的涨跌停列表接口，不替换现有表。`raw.stock_factor_pro` 使用官方专业版 `stk_factor_pro` 接口，当前 schema 只请求已登记的官方字段子集。`stk_limit` 请求页大小为 5800，`stk_factor_pro` 请求页大小为 10000，后者的有效请求间隔不低于 2 秒。
+`raw.stock_limit` 使用官方 `stk_limit` 接口；`limit_list_d` 是不同的涨跌停列表接口，不替换现有表。`raw.stock_factor_pro` 使用官方专业版 `stk_factor_pro` 接口，当前 schema 只请求已登记的官方字段子集。`stk_limit` 请求页大小为 5800；若供应商返回超页响应，按完整单页终止，避免 offset 重复页。`stk_factor_pro` 请求页大小为 10000，后者的有效请求间隔不低于 2 秒。
 
 meta 表为：
 
@@ -95,7 +96,7 @@ data.fetcher（请求、脱敏异常、源字段标准化）
 raw_sync（自然日遍历、分页、有限重试、丢弃无法组成主键的行）
    │
    ▼
-data.pagination（分页游标、页摘要、重复页检测和短写提交）
+data.pagination（原始页游标/摘要、统一证券过滤和短写提交）
    │
    ├──► raw.*（只写源字段）
    └──► meta.*（运行、断点、分区观测）
@@ -104,7 +105,7 @@ data.pagination（分页游标、页摘要、重复页检测和短写提交）
       data.repository（上层只读接口）
 ```
 
-日期型接口按自然日执行。先前的空日期被标记为成功空响应；第一条非空观测作为有效起点，但不生成任何合成数据。checkpoint 按 `(dataset, scope='all')` 恢复：完成日期从下一日继续，中途失败从最后成功页游标继续，已完成日期不重复请求。成功分页立即写入；后续分页失败时保留已写分页，记录失败，达到重试上限后前进，不反复请求同一页。完整页继续请求；供应商忽略游标造成重复页时记录 `pagination_failure`。每次供应商调用（包括空响应和重试）都执行请求间隔。`rebuild-raw` 默认把已校验备份复制到新临时库复用 checkpoint；若最新 `sync_run` 范围不覆盖本次请求则拒绝复用并要求 `--fresh`，只有显式 `--fresh` 才建立空库。
+日期型接口按自然日执行。分页先用供应商原始页计算 offset、终止条件和重复页摘要，再按集中式代码规则过滤写入；原始有行但全部被过滤仍是 `rows_observed`。先前的空日期被标记为成功空响应；第一条非空观测作为有效起点，但不生成任何合成数据。checkpoint 按 `(dataset, scope='all')` 恢复：完成日期从下一日继续，中途失败从最后成功页游标继续，已完成日期不重复请求。成功分页立即写入；后续分页失败时保留已写分页，记录失败，达到重试上限后前进，不反复请求同一页。完整页继续请求；供应商忽略游标造成重复页时记录 `pagination_failure`。`stock_basic` 按 `L/D/P` 三段同步，使用 `<status>:<offset>` 游标并只在三段完成后写最终分区观测。每次供应商调用（包括空响应和重试）都执行请求间隔。`rebuild-raw` 默认把已校验备份复制到新临时库复用 checkpoint；若最新 `sync_run` 范围不覆盖本次请求则拒绝复用并要求 `--fresh`，只有显式 `--fresh` 才建立空库。
 
 当前请求失败的范围限于：供应商明确失败且重试耗尽、响应不是 DataFrame、分页协议无法继续。空响应、缺字段、部分行缺主键都不属于整段历史回补的阻断条件。认证或本地配置错误可以中止整次运行；其它单点失败不得卡住后续接口。
 
@@ -112,6 +113,7 @@ data.pagination（分页游标、页摘要、重复页检测和短写提交）
 
 - `data sync-daily-all`：raw-only 串行历史同步，默认 `20160101` 到 `20260821`，运行前默认对 8 个 raw 接口各做一次无写入预检。
 - `data rebuild-raw`：默认从已校验备份复制活动库到临时 DuckDB，预检通过后按 checkpoint 回补；完成同步、`CHECKPOINT`、连接关闭、schema 和 WAL 校验后原子替换活动库；没有活动库时直接安装临时库。`--validate-only` 不替换活动库。
+- `data govern-stock-universe`：不访问供应商；从项目外备份复制临时库，逐表删除目标沪深 A 股之外的 raw 行，校验后原子替换。`--validate-only` 只保留候选库。
 - `data check-readiness`：只读检查显式失败运行；空数据、空库和覆盖不完整只输出提示并返回成功。
 - `data backup` / `data restore`：使用单写锁、manifest、临时文件和原子替换；备份目录默认位于用户目录，可由 `MQ_BACKUP_DIR` 指向项目外绝对路径。
 

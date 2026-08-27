@@ -15,6 +15,7 @@ import pandas as pd
 
 from mystery_quant.config import Settings
 from mystery_quant.constants import (
+    SCOPE_ALL,
     STATUS_FAILED,
     STATUS_RUNNING,
     STATUS_SUCCEEDED,
@@ -34,6 +35,7 @@ from mystery_quant.constants import (
     STOCK_ST_PAGE_SIZE,
     STOCK_SUSPEND_DATASET,
     STOCK_SUSPEND_PAGE_SIZE,
+    SYNC_CHECKPOINT_DATASET,
 )
 from mystery_quant.data.exceptions import DataError, SyncError
 from mystery_quant.data.fetcher import DateRequest, StockBasicRequest, TushareFetcher
@@ -62,6 +64,8 @@ from mystery_quant.data.pagination import (
 )
 from mystery_quant.data.schemas import get_table_schema
 from mystery_quant.data.storage import DuckDBStorage, transaction, write_sync_run
+
+STOCK_BASIC_LIST_STATUSES = ("L", "D", "P")
 
 __all__ = (
     "PreflightCallback",
@@ -113,6 +117,7 @@ def _emit_progress_state(
             observation_status,
             completed,
             total,
+            0,
             0,
             0,
             checkpoint_date,
@@ -190,10 +195,11 @@ class RawSynchronizer:
         snapshot_date: date,
         *,
         resume: bool = True,
+        refresh: bool = False,
     ) -> RawSyncResult:
         """Synchronize one stock-basic snapshot with checkpoint resume."""
-        state, position = self._prepare(endpoint.dataset, snapshot_date, snapshot_date, resume)
-        if position is None:
+        state, cursor = self._prepare_snapshot(endpoint.dataset, snapshot_date, resume, refresh)
+        if cursor is None:
             result = _record_completed(
                 self.storage, endpoint.dataset, snapshot_date, snapshot_date, state, self._now
             )
@@ -219,17 +225,46 @@ class RawSynchronizer:
             state.cursor,
         )
         run_id, started_at = self._start_run(endpoint.dataset, snapshot_date, snapshot_date)
-        partition = self._pages.sync(
+        partition = self._pages.sync_segments(
             endpoint.dataset,
             snapshot_date,
-            position[1],
+            cursor,
             run_id,
             endpoint.page_size,
-            endpoint.short_page_is_final,
-            endpoint.fetch_page,
-            lambda offset: StockBasicRequest(snapshot_date, offset, endpoint.page_size),
+            STOCK_BASIC_LIST_STATUSES,
+            lambda list_status, offset: endpoint.fetch_page(
+                StockBasicRequest(snapshot_date, list_status, offset, endpoint.page_size)
+            ),
         )
         return self._finish_snapshot(endpoint, snapshot_date, run_id, started_at, partition)
+
+    def _prepare_snapshot(
+        self, dataset: str, snapshot_date: date, resume: bool, refresh: bool
+    ) -> tuple[_CheckpointState, str | None]:
+        self.storage.initialize()
+        _mark_interrupted(self.storage, dataset, self._now())
+        state = (
+            _read_checkpoint(self.storage, dataset) if resume or refresh else _empty_checkpoint()
+        )
+        if refresh and not _is_resumable_stock_basic_refresh(state, snapshot_date):
+            self._reset_stock_basic_snapshot(snapshot_date)
+            state = _empty_checkpoint()
+        if state.last_date is None or state.last_date < snapshot_date:
+            return state, f"{STOCK_BASIC_LIST_STATUSES[0]}:0"
+        if state.last_date > snapshot_date or state.cursor is None:
+            return state, None
+        return state, state.cursor
+
+    def _reset_stock_basic_snapshot(self, snapshot_date: date) -> None:
+        with self.storage.connect() as connection, transaction(connection):
+            connection.execute(
+                'DELETE FROM "raw"."stock_basic" WHERE snapshot_date = ?',
+                [snapshot_date],
+            )
+            connection.execute(
+                f"DELETE FROM {SYNC_CHECKPOINT_DATASET} WHERE dataset = ? AND scope = ?",
+                [STOCK_BASIC_DATASET, SCOPE_ALL],
+            )
 
     def _prepare(
         self,
@@ -253,7 +288,14 @@ class RawSynchronizer:
     ) -> RawSyncResult:
         status = STATUS_FAILED if partition.error is not None else STATUS_SUCCEEDED
         observed = _observed_date(snapshot_date, partition.rows_received)
-        totals = _RunTotals(partition.rows_received, partition.rows_written, 1, observed, observed)
+        totals = _RunTotals(
+            rows_received=partition.rows_received,
+            rows_filtered=partition.rows_filtered,
+            rows_written=partition.rows_written,
+            partitions=1,
+            observed_start=observed,
+            observed_end=observed,
+        )
         self._finish_run_safely(
             run_id,
             endpoint.dataset,
@@ -272,6 +314,7 @@ class RawSynchronizer:
             snapshot_date,
             snapshot_date,
             partition.rows_received,
+            partition.rows_filtered,
             partition.rows_written,
             1,
             observed,
@@ -384,6 +427,7 @@ class RawSynchronizer:
             run_id,
             endpoint.page_size,
             endpoint.short_page_is_final,
+            endpoint.oversized_page_is_final,
             endpoint.fetch_page,
             lambda page_offset: DateRequest(partition_date, page_offset, endpoint.page_size),
         )
@@ -519,6 +563,7 @@ class RawSynchronizer:
             start_date,
             end_date,
             totals.rows_received,
+            totals.rows_filtered,
             totals.rows_written,
             totals.partitions,
             totals.observed_start,
@@ -573,6 +618,7 @@ class RawHistorySynchronizer:
         end_date: date,
         *,
         resume: bool = True,
+        refresh_stock_basic: bool = False,
         preflight: bool = True,
         progress_callback: ProgressCallback | None = None,
         preflight_callback: PreflightCallback | None = None,
@@ -599,6 +645,7 @@ class RawHistorySynchronizer:
             ),
             self.synchronizer.settings.final_backfill_date,
             resume=resume,
+            refresh=refresh_stock_basic,
         )
         results = [snapshot]
         for endpoint in build_date_endpoints(self.fetcher):
@@ -641,19 +688,40 @@ class RawHistorySynchronizer:
             STOCK_BASIC_PAGE_SIZE,
             self.fetcher.fetch_stock_basic,
         )
-        probes: list[tuple[str, Callable[[], pd.DataFrame]]] = [
-            (
-                snapshot.dataset,
-                partial(
-                    snapshot.fetch_page,
+        results: list[RawPreflightResult] = []
+        snapshot_rows = 0
+        snapshot_error_type: str | None = None
+        for list_status in STOCK_BASIC_LIST_STATUSES:
+            try:
+                frame = snapshot.fetch_page(
                     StockBasicRequest(
                         self.synchronizer.settings.final_backfill_date,
+                        list_status,
                         0,
                         snapshot.page_size,
-                    ),
-                ),
-            )
-        ]
+                    )
+                )
+                _validate_preflight_frame(snapshot.dataset, frame)
+                snapshot_rows += len(frame.index)
+            except DataError as exc:
+                snapshot_error_type = snapshot_error_type or _error_type(exc)
+            finally:
+                interval = _request_interval_for(
+                    snapshot.dataset, self.synchronizer.settings.request_interval_seconds
+                )
+                if interval > 0:
+                    sleep(interval)
+        snapshot_result = RawPreflightResult(
+            snapshot.dataset,
+            "failed" if snapshot_error_type is not None else "passed",
+            snapshot_rows,
+            snapshot_error_type,
+        )
+        results.append(snapshot_result)
+        if callback is not None:
+            callback(snapshot_result)
+
+        probes: list[tuple[str, Callable[[], pd.DataFrame]]] = []
         for endpoint in build_date_endpoints(self.fetcher):
             probe_date, probe_offset = self._probe_position(
                 endpoint.dataset, start_date, end_date, resume
@@ -668,7 +736,6 @@ class RawHistorySynchronizer:
                 )
             )
 
-        results: list[RawPreflightResult] = []
         for dataset, fetch in probes:
             try:
                 frame = fetch()
@@ -697,6 +764,17 @@ class RawHistorySynchronizer:
         return position if position is not None else (end_date, 0)
 
 
+def _is_resumable_stock_basic_refresh(state: _CheckpointState, snapshot_date: date) -> bool:
+    if state.last_date != snapshot_date or state.cursor is None:
+        return False
+    try:
+        list_status, raw_offset = state.cursor.split(":", maxsplit=1)
+        offset = int(raw_offset)
+    except ValueError:
+        return False
+    return list_status in STOCK_BASIC_LIST_STATUSES and offset >= 0
+
+
 def _validate_preflight_frame(dataset: str, frame: object) -> None:
     """Validate the normalized probe frame without applying business filters."""
     if not isinstance(frame, pd.DataFrame):
@@ -717,7 +795,13 @@ def build_date_endpoints(fetcher: TushareFetcher) -> tuple[DateEndpoint, ...]:
                 (STOCK_ADJ_FACTOR_DATASET, STOCK_ADJ_FACTOR_PAGE_SIZE, fetcher.fetch_adj_factor),
                 (STOCK_ST_DATASET, STOCK_ST_PAGE_SIZE, fetcher.fetch_stock_st),
                 (STOCK_SUSPEND_DATASET, STOCK_SUSPEND_PAGE_SIZE, fetcher.fetch_suspend),
-                (STOCK_LIMIT_DATASET, STOCK_LIMIT_PAGE_SIZE, fetcher.fetch_limit, True),
+                (
+                    STOCK_LIMIT_DATASET,
+                    STOCK_LIMIT_PAGE_SIZE,
+                    fetcher.fetch_limit,
+                    True,
+                    True,
+                ),
                 (STOCK_FACTOR_PRO_DATASET, STOCK_FACTOR_PRO_PAGE_SIZE, fetcher.fetch_factor_pro),
             )
         ),

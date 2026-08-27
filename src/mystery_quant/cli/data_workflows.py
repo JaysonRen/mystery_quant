@@ -13,6 +13,7 @@ from tqdm import tqdm  # type: ignore[import-untyped]  # tqdm 当前未提供内
 from mystery_quant.config import Settings, get_settings, resolve_project_path
 from mystery_quant.data.backup import DuckDBBackupService
 from mystery_quant.data.exceptions import DataError
+from mystery_quant.data.governance import StockUniverseGovernor
 from mystery_quant.data.raw_sync import (
     RawHistoryResult,
     RawHistorySynchronizer,
@@ -69,6 +70,7 @@ def register_data_workflow_commands(data_app: typer.Typer) -> None:
         validate_only: bool = typer.Option(False, "--validate-only"),
         preflight: bool = typer.Option(True, "--preflight/--no-preflight"),
         reuse_existing: bool = typer.Option(True, "--reuse-existing/--fresh"),
+        refresh_stock_basic: bool = typer.Option(False, "--refresh-stock-basic"),
     ) -> None:
         """Build a raw-only database and atomically install it after validation."""
         settings = _with_request_interval(get_settings(), request_interval)
@@ -85,6 +87,7 @@ def register_data_workflow_commands(data_app: typer.Typer) -> None:
                 install=not validate_only,
                 preflight=preflight,
                 reuse_existing=reuse_existing,
+                refresh_stock_basic=refresh_stock_basic,
                 preflight_callback=_echo_preflight,
             )
         except (DataError, ValueError, RawRebuildError) as exc:
@@ -97,6 +100,27 @@ def register_data_workflow_commands(data_app: typer.Typer) -> None:
         typer.echo(
             f"rebuild-raw status=succeeded action={action} database={result.database_path}{backup} "
             f"datasets={len(result.history.results)}"
+        )
+
+    @data_app.command("govern-stock-universe")
+    def govern_stock_universe_command(
+        validate_only: bool = typer.Option(False, "--validate-only"),
+    ) -> None:
+        """Remove out-of-universe raw rows through a validated database copy."""
+        try:
+            result = StockUniverseGovernor(get_settings()).govern(install=not validate_only)
+        except DataError as exc:
+            _fail("govern-stock-universe", exc)
+            raise typer.Exit(code=1) from exc
+        for table in result.tables:
+            typer.echo(
+                f"stock_universe_govern dataset={table.dataset} before={table.before} "
+                f"removed={table.removed} after={table.after}"
+            )
+        action = "installed" if result.installed else "validated"
+        typer.echo(
+            f"govern-stock-universe status=succeeded action={action} "
+            f"database={result.database_path} backup={result.backup.path}"
         )
 
     @data_app.command("check-readiness")
@@ -210,6 +234,7 @@ class _TqdmProgressReporter:
         self._completed[progress.dataset] = progress.partitions_completed
         bar.set_postfix(
             rows=progress.rows_written,
+            filtered=progress.rows_filtered,
             date=progress.partition_date.isoformat(),
             checkpoint=_format_checkpoint(progress),
         )
@@ -244,7 +269,9 @@ def _echo_history_result(result: RawHistoryResult) -> None:
     for item in result.results:
         message = (
             f"raw_sync dataset={item.dataset} status={item.status} run_id={item.run_id} "
-            f"range={item.requested_start}:{item.requested_end} rows={item.rows_written} "
+            f"range={item.requested_start}:{item.requested_end} "
+            f"rows_received={item.rows_received} rows_filtered={item.rows_filtered} "
+            f"rows_written={item.rows_written} "
             f"observed={item.observed_start}:{item.observed_end}"
         )
         if item.error_type:

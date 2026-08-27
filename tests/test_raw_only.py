@@ -33,7 +33,7 @@ from mystery_quant.data.storage import transaction
 
 def _daily_source(*, rows: int = 1, include_open: bool = True) -> pd.DataFrame:
     values: dict[str, object] = {
-        "ts_code": ["430001.BJ", "600000.SH"][:rows],
+        "ts_code": ["600000.SH", "000001.SZ"][:rows],
         "trade_date": ["20200102"] * rows,
         "high": [11.0, 21.0][:rows],
         "low": [9.0, 19.0][:rows],
@@ -108,7 +108,7 @@ def test_missing_non_key_field_is_stored_as_null(test_settings) -> None:
     fetcher = TushareFetcher(client)
     normalized = fetcher.fetch_daily(DateRequest(date(2020, 1, 2), limit=2))
     assert normalized["open"].isna().all()
-    assert normalized.loc[0, "ts_code"] == "430001.BJ"
+    assert normalized.loc[0, "ts_code"] == "600000.SH"
 
     storage = __import__("mystery_quant.data.storage", fromlist=["DuckDBStorage"]).DuckDBStorage(
         test_settings.db_path, timezone=test_settings.timezone
@@ -294,7 +294,7 @@ def test_natural_date_range_requests_every_calendar_day(storage, test_settings) 
     assert requested == [date(2020, 1, 1), date(2020, 1, 2), date(2020, 1, 3)]
 
 
-def test_stock_basic_is_one_final_snapshot_and_keeps_bse(test_settings) -> None:
+def test_stock_basic_syncs_all_statuses_and_excludes_bse(test_settings) -> None:
     from mystery_quant.data.storage import DuckDBStorage
 
     storage = DuckDBStorage.from_settings(test_settings)
@@ -306,11 +306,13 @@ def test_stock_basic_is_one_final_snapshot_and_keeps_bse(test_settings) -> None:
     )
     assert result.status == STATUS_SUCCEEDED
     snapshot = DuckDBRepository(storage).get_stock_basic_snapshot(date(2026, 8, 21))
-    assert set(snapshot["ts_code"]) == {"430001.BJ", "600000.SH"}
+    assert set(snapshot["ts_code"]) == {"600000.SH"}
     assert {pd.Timestamp(value).date() for value in snapshot["snapshot_date"]} == {
         date(2026, 8, 21)
     }
-    assert len(client.calls) == 1
+    assert [params["list_status"] for _, params in client.calls] == ["L", "D", "P"]
+    assert result.rows_received == 2
+    assert result.rows_filtered == 1
 
 
 def test_readiness_only_blocks_explicit_failed_runs(storage, test_settings) -> None:

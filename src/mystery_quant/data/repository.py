@@ -19,7 +19,7 @@ from mystery_quant.constants import (
     STOCK_SUSPEND_DATASET,
 )
 from mystery_quant.data.exceptions import DataError
-from mystery_quant.data.schemas import get_table_schema
+from mystery_quant.data.schemas import TableSchema, get_table_schema
 from mystery_quant.data.storage import DuckDBStorage
 
 
@@ -32,6 +32,21 @@ class DataRepository(Protocol):
         start_date: date,
         end_date: date,
         ts_code: str | None = None,
+    ) -> pd.DataFrame: ...
+
+    def get_date_bounds(self, dataset: str) -> tuple[date | None, date | None]: ...
+
+    def get_trading_dates(
+        self,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> tuple[date, ...]: ...
+
+    def get_raw_tail(
+        self,
+        dataset: str,
+        before_date: date,
+        rows_per_symbol: int,
     ) -> pd.DataFrame: ...
 
 
@@ -74,6 +89,93 @@ class DuckDBRepository:
                 return cast(pd.DataFrame, connection.execute(sql, parameters).fetchdf())
             except Exception as exc:
                 raise DataError("raw repository query failed") from exc
+
+    def get_date_bounds(self, dataset: str) -> tuple[date | None, date | None]:
+        """Return the observed date bounds for one raw dataset."""
+        _validate_raw_dataset(dataset)
+        if not self.storage.exists:
+            return None, None
+        date_column = _date_column(dataset)
+        schema_name, table_name = dataset.split(".", maxsplit=1)
+        sql = (
+            f'SELECT MIN("{date_column}"), MAX("{date_column}") FROM "{schema_name}"."{table_name}"'
+        )
+        with self.storage.connect(read_only=True) as connection:
+            try:
+                row = connection.execute(sql).fetchone()
+            except Exception as exc:
+                raise DataError("raw repository bounds query failed") from exc
+        if row is None:
+            return None, None
+        return cast(date | None, row[0]), cast(date | None, row[1])
+
+    def get_trading_dates(
+        self,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> tuple[date, ...]:
+        """Return ordered market dates observed in raw daily bars."""
+        if start_date is not None and end_date is not None and start_date > end_date:
+            raise ValueError("start_date must not exceed end_date")
+        if not self.storage.exists:
+            return ()
+        conditions: list[str] = []
+        parameters: list[object] = []
+        if start_date is not None:
+            conditions.append('"trade_date" >= ?')
+            parameters.append(start_date)
+        if end_date is not None:
+            conditions.append('"trade_date" <= ?')
+            parameters.append(end_date)
+        where_clause = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+        sql = (
+            'SELECT DISTINCT "trade_date" FROM "raw"."stock_daily"'
+            f'{where_clause} ORDER BY "trade_date"'
+        )
+        with self.storage.connect(read_only=True) as connection:
+            try:
+                rows = connection.execute(sql, parameters).fetchall()
+            except Exception as exc:
+                raise DataError("raw repository trading-date query failed") from exc
+        return tuple(cast(date, row[0]) for row in rows)
+
+    def get_raw_tail(
+        self,
+        dataset: str,
+        before_date: date,
+        rows_per_symbol: int,
+    ) -> pd.DataFrame:
+        """Return the latest raw rows before a date for every stock."""
+        schema = _validate_raw_dataset(dataset)
+        if rows_per_symbol <= 0:
+            raise ValueError("rows_per_symbol must be positive")
+        if not self.storage.exists:
+            return pd.DataFrame(columns=list(schema.column_names))
+        date_column = _date_column(dataset)
+        schema_name, table_name = dataset.split(".", maxsplit=1)
+        selected_columns = ", ".join(f'"{column}"' for column in schema.column_names)
+        tie_breakers = [name for name in schema.key_columns if name not in ("ts_code", date_column)]
+        window_order = ", ".join(
+            [f'"{date_column}" DESC', *(f'"{name}" ASC' for name in tie_breakers)]
+        )
+        result_order = ", ".join(
+            [f'"{date_column}"', '"ts_code"', *(f'"{name}"' for name in tie_breakers)]
+        )
+        sql = (
+            f"SELECT {selected_columns} FROM ("
+            f"SELECT {selected_columns}, ROW_NUMBER() OVER ("
+            f'PARTITION BY "ts_code" ORDER BY {window_order}) AS "_tail_row" '
+            f'FROM "{schema_name}"."{table_name}" WHERE "{date_column}" < ?'
+            f') WHERE "_tail_row" <= ? ORDER BY {result_order}'
+        )
+        with self.storage.connect(read_only=True) as connection:
+            try:
+                return cast(
+                    pd.DataFrame,
+                    connection.execute(sql, [before_date, rows_per_symbol]).fetchdf(),
+                )
+            except Exception as exc:
+                raise DataError("raw repository tail query failed") from exc
 
     def get_stock_basic_snapshot(self, snapshot_date: date | None = None) -> pd.DataFrame:
         if snapshot_date is None:
@@ -126,3 +228,15 @@ class DuckDBRepository:
         self, start_date: date, end_date: date, ts_code: str | None = None
     ) -> pd.DataFrame:
         return self.get_raw(STOCK_FACTOR_PRO_DATASET, start_date, end_date, ts_code)
+
+
+def _validate_raw_dataset(dataset: str) -> TableSchema:
+    """Return the registered raw schema after validating the dataset name."""
+    if dataset not in RAW_DATASETS:
+        raise DataError("repository only exposes raw datasets")
+    return get_table_schema(dataset)
+
+
+def _date_column(dataset: str) -> str:
+    """Return the registered partition date column for a raw dataset."""
+    return "snapshot_date" if dataset == STOCK_BASIC_DATASET else "trade_date"

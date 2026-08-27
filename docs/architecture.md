@@ -2,7 +2,7 @@
 
 ## 1. 项目边界
 
-本项目是非商用个人 A 股量化研究仓库。当前只负责把 Tushare 股票接口的原始响应按日期写入 DuckDB，并提供只读 repository 查询。因子计算、策略、选股、回测、通知和常驻调度保持为后续层，不得反向侵入数据采集层。
+本项目是非商用个人 A 股量化研究仓库。数据层负责把 Tushare 股票接口的原始响应按日期写入 DuckDB，并提供只读 repository 查询；当前还支持从 raw 数据生成 `limit_up_v1` 派生 CSV。模型训练、策略、回测、通知和常驻调度保持为后续层，不得反向侵入数据采集层。
 
 数据库不保存 core 业务表、申万分类、指数权重、公共备用源、字段修复结果或过滤证据。raw 数据允许空行、空字段和空分区；数据层不以业务完整性推断供应商成功，也不因空数据让同步停在一个日期或接口上循环。
 
@@ -21,6 +21,7 @@
 8. 所有真实供应商操作使用根目录 `.env` 的 token，日志和审计只记录脱敏标签。
 9. 新库采用临时 DuckDB 构建，备份、校验和成功后原子替换保证旧库不被失败运行破坏。
 10. 代码保持分层解耦和可读性，但不为个人项目叠加企业级质量闸门、修复流程或完整性熔断。
+11. 派生数据集通过 repository 只读取数，由因子层计算特征、选股层装配样本，只写 `outputs/`。
 
 ## 3. 目录结构
 
@@ -46,8 +47,10 @@ mystery_quant/
 │   │   ├── rebuild.py
 │   │   └── backup.py
 │   ├── factors/
+│   │   └── limit_up_features.py
 │   ├── strategies/
 │   ├── selection/
+│   │   └── limit_up_dataset.py
 │   ├── backtest/
 │   ├── notify/
 │   └── cli/
@@ -116,6 +119,8 @@ data.pagination（原始页游标/摘要、统一证券过滤和短写提交）
 - `data govern-stock-universe`：不访问供应商；从项目外备份复制临时库，逐表删除目标沪深 A 股之外的 raw 行，校验后原子替换。`--validate-only` 只保留候选库。
 - `data check-readiness`：只读检查显式失败运行；空数据、空库和覆盖不完整只输出提示并返回成功。
 - `data backup` / `data restore`：使用单写锁、manifest、临时文件和原子替换；备份目录默认位于用户目录，可由 `MQ_BACKUP_DIR` 指向项目外绝对路径。
+- `dataset build-history`：按日期范围生成带次日连板标签的 `limit_up_v1` 历史 CSV。
+- `dataset build-daily`：按指定或最新共同交易日生成同特征契约、空标签的待预测 CSV。
 
 活动库 `data/market.duckdb` 是项目内唯一数据库文件。成功备份后自动执行 7 份 daily、3 份 monthly 的保留策略；项目内不保存备份副本、历史报告或运行日志。
 

@@ -52,6 +52,17 @@ readiness 只把 `meta.sync_run` 中明确失败的接口运行列为错误。�
 
 备份默认写入用户目录下的 `mystery_quant_backups`，也可通过根目录 `.env` 的 `MQ_BACKUP_DIR` 指向项目外的绝对路径。`data/` 只保留活动库，不保存备份副本、报告或运行日志。每次成功备份后自动执行保留策略，最多保留 7 份 daily 和 3 份 monthly；manifest 中只记录文件大小、SHA-256 和时间，不记录密钥或请求信息。
 
+## 涨停连板数据集
+
+`limit_up_v1` 从 raw 表只读生成 CSV，不写回数据库。历史样本为收盘涨停、非一字板、开盘涨幅不高于 3% 且非 ST 的股票，标签表示下一交易日是否再次收盘涨停；每日模式使用同一特征契约并保留空标签。
+
+```text
+uv run --no-sync mystery-quant dataset build-history --start-date 20160101 --end-date 20260821
+uv run --no-sync mystery-quant dataset build-daily --as-of-date 20260821
+```
+
+输出位于 `outputs/datasets/limit_up_v1/` 且不会提交到 Git。完整数据、特征和验收契约见 `docs/limit-up-dataset-development-plan.md`。
+
 ## 配置与开发
 
 - 非敏感配置：`config/settings.yaml`

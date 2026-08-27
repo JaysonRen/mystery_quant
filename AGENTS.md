@@ -30,6 +30,7 @@
 - 业务代码不直接访问 Tushare 或 DuckDB，只通过 `data.repository` 读数据。Tushare 只出现在 `data.fetcher`，DuckDB 只由数据层访问。
 - 密钥只存在根目录 `.env`，仓库只提交 `.env.example`。密钥不得进入代码、配置、日志、测试、审计或 commit。
 - 量化计算不得使用未来数据；回测只读数据库并计入交易成本。
+- 派生训练/预测数据集只通过 `data.repository` 读取 raw 数据，只写 `outputs/`，不得回写数据库。
 - 不伪造股票代码、日期或空响应对应的业务行。
 - 依赖只用 `uv` 管理；`uv.lock` 只能由 `uv sync` 生成。
 
@@ -65,6 +66,8 @@
 
 仍属当前范围之外：realtime、申万/指数同步、gap diagnosis、fallback、repair、质量解决、core 表。
 
+当前支持 `limit_up_v1` 派生 CSV：收盘涨停、非一字板、开盘涨幅不高于 3%、排除 ST，标签为下一交易日是否收盘涨停。历史和每日模式必须共用特征契约；每日标签留空。详细口径见 `docs/limit-up-dataset-development-plan.md`。模型训练、调参和 Top5 排名仍不在当前范围。
+
 raw / meta 表清单、主键和默认同步范围见 `docs/architecture.md`。默认历史范围为 `20160101` 到 `20260821`；`stock_basic` 只保存 `snapshot_date=20260821` 的快照，并按 `list_status=L/D/P` 分段拉取。
 
 兼容性规则是后续实现的目标。供应商映射使用 `stk_limit` 和 `stk_factor_pro`；`limit_list_d` 是不同接口，不替换现有 `raw.stock_limit`。`stk_limit` 请求页大小不得超过 5800；若供应商无视该限制并返回超页响应，将该原始页作为终止页，不能再按 offset 请求重复页。`stk_factor_pro` 使用不低于 2 秒的有效请求间隔。现有同步代码若仍把缺主键当成整批失败，只在任务真正改到同步实现时再对齐代码和测试，不要在无关改动里顺手重写分页。
@@ -91,6 +94,7 @@ raw / meta 表清单、主键和默认同步范围见 `docs/architecture.md`。�
 ## 验收
 
 新增或修改功能用离线 fake SDK 和临时 DuckDB 测试。不要把离线测试说成真实供应商已成功。
+数据集测试只使用合成 DataFrame 和临时 DuckDB；活动库仅允许只读生成验收，CSV 写入已忽略的 `outputs/`。
 
 完成代码后依次运行：
 

@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from functools import partial
+from time import sleep
 from uuid import uuid4
 from zoneinfo import ZoneInfo
+
+import pandas as pd
 
 from mystery_quant.config import Settings
 from mystery_quant.constants import (
@@ -30,7 +35,7 @@ from mystery_quant.constants import (
     STOCK_SUSPEND_DATASET,
     STOCK_SUSPEND_PAGE_SIZE,
 )
-from mystery_quant.data.exceptions import DataError
+from mystery_quant.data.exceptions import DataError, SyncError
 from mystery_quant.data.fetcher import DateRequest, StockBasicRequest, TushareFetcher
 from mystery_quant.data.pagination import (
     DateEndpoint,
@@ -49,14 +54,71 @@ from mystery_quant.data.pagination import (
     _PartitionResult,
     _read_checkpoint,
     _record_completed,
+    _request_interval_for,
     _resume_position,
     _RunTotals,
     _success_result,
     _validate_range,
 )
+from mystery_quant.data.schemas import get_table_schema
 from mystery_quant.data.storage import DuckDBStorage, transaction, write_sync_run
 
-__all__ = ("ProgressCallback", "SyncProgress")
+__all__ = (
+    "PreflightCallback",
+    "ProgressCallback",
+    "RawHistoryResult",
+    "RawPreflightError",
+    "RawPreflightResult",
+    "SyncProgress",
+)
+
+
+@dataclass(frozen=True)
+class RawPreflightResult:
+    """Supplier-redacted result for one raw interface probe."""
+
+    dataset: str
+    status: str
+    rows: int
+    error_type: str | None = None
+
+
+PreflightCallback = Callable[[RawPreflightResult], None]
+
+
+class RawPreflightError(DataError):
+    """At least one raw interface failed its non-writing preflight probe."""
+
+    def __init__(self, failed_datasets: tuple[str, ...]) -> None:
+        super().__init__("raw interface preflight failed")
+        self.failed_datasets = failed_datasets
+
+
+def _emit_progress_state(
+    callback: ProgressCallback | None,
+    endpoint: DateEndpoint | SnapshotEndpoint,
+    partition_date: date,
+    observation_status: str,
+    completed: int,
+    total: int,
+    checkpoint_date: date | None,
+    checkpoint_cursor: str | None,
+) -> None:
+    if callback is None:
+        return
+    callback(
+        SyncProgress(
+            endpoint.dataset,
+            partition_date,
+            observation_status,
+            completed,
+            total,
+            0,
+            0,
+            checkpoint_date,
+            checkpoint_cursor,
+        )
+    )
 
 
 class RawSynchronizer:
@@ -83,13 +145,44 @@ class RawSynchronizer:
     ) -> RawSyncResult:
         """Synchronize every natural day in an inclusive date range."""
         _validate_range(start_date, end_date)
+        total = (end_date - start_date).days + 1
         state, position = self._prepare(endpoint.dataset, start_date, end_date, resume)
         if position is None:
-            return _record_completed(
+            result = _record_completed(
                 self.storage, endpoint.dataset, start_date, end_date, state, self._now
             )
+            _emit_progress_state(
+                self.progress_callback,
+                endpoint,
+                end_date,
+                "completed",
+                total,
+                total,
+                state.last_date,
+                state.cursor,
+            )
+            return result
+        completed_before = max((position[0] - start_date).days, 0)
+        _emit_progress_state(
+            self.progress_callback,
+            endpoint,
+            position[0],
+            "pending",
+            completed_before,
+            total,
+            state.last_date,
+            state.cursor,
+        )
         run_id, started_at = self._start_run(endpoint.dataset, start_date, end_date)
-        return self._run_range(endpoint, start_date, end_date, position, run_id, started_at)
+        return self._run_range(
+            endpoint,
+            start_date,
+            end_date,
+            position,
+            run_id,
+            started_at,
+            completed_before,
+        )
 
     def sync_snapshot(
         self,
@@ -101,9 +194,30 @@ class RawSynchronizer:
         """Synchronize one stock-basic snapshot with checkpoint resume."""
         state, position = self._prepare(endpoint.dataset, snapshot_date, snapshot_date, resume)
         if position is None:
-            return _record_completed(
+            result = _record_completed(
                 self.storage, endpoint.dataset, snapshot_date, snapshot_date, state, self._now
             )
+            _emit_progress_state(
+                self.progress_callback,
+                endpoint,
+                snapshot_date,
+                "completed",
+                1,
+                1,
+                state.last_date,
+                state.cursor,
+            )
+            return result
+        _emit_progress_state(
+            self.progress_callback,
+            endpoint,
+            snapshot_date,
+            "pending",
+            0,
+            1,
+            state.last_date,
+            state.cursor,
+        )
         run_id, started_at = self._start_run(endpoint.dataset, snapshot_date, snapshot_date)
         partition = self._pages.sync(
             endpoint.dataset,
@@ -174,13 +288,23 @@ class RawSynchronizer:
         position: tuple[date, int],
         run_id: str,
         started_at: datetime,
+        completed_before: int,
     ) -> RawSyncResult:
         totals = _RunTotals()
         current, offset = position
         total = (end_date - start_date).days + 1
         while current <= end_date:
             failure = self._process_partition(
-                endpoint, current, offset, start_date, end_date, run_id, started_at, totals, total
+                endpoint,
+                current,
+                offset,
+                start_date,
+                end_date,
+                run_id,
+                started_at,
+                totals,
+                total,
+                completed_before,
             )
             if failure is not None:
                 return failure
@@ -209,6 +333,7 @@ class RawSynchronizer:
         started_at: datetime,
         totals: _RunTotals,
         total: int,
+        completed_before: int,
     ) -> RawSyncResult | None:
         partition = self._sync_partition(endpoint, partition_date, offset, run_id)
         _add_partition(totals, partition, partition_date)
@@ -232,7 +357,7 @@ class RawSynchronizer:
             endpoint,
             partition,
             partition_date,
-            totals.partitions,
+            completed_before + totals.partitions,
             total,
             totals,
         )
@@ -448,12 +573,24 @@ class RawHistorySynchronizer:
         end_date: date,
         *,
         resume: bool = True,
+        preflight: bool = True,
         progress_callback: ProgressCallback | None = None,
+        preflight_callback: PreflightCallback | None = None,
     ) -> RawHistoryResult:
         """Synchronize stock-basic and all date endpoints in fixed order."""
         _validate_range(start_date, end_date)
         if progress_callback is not None:
             self.synchronizer.progress_callback = progress_callback
+        if preflight:
+            probes = self.preflight(
+                start_date,
+                end_date,
+                resume=resume,
+                callback=preflight_callback,
+            )
+            failed_datasets = tuple(probe.dataset for probe in probes if probe.status == "failed")
+            if failed_datasets:
+                raise RawPreflightError(failed_datasets)
         snapshot = self.synchronizer.sync_snapshot(
             SnapshotEndpoint(
                 STOCK_BASIC_DATASET,
@@ -475,6 +612,98 @@ class RawHistorySynchronizer:
             else STATUS_SUCCEEDED
         )
         return RawHistoryResult(status, tuple(results))
+
+    def preflight(
+        self,
+        start_date: date,
+        end_date: date,
+        *,
+        resume: bool = True,
+        callback: PreflightCallback | None = None,
+    ) -> tuple[RawPreflightResult, ...]:
+        """Probe each raw interface once without writing storage state.
+
+        Args:
+            start_date: First historical date used to choose a probe position.
+            end_date: Last historical date used to choose a probe position.
+            resume: Whether the existing checkpoint chooses the probe position.
+            callback: Optional callback for redacted per-interface results.
+
+        Returns:
+            One result for the stock snapshot and each date endpoint.
+
+        Raises:
+            DataError: If the local checkpoint cannot be read.
+        """
+        _validate_range(start_date, end_date)
+        snapshot = SnapshotEndpoint(
+            STOCK_BASIC_DATASET,
+            STOCK_BASIC_PAGE_SIZE,
+            self.fetcher.fetch_stock_basic,
+        )
+        probes: list[tuple[str, Callable[[], pd.DataFrame]]] = [
+            (
+                snapshot.dataset,
+                partial(
+                    snapshot.fetch_page,
+                    StockBasicRequest(
+                        self.synchronizer.settings.final_backfill_date,
+                        0,
+                        snapshot.page_size,
+                    ),
+                ),
+            )
+        ]
+        for endpoint in build_date_endpoints(self.fetcher):
+            probe_date, probe_offset = self._probe_position(
+                endpoint.dataset, start_date, end_date, resume
+            )
+            probes.append(
+                (
+                    endpoint.dataset,
+                    partial(
+                        endpoint.fetch_page,
+                        DateRequest(probe_date, probe_offset, endpoint.page_size),
+                    ),
+                )
+            )
+
+        results: list[RawPreflightResult] = []
+        for dataset, fetch in probes:
+            try:
+                frame = fetch()
+                _validate_preflight_frame(dataset, frame)
+                result = RawPreflightResult(dataset, "passed", len(frame.index))
+            except DataError as exc:
+                result = RawPreflightResult(dataset, "failed", 0, _error_type(exc))
+            finally:
+                interval = _request_interval_for(
+                    dataset, self.synchronizer.settings.request_interval_seconds
+                )
+                if interval > 0:
+                    sleep(interval)
+            results.append(result)
+            if callback is not None:
+                callback(result)
+        return tuple(results)
+
+    def _probe_position(
+        self, dataset: str, start_date: date, end_date: date, resume: bool
+    ) -> tuple[date, int]:
+        if not resume or not self.synchronizer.storage.exists:
+            return start_date, 0
+        state = _read_checkpoint(self.synchronizer.storage, dataset)
+        position = _resume_position(state, start_date, end_date)
+        return position if position is not None else (end_date, 0)
+
+
+def _validate_preflight_frame(dataset: str, frame: object) -> None:
+    """Validate the normalized probe frame without applying business filters."""
+    if not isinstance(frame, pd.DataFrame):
+        raise SyncError("provider response type is invalid", provider_error_category="provider")
+    expected = get_table_schema(dataset).column_names
+    if tuple(str(column) for column in frame.columns) != expected:
+        raise SyncError("provider response columns are invalid", provider_error_category="provider")
 
 
 def build_date_endpoints(fetcher: TushareFetcher) -> tuple[DateEndpoint, ...]:

@@ -6,7 +6,9 @@ import hashlib
 import json
 import os
 from datetime import date, datetime, timedelta
+from io import StringIO
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import call, patch
 
 import pandas as pd
@@ -14,24 +16,40 @@ import pytest
 from conftest import FakeTushareClient
 from typer.testing import CliRunner
 
+from mystery_quant.cli.data_workflows import _TqdmProgressReporter
 from mystery_quant.cli.main import app
 from mystery_quant.constants import (
     DATASET_PARTITION_OBSERVATION_DATASET,
     RAW_DATASETS,
+    SCOPE_ALL,
     STATUS_FAILED,
     STATUS_SUCCEEDED,
     STOCK_DAILY_DATASET,
+    STOCK_FACTOR_PRO_DATASET,
+    STOCK_FACTOR_PRO_PAGE_SIZE,
+    STOCK_LIMIT_DATASET,
+    STOCK_LIMIT_PAGE_SIZE,
     SYNC_CHECKPOINT_DATASET,
+    SYNC_RUN_DATASET,
 )
 from mystery_quant.data.backup import BackupError, DuckDBBackupService
 from mystery_quant.data.exceptions import DataError, SyncError
 from mystery_quant.data.fetcher import DateRequest, TushareFetcher
 from mystery_quant.data.lock import LockError, SingleWriterLock
-from mystery_quant.data.raw_sync import DateEndpoint, RawHistorySynchronizer, RawSynchronizer
+from mystery_quant.data.pagination import SyncProgress
+from mystery_quant.data.raw_sync import (
+    DateEndpoint,
+    RawHistoryResult,
+    RawHistorySynchronizer,
+    RawPreflightError,
+    RawSynchronizer,
+    build_date_endpoints,
+)
 from mystery_quant.data.readiness import ReadinessChecker
 from mystery_quant.data.rebuild import (
     RawDatabaseRebuilder,
     RawRebuildError,
+    RawRebuildResult,
     list_rebuild_artifacts,
 )
 from mystery_quant.data.schemas import TABLE_SCHEMAS, get_table_schema
@@ -158,13 +176,441 @@ def test_sync_all_continues_after_a_failed_endpoint(storage, test_settings) -> N
     )
     history = RawHistorySynchronizer(
         RawSynchronizer(storage, test_settings), TushareFetcher(client)
-    ).sync_all(date(2020, 1, 2), date(2020, 1, 2))
+    ).sync_all(date(2020, 1, 2), date(2020, 1, 2), preflight=False)
 
     assert history.status == STATUS_FAILED
     assert len(history.results) == 8
     assert history.results[0].status == STATUS_FAILED
     assert all(result.status == STATUS_SUCCEEDED for result in history.results[1:])
     assert [name for name, _ in client.calls] == ["stock_basic", *endpoint_names]
+
+
+def test_raw_endpoint_contract_uses_official_methods_and_limits(test_settings) -> None:
+    client = FakeTushareClient({"stk_limit": [pd.DataFrame()], "stk_factor_pro": [pd.DataFrame()]})
+    fetcher = TushareFetcher(client)
+
+    fetcher.fetch_limit(DateRequest(date(2020, 1, 2)))
+    fetcher.fetch_factor_pro(DateRequest(date(2020, 1, 2)))
+
+    limit_call = client.calls[0]
+    factor_call = client.calls[1]
+    assert limit_call[0] == "stk_limit"
+    assert limit_call[1]["limit"] == 5800
+    assert limit_call[1]["limit"] == STOCK_LIMIT_PAGE_SIZE
+    assert limit_call[1]["fields"] == get_table_schema(STOCK_LIMIT_DATASET).request_fields
+    assert factor_call[0] == "stk_factor_pro"
+    assert factor_call[1]["limit"] == STOCK_FACTOR_PRO_PAGE_SIZE
+    assert factor_call[1]["fields"] == get_table_schema(STOCK_FACTOR_PRO_DATASET).request_fields
+    assert all(name != "limit_list_d" for name, _ in client.calls)
+
+    endpoints = {endpoint.dataset: endpoint for endpoint in build_date_endpoints(fetcher)}
+    assert endpoints[STOCK_LIMIT_DATASET].page_size == STOCK_LIMIT_PAGE_SIZE
+    assert endpoints[STOCK_FACTOR_PRO_DATASET].page_size == STOCK_FACTOR_PRO_PAGE_SIZE
+
+
+def test_preflight_checks_all_interfaces_without_writing(storage, test_settings) -> None:
+    endpoint_names = [
+        "stock_basic",
+        "daily",
+        "daily_basic",
+        "adj_factor",
+        "stock_st",
+        "suspend_d",
+        "stk_limit",
+        "stk_factor_pro",
+    ]
+    client = FakeTushareClient({name: [pd.DataFrame()] for name in endpoint_names})
+    events = []
+    synchronizer = RawHistorySynchronizer(
+        RawSynchronizer(storage, test_settings), TushareFetcher(client)
+    )
+
+    results = synchronizer.preflight(date(2020, 1, 1), date(2020, 1, 3), callback=events.append)
+
+    assert [name for name, _ in client.calls] == endpoint_names
+    assert [result.status for result in results] == ["passed"] * 8
+    assert events == list(results)
+    with storage.connect(read_only=True) as connection:
+        counts = connection.execute(
+            "SELECT "
+            f"(SELECT COUNT(*) FROM {SYNC_RUN_DATASET}), "
+            f"(SELECT COUNT(*) FROM {SYNC_CHECKPOINT_DATASET}), "
+            f"(SELECT COUNT(*) FROM {DATASET_PARTITION_OBSERVATION_DATASET})"
+        ).fetchone()
+    assert counts == (0, 0, 0)
+
+
+def test_preflight_reports_all_failures_and_blocks_history_sync(storage, test_settings) -> None:
+    endpoint_names = [
+        "stock_basic",
+        "daily",
+        "daily_basic",
+        "adj_factor",
+        "stock_st",
+        "suspend_d",
+        "stk_limit",
+        "stk_factor_pro",
+    ]
+    responses = {name: [pd.DataFrame()] for name in endpoint_names}
+    responses["stk_limit"] = [RuntimeError("provider response failed")]
+    client = FakeTushareClient(responses)
+    synchronizer = RawHistorySynchronizer(
+        RawSynchronizer(storage, test_settings), TushareFetcher(client)
+    )
+
+    with pytest.raises(RawPreflightError) as error:
+        synchronizer.sync_all(date(2020, 1, 1), date(2020, 1, 3))
+
+    assert error.value.failed_datasets == (STOCK_LIMIT_DATASET,)
+    assert [name for name, _ in client.calls] == endpoint_names
+    with storage.connect(read_only=True) as connection:
+        count = connection.execute(f"SELECT COUNT(*) FROM {SYNC_RUN_DATASET}").fetchone()
+    assert count == (0,)
+
+
+def test_preflight_uses_checkpoint_cursor_only_when_resuming(storage, test_settings) -> None:
+    with storage.connect() as connection, transaction(connection):
+        connection.execute(
+            f"INSERT INTO {SYNC_CHECKPOINT_DATASET} "
+            "(dataset, scope, last_success_date, last_success_cursor, last_run_id) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [STOCK_DAILY_DATASET, SCOPE_ALL, date(2020, 1, 2), "7", "seed"],
+        )
+    endpoint_names = [
+        "stock_basic",
+        "daily",
+        "daily_basic",
+        "adj_factor",
+        "stock_st",
+        "suspend_d",
+        "stk_limit",
+        "stk_factor_pro",
+    ]
+    client = FakeTushareClient({name: [pd.DataFrame(), pd.DataFrame()] for name in endpoint_names})
+    synchronizer = RawHistorySynchronizer(
+        RawSynchronizer(storage, test_settings), TushareFetcher(client)
+    )
+
+    synchronizer.preflight(date(2020, 1, 1), date(2020, 1, 3))
+    synchronizer.preflight(date(2020, 1, 1), date(2020, 1, 3), resume=False)
+
+    daily_calls = [params for name, params in client.calls if name == "daily"]
+    assert daily_calls[0]["trade_date"] == "20200102"
+    assert daily_calls[0]["offset"] == 7
+    assert daily_calls[1]["trade_date"] == "20200101"
+    assert daily_calls[1]["offset"] == 0
+
+
+def test_progress_starts_immediately_and_updates_each_partition(storage, test_settings) -> None:
+    events = []
+    endpoint = DateEndpoint(
+        STOCK_DAILY_DATASET,
+        2,
+        lambda _: pd.DataFrame(columns=get_table_schema(STOCK_DAILY_DATASET).column_names),
+    )
+
+    result = RawSynchronizer(storage, test_settings, events.append).sync_date_endpoint(
+        endpoint, date(2020, 1, 1), date(2020, 1, 3)
+    )
+
+    assert result.status == STATUS_SUCCEEDED
+    assert [(event.partitions_completed, event.partitions_total) for event in events] == [
+        (0, 3),
+        (1, 3),
+        (2, 3),
+        (3, 3),
+    ]
+
+
+def test_tqdm_progress_reports_multiple_datasets_and_closes_partial_bars() -> None:
+    stream = StringIO()
+    reporter = _TqdmProgressReporter(stream)
+
+    reporter(
+        SyncProgress(
+            "raw.stock_daily",
+            date(2020, 1, 1),
+            "rows_observed",
+            1,
+            2,
+            10,
+            8,
+            date(2020, 1, 1),
+            None,
+        )
+    )
+    reporter(
+        SyncProgress(
+            "raw.stock_daily",
+            date(2020, 1, 2),
+            "rows_observed",
+            2,
+            2,
+            20,
+            16,
+            date(2020, 1, 2),
+            None,
+        )
+    )
+    reporter(
+        SyncProgress(
+            "raw.stock_basic",
+            date(2020, 1, 2),
+            "empty_confirmed",
+            1,
+            1,
+            0,
+            0,
+            date(2020, 1, 2),
+            None,
+        )
+    )
+    reporter(
+        SyncProgress(
+            "raw.stock_limit",
+            date(2020, 1, 2),
+            "failed",
+            1,
+            2,
+            100,
+            90,
+            date(2020, 1, 2),
+            "1",
+        )
+    )
+    reporter.close()
+
+    output = stream.getvalue()
+    assert "raw.stock_daily" in output
+    assert "raw.stock_basic" in output
+    assert "rows=16" in output
+    assert "checkpoint=2020-01-02:-" in output
+    assert reporter._bars == {}
+    assert reporter._completed == {}
+
+
+def test_tqdm_progress_uses_cumulative_deltas_and_closes_empty_or_failed_bars() -> None:
+    class FakeBar:
+        def __init__(self, **options: object) -> None:
+            self.options = options
+            self.updates: list[int] = []
+            self.postfixes: list[dict[str, object]] = []
+            self.closed = False
+
+        def update(self, count: int = 1) -> None:
+            self.updates.append(count)
+
+        def set_postfix(self, **values: object) -> None:
+            self.postfixes.append(values)
+
+        def close(self) -> None:
+            self.closed = True
+
+    bars: list[FakeBar] = []
+
+    def make_bar(**options: object) -> FakeBar:
+        bar = FakeBar(**options)
+        bars.append(bar)
+        return bar
+
+    with patch("mystery_quant.cli.data_workflows.tqdm", side_effect=make_bar):
+        reporter = _TqdmProgressReporter()
+        reporter(
+            SyncProgress(
+                "raw.stock_daily",
+                date(2020, 1, 1),
+                "rows_observed",
+                1,
+                2,
+                10,
+                8,
+                date(2020, 1, 1),
+                None,
+            )
+        )
+        reporter(
+            SyncProgress(
+                "raw.stock_daily",
+                date(2020, 1, 2),
+                "rows_observed",
+                2,
+                2,
+                20,
+                16,
+                date(2020, 1, 2),
+                None,
+            )
+        )
+        reporter(
+            SyncProgress(
+                "raw.stock_basic",
+                date(2020, 1, 2),
+                "empty_confirmed",
+                1,
+                1,
+                0,
+                0,
+                date(2020, 1, 2),
+                None,
+            )
+        )
+        reporter(
+            SyncProgress(
+                "raw.stock_limit",
+                date(2020, 1, 2),
+                "failed",
+                1,
+                2,
+                100,
+                90,
+                date(2020, 1, 2),
+                "1",
+            )
+        )
+        reporter.close()
+
+    assert [bar.updates for bar in bars] == [[1, 1], [1], [1]]
+    assert bars[0].options["ascii"] is True
+    assert bars[0].options["dynamic_ncols"] is True
+    assert bars[0].postfixes[-1] == {
+        "rows": 16,
+        "date": "2020-01-02",
+        "checkpoint": "2020-01-02:-",
+    }
+    assert all(bar.closed for bar in bars)
+
+
+@pytest.mark.parametrize(
+    ("history_status", "expected_exit_code"),
+    [(STATUS_SUCCEEDED, 0), (STATUS_FAILED, 1)],
+)
+def test_sync_daily_all_cli_preserves_status_and_closes_progress(
+    test_settings, history_status: str, expected_exit_code: int
+) -> None:
+    class FakeReporter:
+        instances: ClassVar[list[FakeReporter]] = []
+
+        def __init__(self) -> None:
+            self.closed = False
+            self.instances.append(self)
+
+        def __call__(self, _: SyncProgress) -> None:
+            pass
+
+        def close(self) -> None:
+            self.closed = True
+
+    class FakeSynchronizer:
+        def sync_all(
+            self,
+            _: date,
+            __: date,
+            *,
+            resume: bool = True,
+            preflight: bool = True,
+            preflight_callback: object = None,
+        ) -> RawHistoryResult:
+            assert resume is True
+            assert preflight is True
+            assert preflight_callback is not None
+            return RawHistoryResult(history_status, ())
+
+    with (
+        patch("mystery_quant.cli.data_workflows.get_settings", return_value=test_settings),
+        patch("mystery_quant.cli.data_workflows._TqdmProgressReporter", FakeReporter),
+        patch(
+            "mystery_quant.cli.data_workflows.RawHistorySynchronizer.from_settings",
+            return_value=FakeSynchronizer(),
+        ),
+    ):
+        result = CliRunner().invoke(
+            app,
+            [
+                "data",
+                "sync-daily-all",
+                "--start-date",
+                "20200101",
+                "--end-date",
+                "20200101",
+            ],
+        )
+
+    assert result.exit_code == expected_exit_code
+    assert FakeReporter.instances[0].closed is True
+
+
+def test_rebuild_raw_cli_closes_progress_on_exception(test_settings) -> None:
+    class FakeReporter:
+        instances: ClassVar[list[FakeReporter]] = []
+
+        def __init__(self) -> None:
+            self.closed = False
+            self.instances.append(self)
+
+        def __call__(self, _: SyncProgress) -> None:
+            pass
+
+        def close(self) -> None:
+            self.closed = True
+
+    class FailingRebuilder:
+        def __init__(self, _: object) -> None:
+            pass
+
+        def rebuild(self, *args: object, **kwargs: object) -> RawRebuildResult:
+            raise RawRebuildError("synthetic rebuild failure")
+
+    with (
+        patch("mystery_quant.cli.data_workflows.get_settings", return_value=test_settings),
+        patch("mystery_quant.cli.data_workflows._TqdmProgressReporter", FakeReporter),
+        patch("mystery_quant.cli.data_workflows.RawDatabaseRebuilder", FailingRebuilder),
+    ):
+        result = CliRunner().invoke(
+            app,
+            [
+                "data",
+                "rebuild-raw",
+                "--start-date",
+                "20200101",
+                "--end-date",
+                "20200101",
+                "--validate-only",
+            ],
+        )
+
+    assert result.exit_code == 1
+    assert FakeReporter.instances[0].closed is True
+
+
+def test_rebuild_raw_cli_reports_resume_path(test_settings, tmp_path: Path) -> None:
+    resume_path = tmp_path / ".market.duckdb.raw-rebuild-resume.tmp"
+
+    class FailingRebuilder:
+        def __init__(self, _: object) -> None:
+            pass
+
+        def rebuild(self, *args: object, **kwargs: object) -> RawRebuildResult:
+            raise RawRebuildError("history failed", resume_path=resume_path)
+
+    with (
+        patch("mystery_quant.cli.data_workflows.get_settings", return_value=test_settings),
+        patch("mystery_quant.cli.data_workflows.RawDatabaseRebuilder", FailingRebuilder),
+    ):
+        result = CliRunner().invoke(
+            app,
+            [
+                "data",
+                "rebuild-raw",
+                "--start-date",
+                "20200101",
+                "--end-date",
+                "20200101",
+                "--validate-only",
+            ],
+        )
+
+    assert result.exit_code == 1
+    assert f"resume_path={resume_path}" in result.stderr
 
 
 def test_readiness_failure_is_cleared_by_a_later_success(storage, test_settings) -> None:
@@ -225,6 +671,20 @@ def test_provider_interval_applies_to_retry_and_success(storage, test_settings) 
         )
     assert result.status == STATUS_SUCCEEDED
     assert mocked_sleep.call_args_list == [call(0.25), call(0.25)]
+
+
+def test_factor_pro_interval_respects_official_minimum(storage, test_settings) -> None:
+    def fetch(_: DateRequest) -> pd.DataFrame:
+        return pd.DataFrame(columns=get_table_schema(STOCK_FACTOR_PRO_DATASET).column_names)
+
+    with patch("mystery_quant.data.pagination.sleep") as mocked_sleep:
+        result = RawSynchronizer(storage, test_settings).sync_date_endpoint(
+            DateEndpoint(STOCK_FACTOR_PRO_DATASET, 2, fetch),
+            date(2020, 1, 2),
+            date(2020, 1, 2),
+        )
+    assert result.status == STATUS_SUCCEEDED
+    assert mocked_sleep.call_args_list == [call(2.0)]
 
 
 def test_vendor_truncated_page_is_a_pagination_failure(storage, test_settings) -> None:
@@ -410,6 +870,99 @@ def test_validate_only_rebuild_keeps_activity_database(test_settings) -> None:
     assert not database_wal_path(result.database_path).exists()
 
 
+def test_rebuild_reuses_completed_activity_without_historical_requests(test_settings) -> None:
+    storage = DuckDBStorage.from_settings(test_settings)
+    seed_client = FakeTushareClient({})
+    RawHistorySynchronizer(
+        RawSynchronizer(storage, test_settings), TushareFetcher(seed_client)
+    ).sync_all(date(2020, 1, 1), date(2020, 1, 3), preflight=False)
+
+    client = FakeTushareClient({})
+    result = RawDatabaseRebuilder(test_settings).rebuild(
+        date(2020, 1, 1),
+        date(2020, 1, 3),
+        fetcher=TushareFetcher(client),
+        install=False,
+    )
+
+    assert result.installed is False
+    assert [name for name, _ in client.calls] == [
+        "stock_basic",
+        "daily",
+        "daily_basic",
+        "adj_factor",
+        "stock_st",
+        "suspend_d",
+        "stk_limit",
+        "stk_factor_pro",
+    ]
+
+
+def test_rebuild_does_not_treat_narrow_activity_range_as_full_resume(
+    storage, test_settings
+) -> None:
+    RawSynchronizer(storage, test_settings).sync_date_endpoint(
+        DateEndpoint(
+            STOCK_DAILY_DATASET,
+            2,
+            lambda _: pd.DataFrame(columns=get_table_schema(STOCK_DAILY_DATASET).column_names),
+        ),
+        date(2020, 1, 2),
+        date(2020, 1, 2),
+        resume=False,
+    )
+
+    with pytest.raises(RawRebuildError, match="activity database range is incompatible"):
+        RawDatabaseRebuilder(test_settings).rebuild(
+            date(2020, 1, 1),
+            date(2020, 1, 3),
+            fetcher=TushareFetcher(FakeTushareClient({})),
+            install=False,
+        )
+
+    assert list_rebuild_artifacts(test_settings.db_path) == ()
+
+
+def test_rebuild_rejects_activity_without_complete_run_coverage(storage, test_settings) -> None:
+    with pytest.raises(RawRebuildError, match="activity database range is incompatible"):
+        RawDatabaseRebuilder(test_settings).rebuild(
+            date(2020, 1, 1),
+            date(2020, 1, 3),
+            fetcher=TushareFetcher(FakeTushareClient({})),
+            preflight=False,
+            install=False,
+        )
+
+    assert list_rebuild_artifacts(test_settings.db_path) == ()
+
+
+def test_resume_path_must_cover_requested_range(test_settings) -> None:
+    resume_path = test_settings.db_path.with_name(".market.duckdb.raw-rebuild-two-day.tmp")
+    resume_storage = DuckDBStorage(resume_path, timezone=test_settings.timezone)
+    resume_storage.initialize()
+    RawSynchronizer(resume_storage, test_settings).sync_date_endpoint(
+        DateEndpoint(
+            STOCK_DAILY_DATASET,
+            2,
+            lambda _: pd.DataFrame(columns=get_table_schema(STOCK_DAILY_DATASET).column_names),
+        ),
+        date(2020, 1, 2),
+        date(2020, 1, 2),
+        resume=False,
+    )
+
+    with pytest.raises(RawRebuildError, match="range is incompatible"):
+        RawDatabaseRebuilder(test_settings).rebuild(
+            date(2020, 1, 1),
+            date(2020, 1, 3),
+            resume_path=resume_path,
+            fetcher=TushareFetcher(FakeTushareClient({})),
+            preflight=False,
+            install=False,
+        )
+    assert resume_path.exists()
+
+
 def test_rebuild_installs_when_activity_database_is_missing(test_settings) -> None:
     result = RawDatabaseRebuilder(test_settings).rebuild(
         date(2020, 1, 1), date(2020, 1, 1), fetcher=TushareFetcher(FakeTushareClient({}))
@@ -427,7 +980,10 @@ def test_failed_rebuild_does_not_replace_activity_database(storage, test_setting
 
     with pytest.raises(RawRebuildError):
         RawDatabaseRebuilder(test_settings).rebuild(
-            date(2020, 1, 1), date(2020, 1, 1), fetcher=TushareFetcher(client)
+            date(2020, 1, 1),
+            date(2020, 1, 1),
+            fetcher=TushareFetcher(client),
+            preflight=False,
         )
     with storage.connect(read_only=True) as connection:
         row = connection.execute(
@@ -436,27 +992,136 @@ def test_failed_rebuild_does_not_replace_activity_database(storage, test_setting
     assert row == (1,)
 
 
-def test_failed_rebuild_cleans_auto_and_explicit_resume_artifacts(test_settings) -> None:
+def test_failed_rebuild_preserves_and_resumes_auto_artifact(test_settings) -> None:
     invalid = _duplicate_daily_frame()
     failing_fetcher = TushareFetcher(FakeTushareClient({"daily": [invalid]}))
     rebuilder = RawDatabaseRebuilder(test_settings)
 
-    with pytest.raises(RawRebuildError):
-        rebuilder.rebuild(date(2020, 1, 1), date(2020, 1, 1), fetcher=failing_fetcher)
-    assert not list(test_settings.db_path.parent.glob(".market.duckdb.raw-rebuild-*.tmp"))
-
-    resume_path = test_settings.db_path.with_name(".market.duckdb.raw-rebuild-resume.tmp")
-    DuckDBStorage(resume_path, timezone=test_settings.timezone).initialize()
-    with pytest.raises(RawRebuildError):
+    with pytest.raises(RawRebuildError) as error:
         rebuilder.rebuild(
             date(2020, 1, 1),
             date(2020, 1, 1),
-            fetcher=TushareFetcher(FakeTushareClient({"daily": [invalid]})),
-            resume_path=resume_path,
+            fetcher=failing_fetcher,
+            preflight=False,
         )
-    assert not resume_path.exists()
+
+    resume_path = error.value.resume_path
+    assert resume_path is not None
+    assert resume_path.exists()
     assert not database_wal_path(resume_path).exists()
     assert not resume_path.with_name(resume_path.name + ".write.lock").exists()
+    DuckDBStorage(resume_path, timezone=test_settings.timezone).validate_schema()
+
+    result = rebuilder.rebuild(
+        date(2020, 1, 1),
+        date(2020, 1, 1),
+        fetcher=TushareFetcher(FakeTushareClient({})),
+        resume_path=resume_path,
+        preflight=False,
+        install=False,
+    )
+    assert result.database_path == resume_path
+    assert result.installed is False
+    assert resume_path.exists()
+
+
+def test_failed_rebuild_resume_does_not_repeat_successful_page(test_settings) -> None:
+    first_page = _daily_frame()
+    initial_client = FakeTushareClient(
+        {
+            "daily": [first_page, RuntimeError("page failed")],
+        }
+    )
+    rebuilder = RawDatabaseRebuilder(test_settings)
+
+    with pytest.raises(RawRebuildError) as error:
+        rebuilder.rebuild(
+            date(2020, 1, 2),
+            date(2020, 1, 2),
+            fetcher=TushareFetcher(initial_client),
+            preflight=False,
+        )
+
+    resume_path = error.value.resume_path
+    assert resume_path is not None
+    with DuckDBStorage(resume_path, timezone=test_settings.timezone).connect(
+        read_only=True
+    ) as connection:
+        stored = connection.execute(f"SELECT COUNT(*) FROM {STOCK_DAILY_DATASET}").fetchone()
+        checkpoint = connection.execute(
+            f"SELECT last_success_date, last_success_cursor FROM {SYNC_CHECKPOINT_DATASET} "
+            "WHERE dataset = ?",
+            [STOCK_DAILY_DATASET],
+        ).fetchone()
+    assert stored == (1,)
+    assert checkpoint == (date(2020, 1, 2), "1")
+
+    resume_client = FakeTushareClient({"daily": [pd.DataFrame()]})
+    result = rebuilder.rebuild(
+        date(2020, 1, 2),
+        date(2020, 1, 2),
+        fetcher=TushareFetcher(resume_client),
+        resume_path=resume_path,
+        preflight=False,
+        install=False,
+    )
+
+    assert result.history.status == STATUS_SUCCEEDED
+    assert [(name, params["offset"]) for name, params in resume_client.calls] == [("daily", 1)]
+    with DuckDBStorage(resume_path, timezone=test_settings.timezone).connect(
+        read_only=True
+    ) as connection:
+        stored = connection.execute(f"SELECT COUNT(*) FROM {STOCK_DAILY_DATASET}").fetchone()
+    assert stored == (1,)
+
+
+def test_storage_commands_use_dotenv_settings(test_settings) -> None:
+    class FakeBackupResult:
+        def __init__(self, path: Path) -> None:
+            self.path = path
+            self.sha256 = "a" * 64
+
+    class FakeRestoreResult:
+        sha256 = "b" * 64
+
+    class FakeBackupService:
+        instances: ClassVar[list[tuple[Path, Path, str]]] = []
+
+        def __init__(self, database_path: Path, backup_dir: Path, *, timezone: str) -> None:
+            self.instances.append((database_path, backup_dir, timezone))
+
+        def create_backup(self, *, kind: str) -> FakeBackupResult:
+            assert kind == "daily"
+            return FakeBackupResult(test_settings.backup_dir / "daily-test")
+
+        def restore(self, backup_path: Path) -> FakeRestoreResult:
+            assert backup_path == test_settings.backup_dir / "daily-test"
+            return FakeRestoreResult()
+
+    with (
+        patch("mystery_quant.cli.data_workflows.get_settings", return_value=test_settings),
+        patch("mystery_quant.cli.data_workflows.DuckDBBackupService", FakeBackupService),
+    ):
+        backup_result = CliRunner().invoke(app, ["data", "backup"])
+        restore_result = CliRunner().invoke(
+            app,
+            ["data", "restore", "--backup-path", str(test_settings.backup_dir / "daily-test")],
+        )
+
+    assert backup_result.exit_code == 0, backup_result.stdout
+    assert restore_result.exit_code == 0, restore_result.stdout
+    assert FakeBackupService.instances == [
+        (test_settings.db_path, test_settings.backup_dir, test_settings.timezone),
+        (test_settings.db_path, test_settings.backup_dir, test_settings.timezone),
+    ]
+
+
+def test_readiness_command_uses_dotenv_database_path(test_settings) -> None:
+    with patch("mystery_quant.cli.data_workflows.get_settings", return_value=test_settings):
+        result = CliRunner().invoke(app, ["data", "check-readiness"])
+
+    assert result.exit_code == 0, result.stdout
+    assert "readiness_check name=database status=warning" in result.stdout
 
 
 def test_rebuild_artifact_inventory_is_read_only(test_settings) -> None:
@@ -481,3 +1146,5 @@ def test_cli_registers_raw_only_commands() -> None:
     rebuild_help = runner.invoke(app, ["data", "rebuild-raw", "--help"])
     assert "--validate-only" in rebuild_help.stdout
     assert "--resume-path" in rebuild_help.stdout
+    assert "--preflight" in rebuild_help.stdout
+    assert "--reuse-existing" in rebuild_help.stdout

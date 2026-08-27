@@ -22,6 +22,8 @@ from mystery_quant.constants import (
     STATUS_FAILED,
     STATUS_RUNNING,
     STATUS_SUCCEEDED,
+    STOCK_FACTOR_PRO_DATASET,
+    STOCK_FACTOR_PRO_MIN_REQUEST_INTERVAL_SECONDS,
     SYNC_CHECKPOINT_DATASET,
     SYNC_RUN_DATASET,
 )
@@ -159,6 +161,13 @@ class _PageRunner:
         written = 0
         offset = start_offset
         seen_digests: set[str] = set()
+        request_interval_seconds = _request_interval_for(
+            dataset, self.settings.request_interval_seconds
+        )
+
+        def retry_fetcher(page_fetcher: PageFetcher[RequestT], request: RequestT) -> pd.DataFrame:
+            return self._fetch_with_retries(page_fetcher, request, request_interval_seconds)
+
         while True:
             try:
                 page = fetch_page(
@@ -168,7 +177,7 @@ class _PageRunner:
                     short_page_is_final,
                     request_factory,
                     page_fetcher,
-                    self._fetch_with_retries,
+                    retry_fetcher,
                     seen_digests,
                 )
             except DataError as exc:
@@ -260,6 +269,7 @@ class _PageRunner:
         self,
         page_fetcher: PageFetcher[RequestT],
         request: RequestT,
+        request_interval_seconds: float,
     ) -> pd.DataFrame:
         last_error: SyncError | OSError | TimeoutError | None = None
         for attempt in range(self.settings.max_retries + 1):
@@ -275,15 +285,26 @@ class _PageRunner:
                     if delay > 0:
                         sleep(delay)
             finally:
-                self._pause()
+                self._pause(request_interval_seconds)
         category = last_error.provider_error_category if isinstance(last_error, SyncError) else None
         raise SyncError(
             "provider request failed after retries", provider_error_category=category
         ) from None
 
-    def _pause(self) -> None:
-        if self.settings.request_interval_seconds > 0:
-            sleep(self.settings.request_interval_seconds)
+    @staticmethod
+    def _pause(request_interval_seconds: float) -> None:
+        if request_interval_seconds > 0:
+            sleep(request_interval_seconds)
+
+
+def _request_interval_for(dataset: str, configured_interval: float) -> float:
+    """Apply the endpoint-specific minimum request interval."""
+    minimum = (
+        STOCK_FACTOR_PRO_MIN_REQUEST_INTERVAL_SECONDS
+        if dataset == STOCK_FACTOR_PRO_DATASET
+        else 0.0
+    )
+    return max(configured_interval, minimum)
 
 
 def _emit_progress(
@@ -295,7 +316,7 @@ def _emit_progress(
     total: int,
     totals: _RunTotals,
 ) -> None:
-    if callback is None or (completed != total and completed % 100 != 0 and result.error is None):
+    if callback is None:
         return
     callback(
         SyncProgress(

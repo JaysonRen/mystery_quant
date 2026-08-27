@@ -75,6 +75,8 @@ raw 表为：
 | `raw.stock_limit` | `ts_code, trade_date` | `stk_limit` 源字段 |
 | `raw.stock_factor_pro` | `ts_code, trade_date` | 已登记的 `stk_factor_pro` 源字段 |
 
+`raw.stock_limit` 使用官方 `stk_limit` 接口；`limit_list_d` 是不同的涨跌停列表接口，不替换现有表。`raw.stock_factor_pro` 使用官方专业版 `stk_factor_pro` 接口，当前 schema 只请求已登记的官方字段子集。`stk_limit` 请求页大小为 5800，`stk_factor_pro` 请求页大小为 10000，后者的有效请求间隔不低于 2 秒。
+
 meta 表为：
 
 - `meta.sync_run`：运行 ID、数据集、请求范围、状态、行数和脱敏错误类型。
@@ -102,17 +104,17 @@ data.pagination（分页游标、页摘要、重复页检测和短写提交）
       data.repository（上层只读接口）
 ```
 
-日期型接口按自然日执行。先前的空日期被标记为成功空响应；第一条非空观测作为有效起点，但不生成任何合成数据。checkpoint 按 `(dataset, scope='all')` 恢复：完成日期从下一日继续，中途失败从最后成功页游标继续，已完成日期不重复请求。成功分页立即写入；后续分页失败时保留已写分页，记录失败，达到重试上限后前进，不反复请求同一页。完整页继续请求；供应商忽略游标造成重复页时记录 `pagination_failure`。每次供应商调用（包括空响应和重试）都执行请求间隔。
+日期型接口按自然日执行。先前的空日期被标记为成功空响应；第一条非空观测作为有效起点，但不生成任何合成数据。checkpoint 按 `(dataset, scope='all')` 恢复：完成日期从下一日继续，中途失败从最后成功页游标继续，已完成日期不重复请求。成功分页立即写入；后续分页失败时保留已写分页，记录失败，达到重试上限后前进，不反复请求同一页。完整页继续请求；供应商忽略游标造成重复页时记录 `pagination_failure`。每次供应商调用（包括空响应和重试）都执行请求间隔。`rebuild-raw` 默认把已校验备份复制到新临时库复用 checkpoint；若最新 `sync_run` 范围不覆盖本次请求则拒绝复用并要求 `--fresh`，只有显式 `--fresh` 才建立空库。
 
 当前请求失败的范围限于：供应商明确失败且重试耗尽、响应不是 DataFrame、分页协议无法继续。空响应、缺字段、部分行缺主键都不属于整段历史回补的阻断条件。认证或本地配置错误可以中止整次运行；其它单点失败不得卡住后续接口。
 
 ## 6. CLI 和验收
 
-- `data sync-daily-all`：raw-only 串行历史同步，默认 `20160101` 到 `20260821`。
-- `data rebuild-raw`：在临时 DuckDB 完成同步、`CHECKPOINT`、连接关闭、schema 和 WAL 校验后原子替换活动库；没有活动库时直接安装临时库。
+- `data sync-daily-all`：raw-only 串行历史同步，默认 `20160101` 到 `20260821`，运行前默认对 8 个 raw 接口各做一次无写入预检。
+- `data rebuild-raw`：默认从已校验备份复制活动库到临时 DuckDB，预检通过后按 checkpoint 回补；完成同步、`CHECKPOINT`、连接关闭、schema 和 WAL 校验后原子替换活动库；没有活动库时直接安装临时库。`--validate-only` 不替换活动库。
 - `data check-readiness`：只读检查显式失败运行；空数据、空库和覆盖不完整只输出提示并返回成功。
 - `data backup` / `data restore`：使用单写锁、manifest、临时文件和原子替换；备份目录默认位于用户目录，可由 `MQ_BACKUP_DIR` 指向项目外绝对路径。
 
 活动库 `data/market.duckdb` 是项目内唯一数据库文件。成功备份后自动执行 7 份 daily、3 份 monthly 的保留策略；项目内不保存备份副本、历史报告或运行日志。
 
-readiness 固定检查每个数据集最新的 `sync_run`；最新失败才阻断，无运行、空库和 schema 不匹配只给 warning。重建或恢复失败时清理临时主文件、`.wal` 和锁文件，显式 `--resume-path` 失败产物也不保留，并恢复旧活动库 sidecar。真实回补必须先备份现有库，再在临时库完成全量同步和只读结构校验；任何失败都保持旧库不变。离线验收使用 fake SDK 和临时 DuckDB，不能把离线测试描述成真实供应商成功。
+readiness 固定检查每个数据集最新的 `sync_run`；最新失败才阻断，无运行、空库和 schema 不匹配只给 warning。重建或恢复的历史分页失败若已完成安全 checkpoint、schema/WAL 校验，则保留临时主文件并输出 `resume_path`；配置、初始化、非法 schema 或无法安全 checkpoint 的失败清理临时主文件、`.wal` 和锁文件，并恢复旧活动库 sidecar。真实回补必须先备份现有库，再在临时库完成全量同步和只读结构校验；任何失败都保持旧库不变。离线验收使用 fake SDK 和临时 DuckDB，不能把离线测试描述成真实供应商成功。

@@ -29,12 +29,13 @@
 - 除主键外的源字段全部允许 `NULL`，不做数值范围、有限性、复权因子存在性、字段完整性、交易日密度或 BSE/ST 状态校验。
 - 不写 `retrieved_at`、`source_api`、`schema_version`、`available_date`、过滤字段、派生字段或本地 provenance 字段。
 - 未登记的供应商扩展字段不自动改变 schema；显式请求字段清单是每个接口的 schema 权威来源。
+- `raw.stock_limit` 对应官方 `stk_limit`，不使用语义不同的 `limit_list_d`；`raw.stock_factor_pro` 对应官方专业版 `stk_factor_pro`，只请求当前 schema 登记的官方字段子集。`stk_limit` 页大小不得超过 5800，`stk_factor_pro` 的有效请求间隔不得低于 2 秒。
 
 ## 3. 同步合同
 
 默认历史范围为 `20160101` 至 `20260821`，命令支持 `--start-date` 和 `--end-date`。同步器按自然日遍历范围；接口若在 `20160101` 前没有可用数据，以首次取得非空响应的日期作为有效起点，不生成伪造行。
 
-同步会读取 `meta.sync_checkpoint`：完整日期从下一日继续，分页中断从已提交页的 `last_success_cursor` 继续。每次供应商调用（包括空响应、异常和重试）均执行请求间隔；写入只持有短事务。CLI 可用 `--request-interval` 覆盖运行时节流，`rebuild-raw --validate-only` 只验收临时库而不替换活动库。
+同步会读取 `meta.sync_checkpoint`：完整日期从下一日继续，分页中断从已提交页的 `last_success_cursor` 继续。每次供应商调用（包括空响应、异常和重试）均执行请求间隔；写入只持有短事务。`rebuild-raw` 默认从已校验备份复制活动库到临时库，按 checkpoint 跳过已完成历史分区；若最新 `sync_run` 范围不覆盖本次请求则拒绝复用并要求 `--fresh`，只有显式 `--fresh` 才从空库开始。CLI 可用 `--request-interval` 覆盖运行时节流，但 `stk_factor_pro` 的有效间隔不得低于 2 秒；`--preflight` 默认对 8 个接口各做一次无写入预检，`--no-preflight` 仅用于明确的离线或恢复场景。`rebuild-raw --validate-only` 只验收临时库而不替换活动库。
 
 完整页继续请求；只有端点明确允许时短页才终止。供应商忽略游标造成重复页时记录 `pagination_failure`，不会把截断页误判为完成。checkpoint 的恢复范围固定为 `(dataset, scope='all')`，已完成日期不重复请求。
 
@@ -75,7 +76,7 @@ readiness 按每个数据集最新的 `sync_run` 检查明确失败状态。最�
 6. 两日验收中 `stock_basic` 和七个日期接口均无明确失败，且 schema、主键、WAL、checkpoint、partition 审计完整后，才执行 `20160101` 至 `20260821` 的全量 raw 回补。
 7. 全量完成后核对表清单、字段清单、主键、最新运行状态、分区观测、checkpoint 和 WAL；任何失败均不替换旧活动库。
 8. 全部接口成功且验收证据完整后，执行 `CHECKPOINT`、关闭连接并校验 WAL，在活动库写锁下原子替换主文件和 sidecar；没有活动库时直接安装临时库。
-9. 任一重建或恢复失败都清理临时数据库、WAL 和锁文件；显式 `--resume-path` 失败产物也不得保留，旧活动库及其 sidecar 必须保持可恢复。
+9. 配置、初始化、非法 schema 或无法安全 checkpoint 的重建失败清理临时数据库、WAL 和锁文件；历史分页或接口失败若临时库可安全 checkpoint，则保留主文件并输出 `resume_path`，旧活动库及其 sidecar 必须保持可恢复。显式 `--resume-path` 失败时不删除用户指定的临时主文件。
 
 备份成功后自动应用 7 份 daily、3 份 monthly 的保留策略。报告、运行日志和中断重建文件只作为项目外审计归档，不属于活动库目录。
 

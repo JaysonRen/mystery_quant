@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import sys
 from datetime import date, datetime
 from pathlib import Path
+from typing import TextIO
 
 import typer
+from tqdm import tqdm  # type: ignore[import-untyped]  # tqdm 当前未提供内置类型存根。
 
-from mystery_quant.config import Settings, get_local_settings, get_settings, resolve_project_path
+from mystery_quant.config import Settings, get_settings, resolve_project_path
 from mystery_quant.data.backup import DuckDBBackupService
 from mystery_quant.data.exceptions import DataError
 from mystery_quant.data.raw_sync import (
     RawHistoryResult,
     RawHistorySynchronizer,
+    RawPreflightResult,
     SyncProgress,
 )
 from mystery_quant.data.readiness import ReadinessChecker
@@ -29,19 +33,29 @@ def register_data_workflow_commands(data_app: typer.Typer) -> None:
         end_date: str | None = typer.Option(None, "--end-date"),
         request_interval: float | None = typer.Option(None, "--request-interval"),
         resume: bool = typer.Option(True, "--resume/--no-resume"),
+        preflight: bool = typer.Option(True, "--preflight/--no-preflight"),
     ) -> None:
         """Synchronize all stock raw interfaces by natural day."""
         settings = _with_request_interval(get_settings(), request_interval)
         resolved_start, resolved_end = _resolve_range(
             settings.initial_backfill_date, settings.final_backfill_date, start_date, end_date
         )
+        reporter = _TqdmProgressReporter()
         try:
             result = RawHistorySynchronizer.from_settings(
-                settings, progress_callback=_echo_progress
-            ).sync_all(resolved_start, resolved_end, resume=resume)
+                settings, progress_callback=reporter
+            ).sync_all(
+                resolved_start,
+                resolved_end,
+                resume=resume,
+                preflight=preflight,
+                preflight_callback=_echo_preflight,
+            )
         except (DataError, ValueError) as exc:
             _fail("sync-daily-all", exc)
             raise typer.Exit(code=1) from exc
+        finally:
+            reporter.close()
         _echo_history_result(result)
         if result.status != "succeeded":
             raise typer.Exit(code=1)
@@ -53,23 +67,31 @@ def register_data_workflow_commands(data_app: typer.Typer) -> None:
         request_interval: float | None = typer.Option(None, "--request-interval"),
         resume_path: str | None = typer.Option(None, "--resume-path"),
         validate_only: bool = typer.Option(False, "--validate-only"),
+        preflight: bool = typer.Option(True, "--preflight/--no-preflight"),
+        reuse_existing: bool = typer.Option(True, "--reuse-existing/--fresh"),
     ) -> None:
         """Build a raw-only database and atomically install it after validation."""
         settings = _with_request_interval(get_settings(), request_interval)
         resolved_start, resolved_end = _resolve_range(
             settings.initial_backfill_date, settings.final_backfill_date, start_date, end_date
         )
+        reporter = _TqdmProgressReporter()
         try:
             result = RawDatabaseRebuilder(settings).rebuild(
                 resolved_start,
                 resolved_end,
                 resume_path=resolve_project_path(Path(resume_path)) if resume_path else None,
-                progress_callback=_echo_progress,
+                progress_callback=reporter,
                 install=not validate_only,
+                preflight=preflight,
+                reuse_existing=reuse_existing,
+                preflight_callback=_echo_preflight,
             )
         except (DataError, ValueError, RawRebuildError) as exc:
             _fail("rebuild-raw", exc)
             raise typer.Exit(code=1) from exc
+        finally:
+            reporter.close()
         backup = f" backup={result.backup.path}" if result.backup is not None else ""
         action = "installed" if result.installed else "validated"
         typer.echo(
@@ -80,7 +102,7 @@ def register_data_workflow_commands(data_app: typer.Typer) -> None:
     @data_app.command("check-readiness")
     def check_readiness_command() -> None:
         """Check only explicit failures in the latest interface runs."""
-        settings = get_local_settings()
+        settings = get_settings()
         try:
             report = ReadinessChecker(DuckDBStorage.from_settings(settings)).check()
         except DataError as exc:
@@ -98,7 +120,7 @@ def register_data_workflow_commands(data_app: typer.Typer) -> None:
     @data_app.command("backup")
     def backup_command(kind: str = typer.Option("daily", "--kind")) -> None:
         """Create a consistent DuckDB backup."""
-        settings = get_local_settings()
+        settings = get_settings()
         try:
             service = DuckDBBackupService(
                 DuckDBStorage.from_settings(settings).db_path,
@@ -114,7 +136,7 @@ def register_data_workflow_commands(data_app: typer.Typer) -> None:
     @data_app.command("restore")
     def restore_command(backup_path: str = typer.Option(..., "--backup-path")) -> None:
         """Validate and atomically restore an explicitly selected backup."""
-        settings = get_local_settings()
+        settings = get_settings()
         try:
             service = DuckDBBackupService(
                 DuckDBStorage.from_settings(settings).db_path,
@@ -158,14 +180,64 @@ def _parse_date(value: str) -> date:
     raise typer.BadParameter("date must use YYYYMMDD or YYYY-MM-DD")
 
 
-def _echo_progress(progress: SyncProgress) -> None:
-    typer.echo(
-        f"raw_progress dataset={progress.dataset} date={progress.partition_date} "
-        f"status={progress.observation_status} "
-        f"partitions={progress.partitions_completed}/{progress.partitions_total} "
-        f"rows={progress.rows_written} checkpoint={progress.checkpoint_date}:"
-        f"{progress.checkpoint_cursor or '-'}"
-    )
+class _TqdmProgressReporter:
+    """Render supplier-redacted synchronization progress in the terminal."""
+
+    def __init__(self, stream: TextIO | None = None) -> None:
+        self._stream = stream if stream is not None else sys.stderr
+        self._bars: dict[str, tqdm] = {}
+        self._completed: dict[str, int] = {}
+
+    def __call__(self, progress: SyncProgress) -> None:
+        bar = self._bars.get(progress.dataset)
+        if bar is None:
+            bar = tqdm(
+                total=progress.partitions_total,
+                desc=progress.dataset,
+                unit="partition",
+                ascii=True,
+                dynamic_ncols=True,
+                file=self._stream,
+                leave=True,
+            )
+            self._bars[progress.dataset] = bar
+            self._completed[progress.dataset] = 0
+
+        previous = self._completed[progress.dataset]
+        delta = progress.partitions_completed - previous
+        if delta > 0:
+            bar.update(delta)
+        self._completed[progress.dataset] = progress.partitions_completed
+        bar.set_postfix(
+            rows=progress.rows_written,
+            date=progress.partition_date.isoformat(),
+            checkpoint=_format_checkpoint(progress),
+        )
+        if progress.partitions_completed >= progress.partitions_total:
+            bar.close()
+            self._bars.pop(progress.dataset, None)
+            self._completed.pop(progress.dataset, None)
+
+    def close(self) -> None:
+        """Close any bars left open by a failed or interrupted synchronization."""
+        for bar in self._bars.values():
+            bar.close()
+        self._bars.clear()
+        self._completed.clear()
+
+
+def _format_checkpoint(progress: SyncProgress) -> str:
+    if progress.checkpoint_date is None:
+        return "-"
+    return f"{progress.checkpoint_date.isoformat()}:{progress.checkpoint_cursor or '-'}"
+
+
+def _echo_preflight(result: RawPreflightResult) -> None:
+    """Print one supplier-redacted interface preflight result."""
+    message = f"raw_preflight dataset={result.dataset} status={result.status} rows={result.rows}"
+    if result.error_type:
+        message += f" error_type={result.error_type}"
+    typer.echo(message, err=result.status == "failed")
 
 
 def _echo_history_result(result: RawHistoryResult) -> None:
@@ -185,4 +257,6 @@ def _fail(action: str, error: Exception) -> None:
     message = f"{action} status=failed error_type={type(error).__name__}"
     if isinstance(error, RawRebuildError):
         message += f" detail={error}"
+        if error.resume_path is not None:
+            message += f" resume_path={error.resume_path}"
     typer.echo(message, err=True)

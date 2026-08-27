@@ -28,9 +28,10 @@ STOCK_DAILY_BASIC_PAGE_SIZE: Final[int] = 6000
 STOCK_ADJ_FACTOR_PAGE_SIZE: Final[int] = 6000
 STOCK_ST_PAGE_SIZE: Final[int] = 1000
 STOCK_SUSPEND_PAGE_SIZE: Final[int] = 1000
-# stk_limit returns the complete day collection and ignores offset/limit.
-STOCK_LIMIT_PAGE_SIZE: Final[int] = 100000
+# 官方 stk_limit 单次最多返回 5800 行，支持 offset 分页。
+STOCK_LIMIT_PAGE_SIZE: Final[int] = 5800
 STOCK_FACTOR_PRO_PAGE_SIZE: Final[int] = 10000
+STOCK_FACTOR_PRO_MIN_REQUEST_INTERVAL_SECONDS: Final[float] = 2.0
 
 STATUS_RUNNING: Final[str] = "running"
 STATUS_SUCCEEDED: Final[str] = "succeeded"

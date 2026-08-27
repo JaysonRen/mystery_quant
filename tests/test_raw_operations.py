@@ -40,8 +40,9 @@ from mystery_quant.data.lock import LockError, SingleWriterLock
 from mystery_quant.data.pagination import SyncProgress
 from mystery_quant.data.raw_sync import (
     DateEndpoint,
-    RawHistoryResult,
     RawHistorySynchronizer,
+    RawLatestPlan,
+    RawLatestResult,
     RawPreflightError,
     RawSynchronizer,
     build_date_endpoints,
@@ -90,6 +91,15 @@ def _daily_frame(trade_date: date = date(2020, 1, 2)) -> pd.DataFrame:
 
 def _duplicate_daily_frame() -> pd.DataFrame:
     return pd.concat([_daily_frame(), _daily_frame()], ignore_index=True)
+
+
+def _trade_calendar_frame() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "cal_date": ["20200101", "20200102", "20200103"],
+            "is_open": [1, 0, 1],
+        }
+    )
 
 
 def test_date_checkpoint_resumes_from_next_partition(storage, test_settings) -> None:
@@ -157,6 +167,89 @@ def test_page_checkpoint_resumes_at_last_successful_offset(storage, test_setting
             "ORDER BY observed_at DESC LIMIT 1"
         ).fetchone()
     assert observation == ("rows_observed",)
+
+
+def test_latest_sync_requests_only_missing_trading_partitions(storage, test_settings) -> None:
+    endpoint_names = (
+        "daily",
+        "daily_basic",
+        "adj_factor",
+        "stock_st",
+        "suspend_d",
+        "stk_limit",
+        "stk_factor_pro",
+    )
+    client = FakeTushareClient(
+        {
+            "trade_cal": [_trade_calendar_frame()],
+            "stock_basic": [pd.DataFrame(), pd.DataFrame(), pd.DataFrame()],
+            **{name: [pd.DataFrame(), pd.DataFrame()] for name in endpoint_names},
+        }
+    )
+    synchronizer = RawHistorySynchronizer(
+        RawSynchronizer(storage, test_settings), TushareFetcher(client)
+    )
+
+    first = synchronizer.sync_latest(preflight=False, as_of_date=date(2020, 1, 3))
+
+    assert first.status == STATUS_SUCCEEDED
+    assert first.plan.target_date == date(2020, 1, 3)
+    assert first.plan.missing_count == 14
+    assert [name for name, _ in client.calls] == [
+        "trade_cal",
+        "stock_basic",
+        "stock_basic",
+        "stock_basic",
+        *[name for name in endpoint_names for _ in range(2)],
+    ]
+
+    client.responses["trade_cal"] = [_trade_calendar_frame()]
+    client.calls.clear()
+    second = synchronizer.sync_latest(preflight=False, as_of_date=date(2020, 1, 3))
+
+    assert second.status == STATUS_SUCCEEDED
+    assert second.plan.missing_count == 0
+    assert [name for name, _ in client.calls] == ["trade_cal"]
+
+
+def test_latest_sync_fills_historical_observation_gap_without_repeating_completed_dates(
+    storage, test_settings
+) -> None:
+    endpoint = DateEndpoint(STOCK_DAILY_DATASET, 2, lambda _: _empty_frame(STOCK_DAILY_DATASET))
+    with storage.connect() as connection, transaction(connection):
+        storage.upsert_frame(connection, STOCK_DAILY_DATASET, _daily_frame(date(2020, 1, 2)))
+    RawSynchronizer(storage, test_settings).sync_date_partitions(
+        endpoint,
+        (date(2020, 1, 1), date(2020, 1, 3)),
+        date(2020, 1, 3),
+    )
+    history = RawHistorySynchronizer(
+        RawSynchronizer(storage, test_settings), TushareFetcher(FakeTushareClient({}))
+    )
+
+    assert history._missing_dates(STOCK_DAILY_DATASET, (date(2020, 1, 1), date(2020, 1, 3))) == ()
+    assert history._missing_dates(
+        STOCK_DAILY_DATASET, (date(2020, 1, 1), date(2020, 1, 2), date(2020, 1, 3))
+    ) == (date(2020, 1, 2),)
+
+
+def test_missing_partition_sync_resumes_without_repeating_a_successful_page(
+    storage, test_settings
+) -> None:
+    client = FakeTushareClient({"daily": [_daily_frame(), RuntimeError("page failed")]})
+    endpoint = DateEndpoint(STOCK_DAILY_DATASET, 1, TushareFetcher(client).fetch_daily)
+    first = RawSynchronizer(storage, test_settings).sync_date_partitions(
+        endpoint, (date(2020, 1, 2),), date(2020, 1, 2)
+    )
+
+    assert first.status == STATUS_FAILED
+    client.responses["daily"] = [pd.DataFrame()]
+    second = RawSynchronizer(storage, test_settings).sync_date_partitions(
+        endpoint, (date(2020, 1, 2),), date(2020, 1, 2)
+    )
+
+    assert second.status == STATUS_SUCCEEDED
+    assert [params["offset"] for _, params in client.calls] == [0, 1, 1]
 
 
 def test_sync_all_continues_after_a_failed_endpoint(storage, test_settings) -> None:
@@ -532,19 +625,21 @@ def test_sync_daily_all_cli_preserves_status_and_closes_progress(
             self.closed = True
 
     class FakeSynchronizer:
-        def sync_all(
+        def sync_latest(
             self,
-            _: date,
-            __: date,
             *,
             resume: bool = True,
             preflight: bool = True,
             preflight_callback: object = None,
-        ) -> RawHistoryResult:
+            plan_callback: object = None,
+        ) -> RawLatestResult:
             assert resume is True
             assert preflight is True
             assert preflight_callback is not None
-            return RawHistoryResult(history_status, ())
+            assert callable(plan_callback)
+            plan = RawLatestPlan(date(2020, 1, 1), ())
+            plan_callback(plan)
+            return RawLatestResult(history_status, plan, ())
 
     with (
         patch("mystery_quant.cli.data_workflows.get_settings", return_value=test_settings),
@@ -554,17 +649,7 @@ def test_sync_daily_all_cli_preserves_status_and_closes_progress(
             return_value=FakeSynchronizer(),
         ),
     ):
-        result = CliRunner().invoke(
-            app,
-            [
-                "data",
-                "sync-daily-all",
-                "--start-date",
-                "20200101",
-                "--end-date",
-                "20200101",
-            ],
-        )
+        result = CliRunner().invoke(app, ["data", "sync-daily-all"])
 
     assert result.exit_code == expected_exit_code
     assert FakeReporter.instances[0].closed is True

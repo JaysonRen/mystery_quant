@@ -15,6 +15,9 @@ import pandas as pd
 
 from mystery_quant.config import Settings
 from mystery_quant.constants import (
+    DATASET_PARTITION_OBSERVATION_DATASET,
+    OBSERVATION_EMPTY_CONFIRMED,
+    OBSERVATION_ROWS_OBSERVED,
     SCOPE_ALL,
     STATUS_FAILED,
     STATUS_RUNNING,
@@ -63,7 +66,12 @@ from mystery_quant.data.pagination import (
     _validate_range,
 )
 from mystery_quant.data.schemas import get_table_schema
-from mystery_quant.data.storage import DuckDBStorage, transaction, write_sync_run
+from mystery_quant.data.storage import (
+    DuckDBStorage,
+    transaction,
+    write_checkpoint,
+    write_sync_run,
+)
 
 STOCK_BASIC_LIST_STATUSES = ("L", "D", "P")
 
@@ -71,6 +79,8 @@ __all__ = (
     "PreflightCallback",
     "ProgressCallback",
     "RawHistoryResult",
+    "RawLatestPlan",
+    "RawLatestResult",
     "RawPreflightError",
     "RawPreflightResult",
     "SyncProgress",
@@ -238,6 +248,54 @@ class RawSynchronizer:
         )
         return self._finish_snapshot(endpoint, snapshot_date, run_id, started_at, partition)
 
+    def sync_date_partitions(
+        self,
+        endpoint: DateEndpoint,
+        partition_dates: tuple[date, ...],
+        requested_end: date,
+        *,
+        resume: bool = True,
+    ) -> RawSyncResult:
+        """Synchronize only unconfirmed trading-day partitions for one endpoint."""
+        ordered_dates = tuple(sorted(set(partition_dates)))
+        state, _ = self._prepare(endpoint.dataset, requested_end, requested_end, resume)
+        if not ordered_dates:
+            return _record_completed(
+                self.storage, endpoint.dataset, requested_end, requested_end, state, self._now
+            )
+
+        start_date, end_date = ordered_dates[0], ordered_dates[-1]
+        run_id, started_at = self._start_run(endpoint.dataset, start_date, end_date)
+        totals = _RunTotals()
+        for index, partition_date in enumerate(ordered_dates):
+            offset = _partition_offset(state, partition_date) if index == 0 else 0
+            failure = self._process_partition(
+                endpoint,
+                partition_date,
+                offset,
+                start_date,
+                end_date,
+                run_id,
+                started_at,
+                totals,
+                len(ordered_dates),
+                0,
+            )
+            if failure is not None:
+                return failure
+        self._restore_later_checkpoint(endpoint.dataset, state, end_date)
+        self._finish_run(
+            run_id,
+            endpoint.dataset,
+            start_date,
+            end_date,
+            STATUS_SUCCEEDED,
+            totals,
+            None,
+            started_at,
+        )
+        return _success_result(endpoint.dataset, run_id, start_date, end_date, totals)
+
     def _prepare_snapshot(
         self, dataset: str, snapshot_date: date, resume: bool, refresh: bool
     ) -> tuple[_CheckpointState, str | None]:
@@ -277,6 +335,18 @@ class RawSynchronizer:
         _mark_interrupted(self.storage, dataset, self._now())
         state = _read_checkpoint(self.storage, dataset) if resume else _empty_checkpoint()
         return state, _resume_position(state, start_date, end_date)
+
+    def _restore_later_checkpoint(
+        self, dataset: str, state: _CheckpointState, completed_end: date
+    ) -> None:
+        """Keep a newer continuous checkpoint when filling only an old audit gap."""
+        if state.last_date is None or state.last_date <= completed_end:
+            return
+        with self.storage.connect() as connection, transaction(connection):
+            write_checkpoint(
+                connection,
+                (dataset, SCOPE_ALL, state.last_date, state.cursor, state.run_id, self._now()),
+            )
 
     def _finish_snapshot(
         self,
@@ -589,6 +659,33 @@ class RawHistoryResult:
         return tuple(result.dataset for result in self.results if result.status == STATUS_FAILED)
 
 
+@dataclass(frozen=True)
+class RawLatestPlan:
+    """The latest trading date and missing partitions selected for one daily run."""
+
+    target_date: date
+    missing_partitions: tuple[tuple[str, tuple[date, ...]], ...]
+
+    @property
+    def missing_count(self) -> int:
+        """Return the total number of date partitions that require a supplier request."""
+        return sum(len(partitions) for _, partitions in self.missing_partitions)
+
+
+@dataclass(frozen=True)
+class RawLatestResult:
+    """Summary for the regular latest-date raw synchronization entrypoint."""
+
+    status: str
+    plan: RawLatestPlan
+    results: tuple[RawSyncResult, ...]
+
+    @property
+    def failed_datasets(self) -> tuple[str, ...]:
+        """Return datasets with an explicitly failed run."""
+        return tuple(result.dataset for result in self.results if result.status == STATUS_FAILED)
+
+
 class RawHistorySynchronizer:
     """Execute the fixed raw-only endpoint sequence."""
 
@@ -659,6 +756,79 @@ class RawHistorySynchronizer:
             else STATUS_SUCCEEDED
         )
         return RawHistoryResult(status, tuple(results))
+
+    def sync_latest(
+        self,
+        *,
+        resume: bool = True,
+        preflight: bool = True,
+        preflight_callback: PreflightCallback | None = None,
+        plan_callback: Callable[[RawLatestPlan], None] | None = None,
+        as_of_date: date | None = None,
+    ) -> RawLatestResult:
+        """Synchronize only unconfirmed raw partitions through the latest SSE trading day."""
+        today = as_of_date or self.synchronizer._now().date()
+        trading_dates = self.fetcher.fetch_open_trade_dates(
+            self.synchronizer.settings.initial_backfill_date, today
+        )
+        plan = self._build_latest_plan(trading_dates)
+        if plan_callback is not None:
+            plan_callback(plan)
+        if preflight:
+            probes = self.preflight(
+                self.synchronizer.settings.initial_backfill_date,
+                plan.target_date,
+                resume=resume,
+                callback=preflight_callback,
+            )
+            failed_datasets = tuple(probe.dataset for probe in probes if probe.status == "failed")
+            if failed_datasets:
+                raise RawPreflightError(failed_datasets)
+
+        snapshot = self.synchronizer.sync_snapshot(
+            SnapshotEndpoint(
+                STOCK_BASIC_DATASET,
+                STOCK_BASIC_PAGE_SIZE,
+                self.fetcher.fetch_stock_basic,
+            ),
+            self.synchronizer.settings.final_backfill_date,
+            resume=resume,
+        )
+        results = [snapshot]
+        missing_by_dataset = dict(plan.missing_partitions)
+        for endpoint in build_date_endpoints(self.fetcher):
+            results.append(
+                self.synchronizer.sync_date_partitions(
+                    endpoint,
+                    missing_by_dataset[endpoint.dataset],
+                    plan.target_date,
+                    resume=resume,
+                )
+            )
+        status = (
+            STATUS_FAILED
+            if any(item.status == STATUS_FAILED for item in results)
+            else STATUS_SUCCEEDED
+        )
+        return RawLatestResult(status, plan, tuple(results))
+
+    def _build_latest_plan(self, trading_dates: tuple[date, ...]) -> RawLatestPlan:
+        missing_partitions = tuple(
+            (endpoint.dataset, self._missing_dates(endpoint.dataset, trading_dates))
+            for endpoint in build_date_endpoints(self.fetcher)
+        )
+        return RawLatestPlan(trading_dates[-1], missing_partitions)
+
+    def _missing_dates(self, dataset: str, trading_dates: tuple[date, ...]) -> tuple[date, ...]:
+        self.synchronizer.storage.initialize()
+        with self.synchronizer.storage.connect(read_only=True) as connection:
+            rows = connection.execute(
+                f"SELECT DISTINCT partition_date FROM {DATASET_PARTITION_OBSERVATION_DATASET} "
+                "WHERE dataset = ? AND observation_status IN (?, ?)",
+                [dataset, OBSERVATION_ROWS_OBSERVED, OBSERVATION_EMPTY_CONFIRMED],
+            ).fetchall()
+        completed_dates = {row[0] for row in rows}
+        return tuple(value for value in trading_dates if value not in completed_dates)
 
     def preflight(
         self,
@@ -773,6 +943,19 @@ def _is_resumable_stock_basic_refresh(state: _CheckpointState, snapshot_date: da
     except ValueError:
         return False
     return list_status in STOCK_BASIC_LIST_STATUSES and offset >= 0
+
+
+def _partition_offset(state: _CheckpointState, partition_date: date) -> int:
+    """Resume only when the checkpoint belongs to the partition being retried."""
+    if state.last_date != partition_date or state.cursor is None:
+        return 0
+    try:
+        offset = int(state.cursor)
+    except ValueError as exc:
+        raise DataError("sync checkpoint cursor is invalid") from exc
+    if offset < 0:
+        raise DataError("sync checkpoint cursor is invalid")
+    return offset
 
 
 def _validate_preflight_frame(dataset: str, frame: object) -> None:

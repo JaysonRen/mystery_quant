@@ -44,6 +44,9 @@ class FakeTushareClient:
     def stk_factor_pro(self, **params: object) -> object:
         return self._next("stk_factor_pro", params)
 
+    def trade_cal(self, **params: object) -> object:
+        return self._next("trade_cal", params)
+
     def _next(self, name: str, params: dict[str, object]) -> object:
         self.calls.append((name, params))
         queue = self.responses.setdefault(name, [])

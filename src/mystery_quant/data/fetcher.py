@@ -102,6 +102,31 @@ class TushareFetcher:
     def fetch_factor_pro(self, request: DateRequest) -> pd.DataFrame:
         return self._fetch_date(STOCK_FACTOR_PRO_DATASET, "stk_factor_pro", request)
 
+    def fetch_open_trade_dates(self, start_date: date, end_date: date) -> tuple[date, ...]:
+        """Return SSE open dates for synchronization planning without persisting them."""
+        response = self._call(
+            "trade_cal",
+            exchange="SSE",
+            start_date=as_provider_date(start_date),
+            end_date=as_provider_date(end_date),
+            fields="cal_date,is_open",
+        )
+        if not {"cal_date", "is_open"}.issubset(response.columns):
+            raise SyncError(
+                "trading calendar response columns are invalid",
+                provider_error_category="provider",
+            )
+        calendar_dates = pd.to_datetime(
+            response["cal_date"], errors="coerce", format="mixed"
+        ).dt.date
+        open_dates = calendar_dates.loc[pd.to_numeric(response["is_open"], errors="coerce").eq(1)]
+        result = tuple(
+            sorted({value for value in open_dates.dropna().tolist() if isinstance(value, date)})
+        )
+        if not result:
+            raise SyncError("trading calendar has no open date", provider_error_category="provider")
+        return result
+
     def _fetch_date(self, dataset: str, method_name: str, request: DateRequest) -> pd.DataFrame:
         schema = get_table_schema(dataset)
         response = self._call(

@@ -17,6 +17,8 @@ from mystery_quant.data.governance import StockUniverseGovernor
 from mystery_quant.data.raw_sync import (
     RawHistoryResult,
     RawHistorySynchronizer,
+    RawLatestPlan,
+    RawLatestResult,
     RawPreflightResult,
     SyncProgress,
 )
@@ -30,34 +32,29 @@ def register_data_workflow_commands(data_app: typer.Typer) -> None:
 
     @data_app.command("sync-daily-all")
     def sync_daily_all_command(
-        start_date: str | None = typer.Option(None, "--start-date"),
-        end_date: str | None = typer.Option(None, "--end-date"),
         request_interval: float | None = typer.Option(None, "--request-interval"),
         resume: bool = typer.Option(True, "--resume/--no-resume"),
         preflight: bool = typer.Option(True, "--preflight/--no-preflight"),
     ) -> None:
-        """Synchronize all stock raw interfaces by natural day."""
+        """Synchronize only missing raw partitions through the latest trading day."""
         settings = _with_request_interval(get_settings(), request_interval)
-        resolved_start, resolved_end = _resolve_range(
-            settings.initial_backfill_date, settings.final_backfill_date, start_date, end_date
-        )
         reporter = _TqdmProgressReporter()
         try:
-            result = RawHistorySynchronizer.from_settings(
+            synchronizer = RawHistorySynchronizer.from_settings(
                 settings, progress_callback=reporter
-            ).sync_all(
-                resolved_start,
-                resolved_end,
+            )
+            result = synchronizer.sync_latest(
                 resume=resume,
                 preflight=preflight,
                 preflight_callback=_echo_preflight,
+                plan_callback=_echo_latest_plan,
             )
         except (DataError, ValueError) as exc:
             _fail("sync-daily-all", exc)
             raise typer.Exit(code=1) from exc
         finally:
             reporter.close()
-        _echo_history_result(result)
+        _echo_latest_result(result)
         if result.status != "succeeded":
             raise typer.Exit(code=1)
 
@@ -277,6 +274,31 @@ def _echo_history_result(result: RawHistoryResult) -> None:
         if item.error_type:
             message += f" error_type={item.error_type}"
         typer.echo(message, err=item.status != "succeeded")
+
+
+def _echo_latest_plan(plan: RawLatestPlan) -> None:
+    """Print the concise daily synchronization plan before raw requests begin."""
+    typer.echo(
+        f"raw_sync status=started target_date={plan.target_date} "
+        f"missing_partitions={plan.missing_count}"
+    )
+
+
+def _echo_latest_result(result: RawLatestResult) -> None:
+    """Print one summary per dataset and the aggregate daily outcome."""
+    for item in result.results:
+        typer.echo(
+            f"raw_sync dataset={item.dataset} status={item.status} run_id={item.run_id} "
+            f"rows_received={item.rows_received} rows_filtered={item.rows_filtered} "
+            f"rows_written={item.rows_written}",
+            err=item.status != "succeeded",
+        )
+    typer.echo(
+        f"raw_sync status={result.status} target_date={result.plan.target_date} "
+        f"missing_partitions={result.plan.missing_count} "
+        f"failed_datasets={len(result.failed_datasets)}",
+        err=result.status != "succeeded",
+    )
 
 
 def _fail(action: str, error: Exception) -> None:

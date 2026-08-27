@@ -56,15 +56,15 @@ def select_limit_up_candidates(
     numeric = numeric.apply(pd.to_numeric, errors="coerce")
     is_valid_price = numeric.notna().all(axis=1) & np.isfinite(numeric).all(axis=1)
     is_valid_price &= numeric.gt(0).all(axis=1)
-    open_return = _safe_ratio(numeric["open"], numeric["pre_close"]) - 1.0
     limit_rate = _safe_ratio(numeric["up_limit"], numeric["pre_close"]) - 1.0
+    is_open_at_or_below_three_percent = numeric["open"].le(numeric["pre_close"] * 1.03)
     is_close_limit = numeric["close"].eq(numeric["up_limit"])
     is_one_price = (
         numeric[["open", "high", "low", "close"]].eq(numeric["up_limit"], axis="index").all(axis=1)
     )
     is_st = _st_mask(joined, stock_st, st_coverage_start, limit_rate)
     selected = joined.loc[
-        is_valid_price & open_return.le(0.03 + 1e-12) & is_close_limit & ~is_one_price & ~is_st
+        is_valid_price & is_open_at_or_below_three_percent & is_close_limit & ~is_one_price & ~is_st
     ]
     return cast(pd.DataFrame, selected.sort_values(list(_KEY_COLUMNS)).reset_index(drop=True))
 

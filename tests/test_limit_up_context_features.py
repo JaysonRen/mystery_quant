@@ -131,6 +131,25 @@ def test_context_features_include_technical_market_and_candidate_ranks() -> None
     assert main["has_factor_pro"] == 1
 
 
+def test_percentile_ranks_support_candidates_on_multiple_dates() -> None:
+    daily, limits, adj, basic, factor = _raw_inputs()
+    base = build_base_features(daily, limits, adj, basic)
+    candidates = pd.DataFrame(
+        [
+            (ts_code, signal_date)
+            for signal_date in (date(2020, 1, 20), date(2020, 1, 21))
+            for ts_code in ("600001.SH", "300001.SZ")
+        ],
+        columns=["ts_code", "trade_date"],
+    )
+
+    result = build_context_features(base, daily, limits, basic, factor, candidates)
+
+    assert len(result) == 4
+    for _, group in result.groupby("trade_date"):
+        assert sorted(group["candidate_percentile_log_amount"].tolist()) == [0.0, 1.0]
+
+
 def test_context_feature_missing_factor_row_is_preserved() -> None:
     daily, limits, adj, basic, factor = _raw_inputs()
     signal_date = pd.Timestamp("2020-01-21")

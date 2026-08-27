@@ -235,9 +235,9 @@ def _add_market_features(panel: pd.DataFrame, candidate_keys: pd.DataFrame) -> N
     panel["board_close_limit_count"] = board_group["_is_close_limit"].transform("sum")
     panel["board_candidate_count"] = board_group["_is_candidate"].transform("sum")
     for source in _MARKET_RANK_SOURCES:
-        panel[f"market_percentile_{source}"] = panel.groupby("trade_date", sort=False)[
-            source
-        ].transform(_percentile_rank)
+        panel[f"market_percentile_{source}"] = _group_percentile_rank(
+            panel[source], panel["trade_date"]
+        )
 
 
 def _select_candidates(panel: pd.DataFrame, candidate_keys: pd.DataFrame) -> pd.DataFrame:
@@ -247,9 +247,9 @@ def _select_candidates(panel: pd.DataFrame, candidate_keys: pd.DataFrame) -> pd.
 
 def _add_candidate_ranks(candidates: pd.DataFrame) -> None:
     for source in _CANDIDATE_RANK_SOURCES:
-        candidates[f"candidate_percentile_{source}"] = candidates.groupby("trade_date", sort=False)[
-            source
-        ].transform(_percentile_rank)
+        candidates[f"candidate_percentile_{source}"] = _group_percentile_rank(
+            candidates[source], candidates["trade_date"]
+        )
 
 
 def _add_calendar_features(candidates: pd.DataFrame) -> None:
@@ -261,14 +261,13 @@ def _add_calendar_features(candidates: pd.DataFrame) -> None:
     candidates["month_cos"] = np.cos(month_angle)
 
 
-def _percentile_rank(values: pd.Series) -> pd.Series:
-    valid_count = values.notna().sum()
-    if valid_count == 0:
-        return pd.Series(np.nan, index=values.index)
-    ranks = values.rank(method="average")
-    if valid_count == 1:
-        return ranks.where(ranks.isna(), 0.5)
-    return (ranks - 1.0) / (valid_count - 1.0)
+def _group_percentile_rank(values: pd.Series, groups: pd.Series) -> pd.Series:
+    grouped = values.groupby(groups, sort=False)
+    ranks = grouped.rank(method="average")
+    counts = grouped.transform("count")
+    percentiles = (ranks - 1.0).div((counts - 1.0).where(counts.ne(1)))
+    percentiles = percentiles.where(counts.ne(1), 0.5)
+    return percentiles.where(values.notna())
 
 
 def _normalize_dates(frame: pd.DataFrame) -> pd.DataFrame:

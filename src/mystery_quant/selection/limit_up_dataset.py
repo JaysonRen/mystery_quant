@@ -53,7 +53,13 @@ _FEATURE_DATASETS: Final[tuple[str, ...]] = (
     STOCK_DAILY_BASIC_DATASET,
     STOCK_FACTOR_PRO_DATASET,
 )
-_HISTORY_ROWS = 250
+_TAIL_ROWS: Final[dict[str, int]] = {
+    STOCK_DAILY_DATASET: 250,
+    STOCK_LIMIT_DATASET: 250,
+    STOCK_ADJ_FACTOR_DATASET: 250,
+    STOCK_DAILY_BASIC_DATASET: 60,
+    STOCK_FACTOR_PRO_DATASET: 20,
+}
 
 
 @dataclass(frozen=True)
@@ -107,9 +113,13 @@ class LimitUpDatasetBuilder:
         signal_dates = tuple(value for value in trading_dates if start_date <= value <= end_date)
         frames: list[pd.DataFrame] = []
         candidate_count = 0
+        history_tail: dict[str, pd.DataFrame] | None = None
         for batch_dates in _batches(signal_dates, self.batch_size):
-            batch_frame, batch_candidates = self._build_batch(
-                batch_dates, trading_dates, include_labels=True
+            batch_frame, batch_candidates, history_tail = self._build_batch(
+                batch_dates,
+                trading_dates,
+                include_labels=True,
+                history_tail=history_tail,
             )
             candidate_count += batch_candidates
             frames.append(batch_frame)
@@ -133,7 +143,7 @@ class LimitUpDatasetBuilder:
             OSError: If the CSV cannot be written or installed.
         """
         trading_dates = self.repository.get_trading_dates()
-        dataset, candidate_count = self._build_batch(
+        dataset, candidate_count, _ = self._build_batch(
             (as_of_date,), trading_dates, include_labels=False
         )
         dataset[TARGET_COLUMN] = pd.Series(pd.NA, index=dataset.index, dtype="Int8")
@@ -145,14 +155,23 @@ class LimitUpDatasetBuilder:
         trading_dates: tuple[date, ...],
         *,
         include_labels: bool,
-    ) -> tuple[pd.DataFrame, int]:
+        history_tail: dict[str, pd.DataFrame] | None = None,
+    ) -> tuple[pd.DataFrame, int, dict[str, pd.DataFrame]]:
         if not signal_dates:
-            return _empty_dataset(), 0
+            return _empty_dataset(), 0, history_tail or {}
         batch_start = signal_dates[0]
         batch_end = signal_dates[-1]
         raw = {
-            dataset: self._load_with_tail(dataset, batch_start, batch_end)
+            dataset: self._load_with_tail(
+                dataset,
+                batch_start,
+                batch_end,
+                None if history_tail is None else history_tail[dataset],
+            )
             for dataset in _FEATURE_DATASETS
+        }
+        next_tail = {
+            dataset: _per_symbol_tail(frame, _TAIL_ROWS[dataset]) for dataset, frame in raw.items()
         }
         st_frame = self.repository.get_raw(STOCK_ST_DATASET, batch_start, batch_end)
         st_start, _ = self.repository.get_date_bounds(STOCK_ST_DATASET)
@@ -166,7 +185,7 @@ class LimitUpDatasetBuilder:
         )
         candidate_keys = candidates.loc[:, ["ts_code", "trade_date"]]
         if candidates.empty:
-            return _empty_dataset(), 0
+            return _empty_dataset(), 0, next_tail
         base = build_base_features(
             raw[STOCK_DAILY_DATASET],
             raw[STOCK_LIMIT_DATASET],
@@ -196,15 +215,26 @@ class LimitUpDatasetBuilder:
             context, on=["ts_code", "trade_date"], how="left", validate="one_to_one"
         )
         dataset = dataset.rename(columns={"trade_date": "signal_date"})
-        return dataset.loc[:, list(DATASET_COLUMNS)], len(candidates.index)
+        return dataset.loc[:, list(DATASET_COLUMNS)], len(candidates.index), next_tail
 
-    def _load_with_tail(self, dataset: str, start_date: date, end_date: date) -> pd.DataFrame:
-        tail = self.repository.get_raw_tail(dataset, start_date, _HISTORY_ROWS)
+    def _load_with_tail(
+        self,
+        dataset: str,
+        start_date: date,
+        end_date: date,
+        history_tail: pd.DataFrame | None,
+    ) -> pd.DataFrame:
+        tail = (
+            self.repository.get_raw_tail(dataset, start_date, _TAIL_ROWS[dataset])
+            if history_tail is None
+            else history_tail
+        )
         current = self.repository.get_raw(dataset, start_date, end_date)
         schema = get_table_schema(dataset)
         combined = pd.concat([tail, current], ignore_index=True)
         if combined.empty:
             return pd.DataFrame(columns=list(schema.column_names))
+        combined["trade_date"] = pd.to_datetime(combined["trade_date"])
         return combined.drop_duplicates(subset=list(schema.key_columns), keep="last")
 
     def _attach_labels(
@@ -233,6 +263,17 @@ def _date_slice(frame: pd.DataFrame, start_date: date, end_date: date) -> pd.Dat
     return frame.loc[
         dates.between(pd.Timestamp(start_date), pd.Timestamp(end_date), inclusive="both")
     ].copy()
+
+
+def _per_symbol_tail(frame: pd.DataFrame, rows_per_symbol: int) -> pd.DataFrame:
+    if frame.empty:
+        return frame.copy()
+    return (
+        frame.sort_values(["ts_code", "trade_date"])
+        .groupby("ts_code", sort=False)
+        .tail(rows_per_symbol)
+        .reset_index(drop=True)
+    )
 
 
 def _next_trading_date(trading_dates: tuple[date, ...], value: date) -> date | None:

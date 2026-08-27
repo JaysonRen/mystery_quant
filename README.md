@@ -62,6 +62,7 @@ uv run --no-sync mystery-quant dataset build-daily --as-of-date 20260821
 ```
 
 输出位于 `outputs/datasets/limit_up_v1/` 且不会提交到 Git。完整数据、特征和验收契约见 `docs/limit-up-dataset-development-plan.md`。
+日期参数省略时，历史命令使用日线实际范围，每日命令使用日线与涨跌停价的最新共同日期；`--output` 可显式覆盖文件路径。命令完成后会输出候选数、CSV 行列数、正类数和 SHA-256。
 
 ## 配置与开发
 
@@ -69,6 +70,7 @@ uv run --no-sync mystery-quant dataset build-daily --as-of-date 20260821
 - 真实密钥：根目录 `.env`，不写入代码、配置、日志或测试
 - 密钥模板：`.env.example`
 - 项目外备份目录：`.env` 中的 `MQ_BACKUP_DIR`
+- 数据集输出目录：`config/settings.yaml` 中的 `dataset_output_dir`
 - 依赖管理：`uv`
 
 ```text

@@ -1,6 +1,8 @@
 # 非敏感默认配置；真实密钥只允许放在根目录 .env。
 timezone: Asia/Shanghai
 db_path: data/market.duckdb
+dataset_output_dir: outputs/datasets
+dataset_batch_size: 125
 initial_backfill_date: 2016-01-01
 final_backfill_date: 2026-08-21
 request_timeout_seconds: 30

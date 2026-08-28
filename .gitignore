@@ -220,9 +220,4 @@ __marimo__/
 # mystery_quant runtime data
 /data/
 /outputs/
-
-AGENTS.MD
-!AGENTS.md
-ai员工python编码规范.md
-mystery_quant-项目结构规划.md
-数据层计划.md
+/tests/

@@ -15,7 +15,6 @@ from tqdm.auto import tqdm  # type: ignore[import-untyped]  # tqdm has no bundle
 
 from mystery_quant.selection.limit_up_calibration import PlattCalibrator, calibrator_from_dict
 from mystery_quant.selection.limit_up_dataset import DATASET_CONTRACT_REVISION
-from mystery_quant.selection.limit_up_model import _predict_scores
 from mystery_quant.selection.limit_up_portfolio import (
     STAGGERED_SLOTS,
     ExecutionCosts,
@@ -23,6 +22,7 @@ from mystery_quant.selection.limit_up_portfolio import (
     PortfolioMetrics,
     simulate_portfolio,
 )
+from mystery_quant.selection.limit_up_scoring import score_model
 from mystery_quant.selection.limit_up_split import (
     ModelSplit,
     codes_as_text,
@@ -232,7 +232,7 @@ def _portfolio_frame(
         {
             "signal_date": split.signal_dates.astype("datetime64[D]"),
             "ts_code": codes_as_text(split.ts_codes),
-            "probability": calibrator.transform(_predict_scores(booster, split.features)),
+            "probability": calibrator.transform(score_model(booster, split.features)),
             "entry_date": split.entry_dates.astype("datetime64[D]"),
             "entry_price": split.entry_prices,
             "exit_price": split.exit_prices,

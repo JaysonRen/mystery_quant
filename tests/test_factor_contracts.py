@@ -103,3 +103,21 @@ def test_base_features_are_point_in_time_and_preserve_missing_raw_values() -> No
     with_missing = build_base_features(daily, limits, adj_factor, missing_basic)
     missing_row = with_missing.loc[with_missing["trade_date"] == pd.Timestamp("2023-01-11")]
     assert pd.isna(missing_row.iloc[0]["turnover_rate"])
+
+
+def test_base_features_are_invariant_to_input_order_and_unknown_limit_values() -> None:
+    daily, limits, adj_factor, daily_basic = _raw_frames()
+    expected = build_base_features(daily, limits, adj_factor, daily_basic)
+
+    shuffled = daily.sample(frac=1.0, random_state=7).reset_index(drop=True)
+    actual = build_base_features(shuffled, limits, adj_factor, daily_basic)
+
+    assert_frame_equal(expected, actual, check_dtype=False)
+
+    missing_limits = limits.copy()
+    missing_limits.loc[10, "up_limit"] = pd.NA
+    with_missing_limit = build_base_features(daily, missing_limits, adj_factor, daily_basic)
+    row = with_missing_limit.loc[
+        with_missing_limit["trade_date"] == pd.Timestamp("2023-01-11")
+    ]
+    assert pd.isna(row.iloc[0]["is_close_limit"])

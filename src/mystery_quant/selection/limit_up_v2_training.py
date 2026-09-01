@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
-import shutil
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -34,6 +32,8 @@ from mystery_quant.selection.limit_up_v2_analysis import (
     CLUSTERS_FILENAME,
     SELECTED_FEATURES_FILENAME,
 )
+from mystery_quant.selection.limit_up_v2_artifacts import atomic_copy as _atomic_copy_impl
+from mystery_quant.selection.limit_up_v2_artifacts import write_csv as _write_csv_impl
 from mystery_quant.selection.limit_up_v2_contract import (
     CROSS_SECTION_FEATURES,
     FREE_TURNOVER_FEATURES,
@@ -1355,22 +1355,10 @@ def _interval_dict(interval: BootstrapInterval) -> dict[str, object]:
 
 
 def _atomic_copy(source: Path, destination: Path) -> Path:
-    temporary = destination.with_name(f".{destination.name}.tmp")
-    try:
-        shutil.copy2(source, temporary)
-        os.replace(temporary, destination)
-    except OSError:
-        temporary.unlink(missing_ok=True)
-        raise
-    return destination
+    """Compatibility wrapper for atomic v2 artifact installation."""
+    return _atomic_copy_impl(source, destination)
 
 
 def _write_csv(frame: pd.DataFrame, path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.tmp")
-    try:
-        frame.to_csv(temporary, index=False, lineterminator="\n")
-        os.replace(temporary, path)
-    except OSError:
-        temporary.unlink(missing_ok=True)
-        raise
+    """Compatibility wrapper for atomic v2 CSV installation."""
+    _write_csv_impl(frame, path)

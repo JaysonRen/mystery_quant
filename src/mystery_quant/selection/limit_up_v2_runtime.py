@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import os
-import shutil
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,6 +12,10 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
+from mystery_quant.selection.limit_up_v2_artifacts import atomic_copy as _atomic_copy_impl
+from mystery_quant.selection.limit_up_v2_artifacts import load_json as _load_json_impl
+from mystery_quant.selection.limit_up_v2_artifacts import merge_shadow_rows as _merge_shadow_impl
+from mystery_quant.selection.limit_up_v2_artifacts import write_csv as _write_csv_impl
 from mystery_quant.selection.limit_up_v2_contract import (
     DATASET_COLUMNS,
     validate_dataset_frame,
@@ -22,8 +23,8 @@ from mystery_quant.selection.limit_up_v2_contract import (
 from mystery_quant.selection.limit_up_v2_metrics import (
     ensemble_percentile_scores,
     paired_moving_block_bootstrap,
-    stable_top_k_indices,
 )
+from mystery_quant.selection.limit_up_v2_ranking import top10_frame as _top10_frame_impl
 from mystery_quant.selection.limit_up_v2_store import V2DatasetStore, write_manifest
 
 SHADOW_FILENAME: Final[str] = "forward_shadow.csv"
@@ -299,32 +300,13 @@ def _top10_frame(
     scores: NDArray[np.float64],
     model_kind: str,
 ) -> pd.DataFrame:
-    selected = stable_top_k_indices(scores, codes)
-    result = daily.iloc[selected].loc[:, ["signal_date", "ts_code", "signal_close"]].copy()
-    result["signal_date"] = pd.to_datetime(result["signal_date"]).dt.strftime("%Y-%m-%d")
-    result.insert(2, "rank", np.arange(1, 11, dtype=np.int8))
-    result["rank_score"] = scores[selected]
-    result["score_type"] = "within_day_percentile_rank"
-    result["model_kind"] = model_kind
-    return result
+    """Compatibility wrapper for fixed v2 Top10 frame construction."""
+    return _top10_frame_impl(daily, codes, scores, model_kind)
 
 
 def _merge_shadow(path: Path, rows: pd.DataFrame) -> None:
-    rows = rows.copy()
-    rows["signal_date"] = pd.to_datetime(rows["signal_date"]).dt.strftime("%Y-%m-%d")
-    if path.is_file():
-        existing = pd.read_csv(path, dtype={"ts_code": "string"})
-        existing["signal_date"] = pd.to_datetime(existing["signal_date"]).dt.strftime("%Y-%m-%d")
-        keys = rows.loc[:, ["signal_date", "model_kind"]].drop_duplicates()
-        existing = existing.merge(
-            keys.assign(_replace=1),
-            on=["signal_date", "model_kind"],
-            how="left",
-        )
-        existing = existing.loc[existing["_replace"].isna()].drop(columns="_replace")
-        rows = pd.concat([existing, rows], ignore_index=True)
-    rows = rows.sort_values(["signal_date", "model_kind", "rank"], kind="mergesort")
-    _write_csv(rows, path)
+    """Compatibility wrapper for forward shadow partition replacement."""
+    _merge_shadow_impl(path, rows)
 
 
 def _forward_daily_metrics(store: V2DatasetStore, shadow: pd.DataFrame) -> pd.DataFrame:
@@ -388,12 +370,8 @@ def _string_tuple(payload: dict[str, object], key: str) -> tuple[str, ...]:
 
 
 def _load_json(path: Path) -> dict[str, object]:
-    if not path.is_file():
-        raise FileNotFoundError(f"v2 metadata not found: {path}")
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(payload, dict):
-        raise ValueError(f"v2 metadata must be a JSON object: {path}")
-    return cast(dict[str, object], payload)
+    """Compatibility wrapper for required JSON artifact loading."""
+    return _load_json_impl(path)
 
 
 def _bootstrap_dict(interval: object) -> dict[str, object]:
@@ -404,23 +382,10 @@ def _bootstrap_dict(interval: object) -> dict[str, object]:
 
 
 def _write_csv(frame: pd.DataFrame, path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.tmp")
-    try:
-        frame.to_csv(temporary, index=False, date_format="%Y-%m-%d", lineterminator="\n")
-        os.replace(temporary, path)
-    except OSError:
-        temporary.unlink(missing_ok=True)
-        raise
+    """Compatibility wrapper for runtime CSV persistence."""
+    _write_csv_impl(frame, path, date_format="%Y-%m-%d")
 
 
 def _atomic_copy(source: Path, destination: Path) -> None:
-    if not source.is_file():
-        raise FileNotFoundError(f"v2 model artifact not found: {source}")
-    temporary = destination.with_name(f".{destination.name}.tmp")
-    try:
-        shutil.copy2(source, temporary)
-        os.replace(temporary, destination)
-    except OSError:
-        temporary.unlink(missing_ok=True)
-        raise
+    """Compatibility wrapper for runtime model artifact copying."""
+    _atomic_copy_impl(source, destination)

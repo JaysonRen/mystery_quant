@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from typing import Final
 
 import numpy as np
 import pandas as pd
+
+from mystery_quant.factors.panel_math import (
+    normalize_trade_dates as _normalize_dates,
+)
+from mystery_quant.factors.panel_math import (
+    ratio as _ratio,
+)
+from mystery_quant.factors.panel_math import (
+    require_columns as _require_columns,
+)
 
 _KEYS: Final[tuple[str, str]] = ("ts_code", "trade_date")
 _HFQ_MA_WINDOWS: Final[tuple[int, ...]] = (5, 10, 20, 60, 90, 250)
@@ -295,19 +304,3 @@ def _group_percentile_rank(values: pd.Series, groups: pd.Series) -> pd.Series:
     percentiles = (ranks - 1.0).div((counts - 1.0).where(counts.ne(1)))
     percentiles = percentiles.where(counts.ne(1), 0.5)
     return percentiles.where(values.notna())
-
-
-def _normalize_dates(frame: pd.DataFrame) -> pd.DataFrame:
-    result = frame.copy()
-    result["trade_date"] = pd.to_datetime(result["trade_date"])
-    return result
-
-
-def _ratio(numerator: pd.Series, denominator: pd.Series) -> pd.Series:
-    return numerator.div(denominator.where(denominator.ne(0)))
-
-
-def _require_columns(frame: pd.DataFrame, columns: Sequence[str], name: str) -> None:
-    missing = [column for column in columns if column not in frame.columns]
-    if missing:
-        raise ValueError(f"{name} missing required columns: {','.join(missing)}")

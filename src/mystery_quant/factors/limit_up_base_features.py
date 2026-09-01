@@ -2,13 +2,28 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final, Literal, cast
 
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
+
+from mystery_quant.factors.panel_math import (
+    log1p as _log1p,
+)
+from mystery_quant.factors.panel_math import (
+    normalize_trade_dates as _normalize_dates,
+)
+from mystery_quant.factors.panel_math import (
+    nullable_indicator as _nullable_indicator,
+)
+from mystery_quant.factors.panel_math import (
+    ratio as _ratio,
+)
+from mystery_quant.factors.panel_math import (
+    require_columns as _require_columns,
+)
 
 RETURN_WINDOWS: Final[tuple[int, ...]] = (1, 2, 3, 5, 10, 20, 60, 120, 250)
 MA_WINDOWS: Final[tuple[int, ...]] = (5, 10, 20, 60, 120, 250)
@@ -496,27 +511,3 @@ def _consecutive_days(
     blocks = (~condition).groupby(groups.codes, sort=False).cumsum()
     counts = condition.astype("int64").groupby([groups.codes, blocks], sort=False).cumsum()
     return counts.clip(upper=20).where(is_known)
-
-
-def _ratio(numerator: pd.Series, denominator: pd.Series) -> pd.Series:
-    return numerator.div(denominator.where(denominator.ne(0)))
-
-
-def _log1p(values: pd.Series) -> pd.Series:
-    return cast(pd.Series, np.log1p(values.where(values.ge(0))))
-
-
-def _nullable_indicator(condition: pd.Series, is_known: pd.Series) -> pd.Series:
-    return condition.astype("Int8").where(is_known)
-
-
-def _normalize_dates(frame: pd.DataFrame) -> pd.DataFrame:
-    result = frame.copy()
-    result["trade_date"] = pd.to_datetime(result["trade_date"])
-    return result
-
-
-def _require_columns(frame: pd.DataFrame, columns: Sequence[str], name: str) -> None:
-    missing = [column for column in columns if column not in frame.columns]
-    if missing:
-        raise ValueError(f"{name} missing required columns: {','.join(missing)}")

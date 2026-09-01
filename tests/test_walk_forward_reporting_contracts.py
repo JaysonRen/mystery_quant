@@ -33,7 +33,9 @@ def test_aggregate_windows_preserves_compounded_random_baseline_gate(tmp_path: P
                 "terminal_equity": [51_000.0, 52_000.0],
             }
         ).to_csv(audit_dir / "portfolio_audit.csv", index=False)
-        windows.append({"year": 2021 + index, "status": "completed", "audit_summary_path": str(summary_path)})
+        windows.append(
+            {"year": 2021 + index, "status": "completed", "audit_summary_path": str(summary_path)}
+        )
 
     aggregate = aggregate_windows(windows, 50_000.0)
 

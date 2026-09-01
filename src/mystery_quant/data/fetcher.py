@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import importlib
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
-from urllib.parse import urlparse
 
 import pandas as pd
 
@@ -34,7 +32,9 @@ from mystery_quant.data.exceptions import (
     SyncError,
     classify_provider_exception,
 )
-from mystery_quant.data.schemas import TableSchema, get_table_schema
+from mystery_quant.data.provider_client import create_tushare_client
+from mystery_quant.data.schemas import get_table_schema
+from mystery_quant.data.source_frames import normalize_source_frame
 
 
 @dataclass(frozen=True)
@@ -64,7 +64,7 @@ class TushareFetcher:
 
     @classmethod
     def from_settings(cls, settings: Settings) -> TushareFetcher:
-        return cls(_create_tushare_client(settings))
+        return cls(create_tushare_client(settings))
 
     def fetch_stock_basic(self, request: StockBasicRequest) -> pd.DataFrame:
         schema = get_table_schema(STOCK_BASIC_DATASET)
@@ -75,7 +75,7 @@ class TushareFetcher:
             offset=request.offset,
             limit=(request.limit if request.limit is not None else STOCK_BASIC_PAGE_SIZE),
         )
-        result = _normalize_source_frame(response, schema)
+        result = normalize_source_frame(response, schema)
         result.insert(
             schema.column_names.index("snapshot_date"), "snapshot_date", request.snapshot_date
         )
@@ -136,7 +136,7 @@ class TushareFetcher:
             offset=request.offset,
             limit=request.limit if request.limit is not None else _page_size_for(dataset),
         )
-        return _normalize_source_frame(response, schema)
+        return normalize_source_frame(response, schema)
 
     def _call(self, method_name: str, **params: object) -> pd.DataFrame:
         """Call a supplier method and expose only a redacted sync error."""
@@ -172,49 +172,3 @@ def _page_size_for(dataset: str) -> int:
         return _PAGE_SIZES[dataset]
     except KeyError as exc:
         raise DataConfigurationError("raw endpoint page size is not configured") from exc
-
-
-def _normalize_source_frame(frame: pd.DataFrame, schema: TableSchema) -> pd.DataFrame:
-    """Keep registered fields and convert dates/numbers without business filtering."""
-    result = pd.DataFrame(index=frame.index)
-    for column in schema.source_columns:
-        if column in frame.columns:
-            result[column] = frame[column].copy()
-        else:
-            result[column] = pd.Series(pd.NA, index=frame.index, dtype="object")
-    if "ts_code" in result:
-        result["ts_code"] = result["ts_code"].astype("string").str.strip()
-    for column in schema.date_columns:
-        result[column] = pd.to_datetime(result[column], errors="coerce", format="mixed").dt.date
-    for column in schema.numeric_columns:
-        result[column] = pd.to_numeric(result[column], errors="coerce")
-    return result.loc[:, list(schema.source_columns)].reset_index(drop=True)
-
-
-def _create_tushare_client(settings: Settings) -> Any:
-    """Create the SDK client using only the root dotenv token."""
-    if not settings.tushare_token:
-        raise DataConfigurationError("MQ_TUSHARE_TOKEN is required")
-    api_url = _validate_api_url(settings.tushare_api_url)
-    try:
-        tushare = importlib.import_module("tushare")
-        pro_api = getattr(tushare, "pro_api", None)
-        if not callable(pro_api):
-            raise AttributeError
-        client = pro_api(settings.tushare_token, timeout=int(settings.request_timeout_seconds))
-        if api_url is not None:
-            client._DataApi__http_url = api_url
-        return client
-    except Exception:
-        raise DataConfigurationError("Tushare SDK initialization failed") from None
-
-
-def _validate_api_url(api_url: str | None) -> str | None:
-    if api_url is None or not api_url.strip():
-        return None
-    parsed = urlparse(api_url)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise DataConfigurationError("MQ_TUSHARE_API_URL must be an absolute HTTP URL")
-    if parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise DataConfigurationError("MQ_TUSHARE_API_URL must not contain credentials")
-    return api_url

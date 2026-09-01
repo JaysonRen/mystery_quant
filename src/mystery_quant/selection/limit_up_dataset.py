@@ -2,15 +2,11 @@
 
 from __future__ import annotations
 
-import csv
-import os
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Final, TextIO
-from uuid import uuid4
+from typing import Final
 
-import numpy as np
 import pandas as pd
 
 from mystery_quant.constants import (
@@ -28,11 +24,24 @@ from mystery_quant.factors.limit_up_base_features import (
     BASE_FEATURE_COLUMNS,
     build_base_features,
 )
-from mystery_quant.factors.limit_up_context_features import (
-    CONTEXT_FEATURE_COLUMNS,
-    build_context_features,
+from mystery_quant.factors.limit_up_context_features import build_context_features
+from mystery_quant.selection.limit_up_dataset_contract import (
+    DATASET_COLUMNS,
+    DATASET_CONTRACT_REVISION,
+    DATASET_VERSION,
+    FEATURE_COLUMNS,
+    FEATURE_DATASETS,
+    REFERENCE_PRICE_COLUMN,
+    empty_dataset,
+    validate_dataset_frame,
 )
-from mystery_quant.selection.limit_up_candidates import (
+from mystery_quant.selection.limit_up_dataset_io import (
+    validate_dataset_csv_header,
+    write_atomic_dataset_csv,
+    write_dataset_csv,
+    write_dataset_csv_stream,
+)
+from mystery_quant.selection.limit_up_labels import (
     ENTRY_DATE_COLUMN,
     ENTRY_OPEN_COLUMN,
     EXIT_DATE_COLUMN,
@@ -42,33 +51,27 @@ from mystery_quant.selection.limit_up_candidates import (
     TARGET_COLUMN,
     attach_next_limit_up_target,
     attach_three_day_open_targets,
-    select_prediction_universe,
+)
+from mystery_quant.selection.limit_up_universe import select_prediction_universe
+
+__all__ = (
+    "DATASET_COLUMNS",
+    "DATASET_CONTRACT_REVISION",
+    "DATASET_VERSION",
+    "FEATURE_COLUMNS",
+    "FEATURE_DATASETS",
+    "REFERENCE_PRICE_COLUMN",
+    "DatasetBatchResult",
+    "DatasetBuildResult",
+    "LimitUpDatasetBuilder",
+    "empty_dataset",
+    "validate_dataset_csv_header",
+    "validate_dataset_frame",
+    "write_atomic_dataset_csv",
+    "write_dataset_csv",
+    "write_dataset_csv_stream",
 )
 
-DATASET_VERSION: Final[str] = "limit_up_v1"
-DATASET_CONTRACT_REVISION: Final[int] = 6
-REFERENCE_PRICE_COLUMN: Final[str] = "signal_close"
-FEATURE_COLUMNS: Final[tuple[str, ...]] = (*BASE_FEATURE_COLUMNS, *CONTEXT_FEATURE_COLUMNS)
-DATASET_COLUMNS: Final[tuple[str, ...]] = (
-    "signal_date",
-    "ts_code",
-    REFERENCE_PRICE_COLUMN,
-    TARGET_COLUMN,
-    ENTRY_OPEN_COLUMN,
-    ENTRY_DATE_COLUMN,
-    EXIT_OPEN_COLUMN,
-    EXIT_DATE_COLUMN,
-    NET_RETURN_COLUMN,
-    PROFIT_TARGET_COLUMN,
-    *FEATURE_COLUMNS,
-)
-FEATURE_DATASETS: Final[tuple[str, ...]] = (
-    STOCK_DAILY_DATASET,
-    STOCK_LIMIT_DATASET,
-    STOCK_ADJ_FACTOR_DATASET,
-    STOCK_DAILY_BASIC_DATASET,
-    STOCK_FACTOR_PRO_DATASET,
-)
 _TAIL_ROWS: Final[dict[str, int]] = {
     STOCK_DAILY_DATASET: 250,
     STOCK_LIMIT_DATASET: 250,
@@ -325,93 +328,6 @@ class LimitUpDatasetBuilder:
             sell_stamp_tax_rate=self.sell_stamp_tax_rate,
             transfer_fee_rate=self.transfer_fee_rate,
         )
-
-
-def validate_dataset_frame(frame: pd.DataFrame) -> pd.DataFrame:
-    """Validate, normalize, and stably sort one dataset frame."""
-    if tuple(frame.columns) != DATASET_COLUMNS:
-        raise ValueError("dataset columns do not match the feature registry")
-    result = frame.copy()
-    result["signal_date"] = pd.to_datetime(result["signal_date"])
-    result = result.sort_values(["signal_date", "ts_code"]).reset_index(drop=True)
-    if result.duplicated(subset=["signal_date", "ts_code"]).any():
-        raise ValueError("dataset contains duplicate signal keys")
-    known_targets = set(result[TARGET_COLUMN].dropna().astype("int8").unique())
-    if not known_targets.issubset({0, 1}):
-        raise ValueError("dataset target must contain only zero, one, or missing")
-    known_profit_targets = set(result[PROFIT_TARGET_COLUMN].dropna().astype("int8").unique())
-    if not known_profit_targets.issubset({0, 1}):
-        raise ValueError("dataset profit target must contain only zero, one, or missing")
-    prices = result.loc[:, [ENTRY_OPEN_COLUMN, EXIT_OPEN_COLUMN]].apply(
-        pd.to_numeric, errors="coerce"
-    )
-    if (prices.notna() & prices.le(0)).any().any():
-        raise ValueError("dataset executable prices must be positive when present")
-    result.loc[:, [ENTRY_OPEN_COLUMN, EXIT_OPEN_COLUMN]] = prices
-    result[EXIT_DATE_COLUMN] = pd.to_datetime(result[EXIT_DATE_COLUMN], errors="coerce")
-    result[ENTRY_DATE_COLUMN] = pd.to_datetime(result[ENTRY_DATE_COLUMN], errors="coerce")
-    numeric = result.loc[:, list(FEATURE_COLUMNS)].apply(pd.to_numeric, errors="coerce")
-    if np.isinf(numeric.to_numpy(dtype="float64", na_value=np.nan)).any():
-        raise ValueError("dataset contains infinite feature values")
-    result.loc[:, list(FEATURE_COLUMNS)] = numeric
-    return result
-
-
-def write_atomic_dataset_csv(frame: pd.DataFrame, output_path: Path) -> None:
-    """Write a validated dataset CSV and atomically install it."""
-    prepared = validate_dataset_frame(frame)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = output_path.with_name(f".{output_path.name}.{uuid4().hex}.tmp")
-    try:
-        write_dataset_csv(prepared, temporary)
-        validate_dataset_csv_header(temporary)
-        os.replace(temporary, output_path)
-    except (OSError, ValueError):
-        temporary.unlink(missing_ok=True)
-        raise
-
-
-def write_dataset_csv(frame: pd.DataFrame, output_path: Path) -> None:
-    """Write one already validated dataset frame with the shared wire format."""
-    with output_path.open("w", encoding="utf-8", newline="") as stream:
-        write_dataset_csv_stream(frame, stream, include_header=True)
-
-
-def write_dataset_csv_stream(
-    frame: pd.DataFrame,
-    stream: TextIO,
-    *,
-    include_header: bool,
-) -> None:
-    """Write dataset rows to an existing text stream using the shared format."""
-    frame.to_csv(
-        stream,
-        index=False,
-        header=include_header,
-        na_rep="",
-        date_format="%Y-%m-%d",
-        float_format="%.8g",
-        lineterminator="\n",
-    )
-
-
-def validate_dataset_csv_header(path: Path) -> None:
-    """Raise when a dataset CSV does not expose the registered columns."""
-    with path.open("r", encoding="utf-8", newline="") as stream:
-        reader = csv.reader(stream)
-        try:
-            header = tuple(next(reader))
-        except StopIteration as exc:
-            raise ValueError("dataset CSV is empty") from exc
-    if header != DATASET_COLUMNS:
-        raise ValueError("dataset CSV header does not match the feature registry")
-
-
-def empty_dataset() -> pd.DataFrame:
-    """Return an empty frame carrying the complete dataset registry."""
-    frame = pd.DataFrame(columns=list(DATASET_COLUMNS))
-    frame[TARGET_COLUMN] = pd.Series(dtype="Int8")
-    return frame
 
 
 def _date_slice(frame: pd.DataFrame, start_date: date, end_date: date) -> pd.DataFrame:

@@ -14,11 +14,13 @@ from mystery_quant.constants import (
     DATASET_PARTITION_OBSERVATION_DATASET,
     OBSERVATION_EMPTY_CONFIRMED,
     RAW_DATASETS,
+    STATUS_FAILED,
     STATUS_SUCCEEDED,
     STOCK_DAILY_DATASET,
     STOCK_LIMIT_DATASET,
     STOCK_LIMIT_PAGE_SIZE,
     SYNC_CHECKPOINT_DATASET,
+    SYNC_RUN_DATASET,
 )
 from mystery_quant.data.fetcher import DateRequest, TushareFetcher
 from mystery_quant.data.pagination import DateEndpoint
@@ -27,6 +29,7 @@ from mystery_quant.data.repository import DuckDBRepository
 from mystery_quant.data.schemas import get_table_schema
 from mystery_quant.data.stock_universe import filter_target_stock_rows
 from mystery_quant.data.storage import DuckDBStorage, transaction
+from mystery_quant.data.sync_audit import SyncRunAudit, SyncRunStats
 
 
 class FakeProvider:
@@ -222,3 +225,40 @@ def test_invalid_primary_key_rows_are_dropped_without_fabricating_data(
         STOCK_DAILY_DATASET, date(2024, 1, 2), date(2024, 1, 2)
     )
     assert len(stored) == 1
+
+
+def test_sync_run_audit_keeps_running_and_terminal_writes_separate(
+    storage: DuckDBStorage,
+) -> None:
+    now = lambda: pd.Timestamp("2024-01-02 09:30:00", tz="Asia/Shanghai").to_pydatetime()
+    audit = SyncRunAudit(storage, now)
+    run_id, started_at = audit.start(
+        STOCK_DAILY_DATASET, date(2024, 1, 2), date(2024, 1, 3)
+    )
+    audit.update(
+        run_id,
+        STOCK_DAILY_DATASET,
+        date(2024, 1, 2),
+        date(2024, 1, 3),
+        started_at,
+        SyncRunStats(2, 1, date(2024, 1, 2), date(2024, 1, 2)),
+    )
+    audit.finish(
+        run_id,
+        STOCK_DAILY_DATASET,
+        date(2024, 1, 2),
+        date(2024, 1, 3),
+        STATUS_FAILED,
+        SyncRunStats(2, 1, date(2024, 1, 2), date(2024, 1, 2)),
+        "interface_failure",
+        started_at,
+    )
+
+    with storage.connect(read_only=True) as connection:
+        row = connection.execute(
+            f"SELECT status, rows_received, rows_written, error_type "
+            f"FROM {SYNC_RUN_DATASET} WHERE run_id = ?",
+            [run_id],
+        ).fetchone()
+
+    assert row == (STATUS_FAILED, 2, 1, "interface_failure")

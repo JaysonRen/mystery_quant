@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from functools import partial
 from time import sleep
-from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -20,7 +19,6 @@ from mystery_quant.constants import (
     OBSERVATION_ROWS_OBSERVED,
     SCOPE_ALL,
     STATUS_FAILED,
-    STATUS_RUNNING,
     STATUS_SUCCEEDED,
     STOCK_ADJ_FACTOR_DATASET,
     STOCK_ADJ_FACTOR_PAGE_SIZE,
@@ -53,7 +51,6 @@ from mystery_quant.data.pagination import (
     _emit_progress,
     _empty_checkpoint,
     _error_type,
-    _mark_interrupted,
     _observed_date,
     _PageRunner,
     _PartitionResult,
@@ -70,8 +67,8 @@ from mystery_quant.data.storage import (
     DuckDBStorage,
     transaction,
     write_checkpoint,
-    write_sync_run,
 )
+from mystery_quant.data.sync_audit import SyncRunAudit, SyncRunStats
 
 STOCK_BASIC_LIST_STATUSES = ("L", "D", "P")
 
@@ -149,6 +146,7 @@ class RawSynchronizer:
         self.settings = settings
         self.progress_callback = progress_callback
         self._pages = _PageRunner(storage, settings, self._now)
+        self._audit = SyncRunAudit(storage, self._now)
 
     def sync_date_endpoint(
         self,
@@ -300,7 +298,7 @@ class RawSynchronizer:
         self, dataset: str, snapshot_date: date, resume: bool, refresh: bool
     ) -> tuple[_CheckpointState, str | None]:
         self.storage.initialize()
-        _mark_interrupted(self.storage, dataset, self._now())
+        self._audit.mark_interrupted(dataset)
         state = (
             _read_checkpoint(self.storage, dataset) if resume or refresh else _empty_checkpoint()
         )
@@ -332,7 +330,7 @@ class RawSynchronizer:
         resume: bool,
     ) -> tuple[_CheckpointState, tuple[date, int] | None]:
         self.storage.initialize()
-        _mark_interrupted(self.storage, dataset, self._now())
+        self._audit.mark_interrupted(dataset)
         state = _read_checkpoint(self.storage, dataset) if resume else _empty_checkpoint()
         return state, _resume_position(state, start_date, end_date)
 
@@ -503,25 +501,7 @@ class RawSynchronizer:
         )
 
     def _start_run(self, dataset: str, start_date: date, end_date: date) -> tuple[str, datetime]:
-        run_id = uuid4().hex
-        started_at = self._now()
-        self._write_run(
-            (
-                run_id,
-                dataset,
-                start_date,
-                end_date,
-                STATUS_RUNNING,
-                0,
-                0,
-                None,
-                None,
-                None,
-                started_at,
-                None,
-            )
-        )
-        return run_id, started_at
+        return self._audit.start(dataset, start_date, end_date)
 
     def _update_running(
         self,
@@ -539,21 +519,18 @@ class RawSynchronizer:
             and partition.checkpoint_date != end_date
         ):
             return
-        self._write_run(
-            (
-                run_id,
-                dataset,
-                start_date,
-                end_date,
-                STATUS_RUNNING,
+        self._audit.update(
+            run_id,
+            dataset,
+            start_date,
+            end_date,
+            started_at,
+            SyncRunStats(
                 totals.rows_received,
                 totals.rows_written,
                 totals.observed_start,
                 totals.observed_end,
-                None,
-                started_at,
-                None,
-            )
+            ),
         )
 
     def _finish_run_safely(
@@ -583,26 +560,21 @@ class RawSynchronizer:
         error_type: str | None,
         started_at: datetime,
     ) -> None:
-        self._write_run(
-            (
-                run_id,
-                dataset,
-                start_date,
-                end_date,
-                status,
+        self._audit.finish(
+            run_id,
+            dataset,
+            start_date,
+            end_date,
+            status,
+            SyncRunStats(
                 totals.rows_received,
                 totals.rows_written,
                 totals.observed_start,
                 totals.observed_end,
-                error_type,
-                started_at,
-                self._now(),
-            )
+            ),
+            error_type,
+            started_at,
         )
-
-    def _write_run(self, row: tuple[object, ...]) -> None:
-        with self.storage.connect() as connection, transaction(connection):
-            write_sync_run(connection, row)
 
     def _failed_result(
         self,

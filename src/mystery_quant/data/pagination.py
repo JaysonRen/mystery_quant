@@ -9,7 +9,6 @@ from datetime import date, datetime, timedelta
 from functools import partial
 from time import sleep
 from typing import TypeVar
-from uuid import uuid4
 
 import pandas as pd
 
@@ -19,13 +18,10 @@ from mystery_quant.constants import (
     OBSERVATION_FAILED,
     OBSERVATION_ROWS_OBSERVED,
     SCOPE_ALL,
-    STATUS_FAILED,
-    STATUS_RUNNING,
     STATUS_SUCCEEDED,
     STOCK_FACTOR_PRO_DATASET,
     STOCK_FACTOR_PRO_MIN_REQUEST_INTERVAL_SECONDS,
     SYNC_CHECKPOINT_DATASET,
-    SYNC_RUN_DATASET,
 )
 from mystery_quant.data.exceptions import DataError, PaginationError, SyncError
 from mystery_quant.data.fetcher import DateRequest, StockBasicRequest
@@ -42,8 +38,8 @@ from mystery_quant.data.storage import (
     transaction,
     write_checkpoint,
     write_partition_observation,
-    write_sync_run,
 )
+from mystery_quant.data.sync_audit import SyncRunAudit
 
 RequestT = TypeVar("RequestT")
 DatePageFetcher = Callable[[DateRequest], pd.DataFrame]
@@ -479,15 +475,6 @@ def _read_checkpoint(storage: DuckDBStorage, dataset: str) -> _CheckpointState:
     return _CheckpointState(*row) if row is not None else _empty_checkpoint()
 
 
-def _mark_interrupted(storage: DuckDBStorage, dataset: str, now: datetime) -> None:
-    with storage.connect() as connection, transaction(connection):
-        connection.execute(
-            f"UPDATE {SYNC_RUN_DATASET} SET status = ?, error_type = ?, ended_at = ? "
-            "WHERE dataset = ? AND status = ?",
-            [STATUS_FAILED, "interrupted", now, dataset, STATUS_RUNNING],
-        )
-
-
 def _record_completed(
     storage: DuckDBStorage,
     dataset: str,
@@ -496,26 +483,12 @@ def _record_completed(
     state: _CheckpointState,
     now: Callable[[], datetime],
 ) -> RawSyncResult:
-    run_id = uuid4().hex
-    started_at = now()
-    with storage.connect() as connection, transaction(connection):
-        write_sync_run(
-            connection,
-            (
-                run_id,
-                dataset,
-                start_date,
-                end_date,
-                STATUS_SUCCEEDED,
-                0,
-                0,
-                state.last_date,
-                state.last_date,
-                None,
-                started_at,
-                now(),
-            ),
-        )
+    run_id = SyncRunAudit(storage, now).record_completed(
+        dataset,
+        start_date,
+        end_date,
+        state.last_date,
+    )
     return RawSyncResult(
         dataset,
         run_id,

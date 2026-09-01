@@ -4,6 +4,13 @@
 收盘后已知信息下，哪些股票最可能在 `t+1` 同时满足开盘涨幅不超过 3% 且收盘涨停。
 收益、交易成本、仓位、持有期和卖出规则不进入标签、特征或模型选择，统一留给后续策略回测。
 
+## 实现边界
+
+v2 将标签和字段合同、固定 Top10 排名、原子 artifact 文件操作与 store/runtime/training/
+workflow 编排分开。`limit_up_v2_artifacts.py` 只负责 JSON、CSV、复制和 shadow 分区替换，
+`limit_up_v2_ranking.py` 只负责纯排名帧；它们不读取 DuckDB，也不引入收益或交易策略依赖。
+这些模块化调整不改变 v2 的列、版本、memmap、内外层年份、随机基线或显式晋级门槛。
+
 ## 数据契约
 
 - 行键为 `signal_date, ts_code`，股票池是信号日有日线的沪深主板、创业板、科创板非 ST 股票。

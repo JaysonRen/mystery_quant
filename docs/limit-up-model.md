@@ -4,6 +4,13 @@
 `docs/limit-up-dataset-development-plan.md`。实现不得访问 Tushare 或 DuckDB，只读
 `outputs/` 中的 CSV，权重和预测也只写 `outputs/`。
 
+## 实现边界
+
+模型流程由时间切分值对象、稳定评分入口、评估函数、参数装配、模型值对象和 artifact I/O
+组成；`limit_up_model.py` 保留训练/预测编排和旧兼容入口。`limit_up_dataset_contract.py`
+与 `limit_up_dataset_io.py` 共同维护 v1 CSV 合同，避免模型侧复制字段清单。上述拆分只改变
+依赖方向，不改变标签、切分、Top10、阈值、费用或模型文件名。
+
 ## 审计与提升
 
 `model audit` 默认审计正式权重，`model audit --candidate` 审计候选权重；两者在最终

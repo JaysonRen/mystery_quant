@@ -43,25 +43,45 @@ mystery_quant/
 │   │   ├── schemas.py
 │   │   ├── storage.py
 │   │   ├── repository.py
+│   │   ├── repository_queries.py
+│   │   ├── provider_client.py
+│   │   ├── source_frames.py
+│   │   ├── pagination_core.py
+│   │   ├── sync_audit.py
+│   │   ├── database_files.py
+│   │   ├── backup_artifacts.py
+│   │   ├── lock_process.py
 │   │   ├── readiness.py
 │   │   ├── rebuild.py
 │   │   └── backup.py
 │   ├── factors/
-│   │   └── limit_up_features.py
+│   │   ├── limit_up_base_features.py
+│   │   ├── limit_up_context_features.py
+│   │   └── panel_math.py
 │   ├── strategies/
 │   ├── selection/
 │   │   ├── limit_up_dataset.py
+│   │   ├── limit_up_dataset_contract.py
+│   │   ├── limit_up_dataset_io.py
+│   │   ├── limit_up_labels.py
+│   │   ├── limit_up_universe.py
 │   │   ├── limit_up_workflow.py
 │   │   ├── limit_up_model.py
+│   │   ├── limit_up_model_artifacts.py
+│   │   ├── limit_up_model_evaluation.py
+│   │   ├── limit_up_model_parameters.py
+│   │   ├── limit_up_model_types.py
 │   │   ├── limit_up_hardware.py
 │   │   ├── limit_up_sequence.py
+│   │   ├── limit_up_scoring.py
 │   │   └── rank.py
 │   ├── backtest/
 │   ├── notify/
 │   └── cli/
 │       ├── data_workflows.py
 │       ├── dataset_workflows.py
-│       └── model_workflows.py
+│       ├── model_workflows.py
+│       └── presentation.py
 ├── tests/
 ├── data/market.duckdb
 └── docs/
@@ -117,6 +137,10 @@ data.pagination（原始页游标/摘要、统一证券过滤和短写提交）
              ▼
       data.repository（上层只读接口）
 ```
+
+实现职责按边界拆分：`provider_client` 只处理供应商客户端，`source_frames` 只归一化 raw 响应；`repository_queries` 只生成参数化查询，`pagination_core` 只计算原始页游标/摘要，`sync_audit` 只负责同步审计写入。备份清单、数据库文件、锁和临时替换分别由 `backup_artifacts`、`database_files` 和 `lock_process` 承载，工作流模块不重复实现这些规则。
+
+因子层使用 `panel_math` 的纯向量化滚动原语。v1 的数据集合同、CSV I/O、标签/股票池、时间切分、模型评分/评估/参数和值对象分别独立，`limit_up_dataset` 和 `limit_up_model` 只保留兼容入口与流程编排。v2 的 contract、labels、ranking 和 artifact helper 独立于 v1，store/runtime/training/workflow 通过 manifest 和只读 memmap 连接；v2 不接受收益标签、交易成本或仓位策略依赖。
 
 日期型接口按自然日执行。分页先用供应商原始页计算 offset、终止条件和重复页摘要，再按集中式代码规则过滤写入；原始有行但全部被过滤仍是 `rows_observed`。先前的空日期被标记为成功空响应；第一条非空观测作为有效起点，但不生成任何合成数据。checkpoint 按 `(dataset, scope='all')` 恢复：完成日期从下一日继续，中途失败从最后成功页游标继续，已完成日期不重复请求。成功分页立即写入；后续分页失败时保留已写分页，记录失败，达到重试上限后前进，不反复请求同一页。完整页继续请求；供应商忽略游标造成重复页时记录 `pagination_failure`。`stock_basic` 按 `L/D/P` 三段同步，使用 `<status>:<offset>` 游标并只在三段完成后写最终分区观测。每次供应商调用（包括空响应和重试）都执行请求间隔。`rebuild-raw` 默认把已校验备份复制到新临时库复用 checkpoint；若最新 `sync_run` 范围不覆盖本次请求则拒绝复用并要求 `--fresh`，只有显式 `--fresh` 才建立空库。
 

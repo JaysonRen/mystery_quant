@@ -71,6 +71,14 @@ uv run --no-sync pytest
 - 需要去重、断点恢复或成员判断时优先哈希集合/主键，不要反复全表扫描。
 - 只在热路径上优化；先保持正确和可读，再为实测到的成本改算法。
 
+### 3.1 重构后的职责边界
+
+- data 层将供应商客户端、响应归一化、参数化查询、分页纯逻辑、审计写入和文件安全流程分开；`fetcher`、`storage`、`repository`、`pagination`、`raw_sync` 和 `rebuild` 只在各自边界编排。
+- 因子层的共享计算放在 `factors.panel_math`；特征模块只负责把 raw repository 结果装配成点时面板，不把 SQL、供应商调用或选股标签混入特征函数。
+- v1 选股把合同/CSV I/O、标签/股票池、时间切分值对象、评分、评估、参数、模型值对象和 artifact I/O 分开；旧的 `limit_up_dataset` 与 `limit_up_model` 可以作为兼容 facade，但不得复制字段注册表或评分算法。
+- v2 的合同、标签、排名和 artifact helper 与 v1 隔离；store/runtime/training/workflow 之间只通过 manifest、只读视图和明确的值对象传递数据，不把收益、成本或仓位规则带入 v2。
+- CLI 命令只装配配置、调用工作流并交给 `cli.presentation` 展示；业务层不得反向依赖 CLI 私有函数。
+
 ## 4. Raw 数据契约
 
 数据库只保存以下股票 raw 表：

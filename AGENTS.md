@@ -74,6 +74,19 @@ raw / meta 表清单、主键和默认同步范围见 `docs/architecture.md`。�
 
 兼容性规则是后续实现的目标。供应商映射使用 `stk_limit` 和 `stk_factor_pro`；`limit_list_d` 是不同接口，不替换现有 `raw.stock_limit`。`stk_limit` 请求页大小不得超过 5800；若供应商无视该限制并返回超页响应，将该原始页作为终止页，不能再按 offset 请求重复页。`stk_factor_pro` 使用不低于 2 秒的有效请求间隔。现有同步代码若仍把缺主键当成整批失败，只在任务真正改到同步实现时再对齐代码和测试，不要在无关改动里顺手重写分页。
 
+## 已落地的模块边界
+
+重构后的实现保持旧 CLI 和公共 facade 兼容，同时把职责收口到以下边界：
+
+- `data.provider_client` 负责供应商客户端调用，`data.source_frames` 负责 raw 响应归一化，`data.repository_queries` 只构造参数化只读 SQL。
+- `data.pagination_core`、`data.sync_audit`、`data.database_files`、`data.backup_artifacts` 和 `data.lock_process` 分别承载分页纯逻辑、审计写入、文件生命周期、备份清单和锁进程边界；`pagination`、`raw_sync`、`rebuild` 保留工作流编排。
+- `factors.panel_math` 只提供按证券/日期分组的向量化滚动原语；v1 基础特征和上下文特征负责特征编排，不直接访问供应商或数据库。
+- v1 选股使用 `limit_up_dataset_contract`、`limit_up_dataset_io`、`limit_up_labels`、`limit_up_universe`、`limit_up_split_types`、`limit_up_model_types`、`limit_up_scoring`、`limit_up_model_evaluation`、`limit_up_model_parameters` 和 `limit_up_model_artifacts`；`limit_up_dataset`、`limit_up_model` 继续提供兼容入口和工作流编排。
+- v2 使用独立的 `limit_up_v2_contract`、`limit_up_v2_labels`、`limit_up_v2_artifacts` 和 `limit_up_v2_ranking`，并由既有 store/runtime/training/workflow 组合；v2 不共享 v1 收益标签或交易逻辑。
+- `cli.presentation` 只负责结果展示和脱敏错误文本，命令模块负责参数、配置和工作流装配，不复制数据或模型算法。
+
+这些模块只改变实现依赖方向，不改变 raw schema、checkpoint、v1/v2 数据集列和版本、模型输出、memmap 或公开 CLI 合同。策略、回测、通知和工具空壳仍不实现新业务。
+
 ## Git：中文提交，按需推送
 
 未明确要求时，不自动 commit、不自动 push。

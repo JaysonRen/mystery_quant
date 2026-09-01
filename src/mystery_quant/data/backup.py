@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 import os
 import shutil
@@ -12,24 +10,49 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from tempfile import mkdtemp
-from typing import Final, cast
+from typing import Final
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from mystery_quant.data.backup_artifacts import (
+    DATABASE_NAME as _DATABASE_NAME,
+)
+from mystery_quant.data.backup_artifacts import (
+    MANIFEST_NAME as _MANIFEST_NAME,
+)
+from mystery_quant.data.backup_artifacts import (
+    BackupError,
+)
+from mystery_quant.data.backup_artifacts import (
+    build_manifest as _build_manifest,
+)
+from mystery_quant.data.backup_artifacts import (
+    file_digest as _file_digest,
+)
+from mystery_quant.data.backup_artifacts import (
+    read_manifest as _read_manifest,
+)
+from mystery_quant.data.backup_artifacts import (
+    resolve_artifact_path as _resolve_artifact_path,
+)
+from mystery_quant.data.backup_artifacts import (
+    validate_manifest as _validate_manifest_artifact,
+)
+from mystery_quant.data.backup_artifacts import (
+    verify_file as _verify_file,
+)
+from mystery_quant.data.backup_artifacts import (
+    write_manifest as _write_manifest,
+)
 from mystery_quant.data.database_files import (
     checkpoint_database,
     database_wal_path,
     load_duckdb,
     replace_database_file,
 )
-from mystery_quant.data.exceptions import DataError
 from mystery_quant.data.lock import SingleWriterLock
 
 logger = logging.getLogger(__name__)
-
-
-class BackupError(DataError):
-    """备份或恢复操作失败。"""
 
 
 @dataclass(frozen=True)
@@ -53,10 +76,6 @@ class RestoreResult:
     sha256: str
 
 
-_MANIFEST_NAME: Final[str] = "manifest.json"
-_DATABASE_NAME: Final[str] = "database.duckdb"
-_MANIFEST_VERSION: Final[int] = 1
-_CHECKSUM_CHUNK_SIZE: Final[int] = 1024 * 1024
 _RETENTION_LIMITS: Final[Mapping[str, int]] = {"daily": 7, "monthly": 3}
 
 
@@ -241,95 +260,9 @@ def _normalize_datetime(value: datetime | None, timezone: str) -> datetime:
     return resolved.astimezone(zone)
 
 
-def _build_manifest(kind: str, created_at: datetime, checksum: str, size: int) -> dict[str, object]:
-    """生成不含路径、凭据和请求信息的 manifest。"""
-    return {
-        "format_version": _MANIFEST_VERSION,
-        "kind": kind,
-        "created_at": created_at.isoformat(),
-        "database_file": _DATABASE_NAME,
-        "size_bytes": size,
-        "sha256": checksum,
-    }
-
-
-def _write_manifest(path: Path, manifest: Mapping[str, object]) -> None:
-    """以稳定 JSON 格式写入 manifest。"""
-    try:
-        with path.open("w", encoding="utf-8", newline="\n") as stream:
-            json.dump(manifest, stream, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-    except OSError as exc:
-        raise BackupError("backup manifest could not be written") from exc
-
-
-def _read_manifest(path: Path) -> Mapping[str, object]:
-    """读取并解析 manifest，解析失败不泄露底层路径。"""
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise BackupError("backup manifest is invalid") from exc
-    if not isinstance(value, dict):
-        raise BackupError("backup manifest is invalid")
-    return cast(Mapping[str, object], value)
-
-
 def _validate_manifest(manifest: Mapping[str, object]) -> tuple[datetime, str, int]:
     """验证 manifest 字段和安全文件名。"""
-    if manifest.get("format_version") != _MANIFEST_VERSION:
-        raise BackupError("backup manifest version is unsupported")
-    if manifest.get("database_file") != _DATABASE_NAME:
-        raise BackupError("backup manifest database file is invalid")
-    kind = manifest.get("kind")
-    if not isinstance(kind, str) or kind not in _RETENTION_LIMITS:
-        raise BackupError("backup manifest kind is invalid")
-    created_value = manifest.get("created_at")
-    checksum = manifest.get("sha256")
-    size = manifest.get("size_bytes")
-    if not isinstance(created_value, str) or not isinstance(checksum, str):
-        raise BackupError("backup manifest fields are invalid")
-    if len(checksum) != 64 or any(char not in "0123456789abcdef" for char in checksum):
-        raise BackupError("backup manifest checksum is invalid")
-    if not isinstance(size, int) or isinstance(size, bool) or size < 0:
-        raise BackupError("backup manifest size is invalid")
-    try:
-        created_at = datetime.fromisoformat(created_value)
-    except ValueError as exc:
-        raise BackupError("backup manifest timestamp is invalid") from exc
-    return created_at, checksum, size
-
-
-def _resolve_artifact_path(value: Path) -> Path:
-    """解析备份目录或其 manifest 路径。"""
-    path = value.parent if value.is_file() and value.name == _MANIFEST_NAME else value
-    if not path.is_dir():
-        raise BackupError("backup artifact does not exist")
-    return path
-
-
-def _verify_file(path: Path, expected_checksum: str, expected_size: int) -> None:
-    """校验备份文件大小和 SHA-256。"""
-    if not path.is_file():
-        raise BackupError("backup database file does not exist")
-    actual_checksum, actual_size = _file_digest(path)
-    if actual_size != expected_size or actual_checksum != expected_checksum:
-        raise BackupError("backup database checksum mismatch")
-
-
-def _file_digest(path: Path) -> tuple[str, int]:
-    """分块计算文件 SHA-256 和字节数。"""
-    digest = hashlib.sha256()
-    size = 0
-    try:
-        with path.open("rb") as stream:
-            while chunk := stream.read(_CHECKSUM_CHUNK_SIZE):
-                digest.update(chunk)
-                size += len(chunk)
-    except OSError as exc:
-        raise BackupError("backup file could not be read") from exc
-    return digest.hexdigest(), size
+    return _validate_manifest_artifact(manifest, _RETENTION_LIMITS)
 
 
 def _validate_duckdb_file(path: Path) -> None:

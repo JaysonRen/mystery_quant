@@ -18,7 +18,9 @@ from mystery_quant.selection.limit_up_candidates import (
     attach_three_day_open_targets,
 )
 from mystery_quant.selection.limit_up_dataset import (
+    FEATURE_COLUMNS,
     empty_dataset,
+    validate_dataset_frame,
     write_atomic_dataset_csv,
 )
 
@@ -106,3 +108,17 @@ def test_invalid_atomic_dataset_write_does_not_replace_existing_file(tmp_path: P
         write_atomic_dataset_csv(pd.DataFrame({"wrong": [1]}), output)
 
     assert output.read_bytes() == original
+
+
+def test_dataset_validation_rejects_duplicate_keys_and_infinite_features() -> None:
+    frame = empty_dataset()
+    frame.loc[0, "signal_date"] = "2024-01-02"
+    frame.loc[0, "ts_code"] = "600001.SH"
+    frame.loc[0, "signal_close"] = 10.0
+    duplicated = pd.concat([frame.iloc[:1], frame.iloc[:1]], ignore_index=True)
+    with pytest.raises(ValueError, match="duplicate signal keys"):
+        validate_dataset_frame(duplicated)
+
+    frame.loc[0, FEATURE_COLUMNS[0]] = float("inf")
+    with pytest.raises(ValueError, match="infinite feature"):
+        validate_dataset_frame(frame.iloc[:1])

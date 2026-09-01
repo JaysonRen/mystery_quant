@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -40,10 +40,14 @@ from mystery_quant.selection.limit_up_hardware import (
 from mystery_quant.selection.limit_up_metrics import (
     RankingMetrics,
     TradeMetrics,
-    daily_ranking_metrics,
-    empty_ranking_metrics,
-    random_top_k_trade_outcomes,
-    top_k_trade_outcomes,
+)
+from mystery_quant.selection.limit_up_model_evaluation import (
+    booster_metric_scores,
+    daily_top_k_hits,
+    evaluate_random_split_trades,
+    evaluate_split_ranking,
+    evaluate_split_trades,
+    top_feature_importance,
 )
 from mystery_quant.selection.limit_up_portfolio import (
     DEFAULT_EXECUTION_COSTS,
@@ -394,11 +398,11 @@ def train_limit_up_model(
     score_calibrator = fit_platt_calibrator(
         _predict_scores(stopped, probability_split.features), probability_split.labels
     )
-    valid_metrics = _split_metrics(stopped, splits.valid, config.top_k)
+    valid_metrics = evaluate_split_ranking(stopped, splits.valid, config.top_k)
     test_metrics = (
-        None if splits.test is None else _split_metrics(stopped, splits.test, config.top_k)
+        None if splits.test is None else evaluate_split_ranking(stopped, splits.test, config.top_k)
     )
-    valid_trade_metrics, valid_summary, valid_details = _split_trade_metrics(
+    valid_trade_metrics, valid_summary, valid_details = evaluate_split_trades(
         stopped, splits.valid, config.top_k
     )
     calibration_frame = _portfolio_frame(stopped, splits.calibration, score_calibrator)
@@ -422,17 +426,17 @@ def train_limit_up_model(
             execution_mode=config.execution_mode,
         )
     )
-    baseline_trade_metrics, baseline_summary, baseline_details = _random_split_trade_metrics(
+    baseline_trade_metrics, baseline_summary, baseline_details = evaluate_random_split_trades(
         splits.valid, config.top_k
     )
     test_trade_result = (
-        None if splits.test is None else _split_trade_metrics(stopped, splits.test, config.top_k)
+        None if splits.test is None else evaluate_split_trades(stopped, splits.test, config.top_k)
     )
     test_trade_metrics = None if test_trade_result is None else test_trade_result[0]
-    valid_scores = _booster_metric_scores(stopped, "valid")
+    valid_scores = booster_metric_scores(stopped, "valid")
     production = stopped
     refit_performed = False
-    importance = _top_importance(production)
+    importance = top_feature_importance(production)
     _emit(progress, _importance_summary(importance))
     precision_lower_bound = (
         None
@@ -951,17 +955,8 @@ def _concat_splits(left: ModelSplit, right: ModelSplit, name: str) -> ModelSplit
 
 
 def _split_metrics(booster: lgb.Booster, split: ModelSplit, top_k: int) -> RankingMetrics:
-    labeled = split.labeled()
-    if labeled.rows == 0:
-        return empty_ranking_metrics(top_k)
-    scores = _predict_scores(booster, labeled.features)
-    return daily_ranking_metrics(
-        labeled.signal_dates,
-        codes_as_text(labeled.ts_codes),
-        scores,
-        labeled.labels,
-        k=top_k,
-    )
+    """Compatibility wrapper for the pure split-ranking evaluator."""
+    return evaluate_split_ranking(booster, split, top_k)
 
 
 def _split_trade_metrics(
@@ -969,30 +964,16 @@ def _split_trade_metrics(
     split: ModelSplit,
     top_k: int,
 ) -> tuple[TradeMetrics, pd.DataFrame, pd.DataFrame]:
-    """Score all candidates before evaluating strict executable Top-k baskets."""
-    scores = _predict_scores(booster, split.features)
-    return top_k_trade_outcomes(
-        split.signal_dates,
-        codes_as_text(split.ts_codes),
-        scores,
-        split.net_returns,
-        split.limit_up_targets,
-        k=top_k,
-    )
+    """Compatibility wrapper for the pure trade evaluator."""
+    return evaluate_split_trades(booster, split, top_k)
 
 
 def _random_split_trade_metrics(
     split: ModelSplit,
     top_k: int,
 ) -> tuple[TradeMetrics, pd.DataFrame, pd.DataFrame]:
-    """Evaluate the deterministic random baseline on the validation universe."""
-    return random_top_k_trade_outcomes(
-        split.signal_dates,
-        codes_as_text(split.ts_codes),
-        split.net_returns,
-        split.limit_up_targets,
-        k=top_k,
-    )
+    """Compatibility wrapper for the pure random-baseline evaluator."""
+    return evaluate_random_split_trades(split, top_k)
 
 
 def _predict_scores(booster: lgb.Booster, features: NDArray[np.float32]) -> NDArray[np.float64]:
@@ -1006,22 +987,13 @@ def _effective_iteration(booster: lgb.Booster) -> int:
 
 
 def _booster_metric_scores(booster: lgb.Booster, dataset_name: str) -> dict[str, float]:
-    payload = getattr(booster, "best_score", {})
-    if not isinstance(payload, Mapping):
-        return {}
-    scores = payload.get(dataset_name, {})
-    if not isinstance(scores, Mapping):
-        return {}
-    return {str(key): float(value) for key, value in scores.items()}
+    """Compatibility wrapper for best-score extraction."""
+    return booster_metric_scores(booster, dataset_name)
 
 
 def _top_importance(booster: lgb.Booster) -> tuple[tuple[str, float], ...]:
-    gain = np.asarray(booster.feature_importance(importance_type="gain"), dtype=np.float64)
-    names = [str(name) for name in booster.feature_name()]
-    if gain.size == 0 or not names:
-        return ()
-    order = np.argsort(-gain)[:20]
-    return tuple((names[int(index)], float(gain[int(index)])) for index in order)
+    """Compatibility wrapper for top feature importance."""
+    return top_feature_importance(booster)
 
 
 def _load_current_metrics(output_dir: Path, top_k: int) -> RankingMetrics | None:
@@ -1145,8 +1117,8 @@ def _current_precision_delta_lower_bound(
     if not current_path.is_file() or valid.rows == 0:
         return None
     baseline = lgb.Booster(model_file=str(current_path))
-    candidate_hits = _daily_top_k_hits(candidate, valid, top_k)
-    baseline_hits = _daily_top_k_hits(baseline, valid, top_k)
+    candidate_hits = daily_top_k_hits(candidate, valid, top_k)
+    baseline_hits = daily_top_k_hits(baseline, valid, top_k)
     if candidate_hits.size == 0 or candidate_hits.shape != baseline_hits.shape:
         return None
     differences = (candidate_hits - baseline_hits) / top_k
@@ -1157,18 +1129,8 @@ def _current_precision_delta_lower_bound(
 
 
 def _daily_top_k_hits(booster: lgb.Booster, split: ModelSplit, top_k: int) -> NDArray[np.float64]:
-    """Return one Top-k hit count per signal date in stable date order."""
-    scores = _predict_scores(booster, split.features)
-    frame = pd.DataFrame(
-        {
-            "signal_date": split.signal_dates.astype("datetime64[D]"),
-            "ts_code": codes_as_text(split.ts_codes),
-            "ranking_score": scores,
-            "label": split.labels,
-        }
-    )
-    ranked = rank_top_k(frame, score_column="ranking_score", k=top_k)
-    return ranked.groupby("signal_date", sort=False)["label"].sum().to_numpy(dtype=np.float64)
+    """Compatibility wrapper for per-date selected hit counts."""
+    return daily_top_k_hits(booster, split, top_k)
 
 
 def _persist_run(

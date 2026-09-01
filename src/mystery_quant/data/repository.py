@@ -42,6 +42,13 @@ class DataRepository(Protocol):
         end_date: date | None = None,
     ) -> tuple[date, ...]: ...
 
+    def get_partition_dates(
+        self,
+        dataset: str,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> tuple[date, ...]: ...
+
     def get_raw_tail(
         self,
         dataset: str,
@@ -137,6 +144,40 @@ class DuckDBRepository:
                 rows = connection.execute(sql, parameters).fetchall()
             except Exception as exc:
                 raise DataError("raw repository trading-date query failed") from exc
+        return tuple(cast(date, row[0]) for row in rows)
+
+    def get_partition_dates(
+        self,
+        dataset: str,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> tuple[date, ...]:
+        """Return ordered distinct partition dates for one raw dataset."""
+        _validate_raw_dataset(dataset)
+        if start_date is not None and end_date is not None and start_date > end_date:
+            raise ValueError("start_date must not exceed end_date")
+        if not self.storage.exists:
+            return ()
+        date_column = _date_column(dataset)
+        schema_name, table_name = dataset.split(".", maxsplit=1)
+        conditions: list[str] = []
+        parameters: list[object] = []
+        if start_date is not None:
+            conditions.append(f'"{date_column}" >= ?')
+            parameters.append(start_date)
+        if end_date is not None:
+            conditions.append(f'"{date_column}" <= ?')
+            parameters.append(end_date)
+        where_clause = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+        sql = (
+            f'SELECT DISTINCT "{date_column}" FROM "{schema_name}"."{table_name}"'
+            f'{where_clause} ORDER BY "{date_column}"'
+        )
+        with self.storage.connect(read_only=True) as connection:
+            try:
+                rows = connection.execute(sql, parameters).fetchall()
+            except Exception as exc:
+                raise DataError("raw repository partition-date query failed") from exc
         return tuple(cast(date, row[0]) for row in rows)
 
     def get_raw_tail(

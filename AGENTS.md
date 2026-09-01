@@ -66,7 +66,9 @@
 
 仍属当前范围之外：realtime、申万/指数同步、gap diagnosis、fallback、repair、质量解决、core 表。
 
-当前支持 `limit_up_v1` 派生 CSV：收盘涨停、非一字板、开盘涨幅不高于 3%、排除 ST，标签为下一交易日是否收盘涨停。历史和每日模式必须共用特征契约；每日标签留空。详细口径见 `docs/limit-up-dataset-development-plan.md`。模型训练、调参和 Top5 排名仍不在当前范围。
+当前支持 `limit_up_v1` 全市场派生 CSV 和 LightGBM Top10 概率复查名单：每个信号日保留有日线的主板、创业板和科创板非 ST 股票。主训练标签为 `t+1` 开盘买入、`t+4` 开盘卖出后的严格可成交费后净收益至少 5%；买卖限价开盘、停牌或标签源缺失保留未知。`target_next_close_limit_up` 保留为辅助诊断。历史和每日模式必须共用特征契约；每日标签留空。数据集入口固定为 `dataset build`，输出 `history_dataset.csv` 和 `daily.csv`。模型入口为 `model train` / `model predict`，只读这些 CSV，权重、Top10 及交易指标表只写 `outputs/`，不得回写数据库。训练按本机 RAM/CPU 自适应；默认内存不足时只对训练集按日保留正类并下采样负类。`model train --full` 用 LightGBM Sequence 分批读取 memmap，不下采样，早停、校准和最终 Test 必须全市场。模型在校准期确定概率阈值；预测仅对阈值以上且账户最多同时持有 3 支的 0-3 支给出整手金额估算，实际成交与延长持有始终由人工决定。详细口径见 `docs/limit-up-dataset-development-plan.md`、`docs/limit-up-model.md` 和 `docs/limit-up-full-train.md`。
+
+`limit_up_v2` 是独立的纯选股契约：标签只表示 `t+1` 开盘按整数分计算不高于 3% 且收盘等于供应商 `up_limit`，收益和交易策略不得进入训练。v2 只读复用 v1 的 202 列基础特征 memmap，以独立标签、30 列扩展特征和 tail block 补齐历史，不生成第二份历史大 CSV。模型按日排序并输出恰好 Top10，排名分数不是概率；2019-2022 只做内层选择，2023-2026 只做冻结外层确认。历史门槛失败不得生成候选；通过后还需至少 40 个标签完整的前瞻日不弱于强基线，并由 `model promote-v2` 显式晋级。详细契约见 `docs/limit-up-v2.md`。
 
 raw / meta 表清单、主键和默认同步范围见 `docs/architecture.md`。默认历史范围为 `20160101` 到 `20260821`；`stock_basic` 只保存 `snapshot_date=20260821` 的快照，并按 `list_status=L/D/P` 分段拉取。
 
@@ -94,7 +96,7 @@ raw / meta 表清单、主键和默认同步范围见 `docs/architecture.md`。�
 ## 验收
 
 新增或修改功能用离线 fake SDK 和临时 DuckDB 测试。不要把离线测试说成真实供应商已成功。
-数据集测试只使用合成 DataFrame 和临时 DuckDB；活动库仅允许只读生成验收，CSV 写入已忽略的 `outputs/`。
+数据集测试只使用合成 DataFrame 和临时 DuckDB；活动库仅允许只读生成验收，CSV 写入已忽略的 `outputs/`。历史 CSV 正常新增日期采用校验后可回滚追加；内部缺口和契约变化使用同目录临时文件原子归并，失败不得破坏旧文件。模型测试只用合成 DataFrame 和临时 CSV，不读取活动 `history_dataset.csv` 或真实权重。
 
 完成代码后依次运行：
 

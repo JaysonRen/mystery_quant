@@ -2,7 +2,7 @@
 
 ## 1. 项目边界
 
-本项目是非商用个人 A 股量化研究仓库。数据层负责把 Tushare 股票接口的原始响应按日期写入 DuckDB，并提供只读 repository 查询；当前还支持从 raw 数据生成 `limit_up_v1` 派生 CSV。模型训练、策略、回测、通知和常驻调度保持为后续层，不得反向侵入数据采集层。
+本项目是非商用个人 A 股量化研究仓库。数据层负责把 Tushare 股票接口的原始响应按日期写入 DuckDB，并提供只读 repository 查询；当前支持隔离的 `limit_up_v1` 费后收益模型和 `limit_up_v2` 次日有效涨停 Top10 排名模型。策略回测、通知和常驻调度保持为后续层，不得反向侵入数据采集层。
 
 数据库不保存 core 业务表、申万分类、指数权重、公共备用源、字段修复结果或过滤证据。raw 数据允许空行、空字段和空分区；数据层不以业务完整性推断供应商成功，也不因空数据让同步停在一个日期或接口上循环。
 
@@ -50,16 +50,26 @@ mystery_quant/
 │   │   └── limit_up_features.py
 │   ├── strategies/
 │   ├── selection/
-│   │   └── limit_up_dataset.py
+│   │   ├── limit_up_dataset.py
+│   │   ├── limit_up_workflow.py
+│   │   ├── limit_up_model.py
+│   │   ├── limit_up_hardware.py
+│   │   ├── limit_up_sequence.py
+│   │   └── rank.py
 │   ├── backtest/
 │   ├── notify/
 │   └── cli/
+│       ├── data_workflows.py
+│       ├── dataset_workflows.py
+│       └── model_workflows.py
 ├── tests/
 ├── data/market.duckdb
 └── docs/
     ├── architecture.md
     ├── coding-standard.md
-    └── data-layer-acceptance.md
+    ├── data-layer-acceptance.md
+    ├── limit-up-model.md
+    └── limit-up-full-train.md
 ```
 
 旧的 `core`、申万/指数、fallback、provenance、repair、coverage 和质量解决模块不属于当前支持的采集链路；证券宇宙过滤是 raw 写入边界的一部分，不恢复旧过滤证据或质量模块。无调用方的遗留实现应删除，不能继续被 CLI 注册。
@@ -119,8 +129,16 @@ data.pagination（原始页游标/摘要、统一证券过滤和短写提交）
 - `data govern-stock-universe`：不访问供应商；从项目外备份复制临时库，逐表删除目标沪深 A 股之外的 raw 行，校验后原子替换。`--validate-only` 只保留候选库。
 - `data check-readiness`：只读检查显式失败运行；空数据、空库和覆盖不完整只输出提示并返回成功。
 - `data backup` / `data restore`：使用单写锁、manifest、临时文件和原子替换；备份目录默认位于用户目录，可由 `MQ_BACKUP_DIR` 指向项目外绝对路径。
-- `dataset build-history`：按日期范围生成带次日连板标签的 `limit_up_v1` 历史 CSV。
-- `dataset build-daily`：按指定或最新共同交易日生成同特征契约、空标签的待预测 CSV。
+- `dataset build`：唯一日常数据集入口；核对 raw 分区日期，补齐历史缺失交易日，并用最新日生成同特征契约、空标签的 `daily.csv`。固定输出 `history_dataset.csv`、`daily.csv` 和历史状态文件。
+- `model train`：只读 `history_dataset.csv`，按信号日切分后训练 LightGBM，按本机 RAM/CPU 选择档位，权重写入 `outputs/models/limit_up_v1/`。`--full` 用 Sequence 分批读取全量训练行，不下采样。
+- `model predict`：只读 `daily.csv` 和本地权重，写出 Top10 到 `outputs/predictions/limit_up_v1/`。
+- `dataset build-v2`：复用 v1 只读基础特征 memmap，只写 v2 独立标签、扩展特征、tail block、报告和最新日 `daily.csv`，不复制历史大 CSV。
+- `model analyze-v2` / `train-v2 --full`：流式分析 v2 memmap，以 2019-2022 内层锁定特征和参数，再在 2023-2026 做冻结外层确认；试验按数据指纹续跑。
+- `model predict-v2 --candidate` / `audit-v2` / `audit-forward-v2` / `promote-v2`：保存候选与强基线双 Top10，完成历史、随机和至少 40 个前瞻日的审计后显式晋级。排名分数不解释为概率或仓位建议。
+
+数据集每行表示信号日一只有日线的主板、创业板或科创板非 ST 股票。历史保留辅助有效涨停标签及 `signal_close`，主标签为 `target_t4_open_profit_5pct`，连续结果为 `target_t4_open_net_return`：信号后 `t+1` 开盘买入、`t+4` 开盘卖出，买卖停牌、买入涨停开盘、卖出跌停开盘或字段缺失均为未知。比例费用和 5% 收益目标由配置集中管理。历史仅构建至倒数第五个交易日，最新四日等待标签，最新日仍生成空标签 `daily.csv`。模型以二元概率预测该收益目标，按时间顺序分为训练、早停、阈值校准和最终测试；校准期用 5 万本金、最多同时 3 支、等额资金冻结的模拟选择阈值。预测仍输出 Top10 供人工复查，仅对阈值以上且有剩余持仓位的 0-3 支给出整手金额估算。模型训练和预测只读 CSV，实际成交与延长持有均由人工决定。训练可按内存对负类下采样，评估必须使用全市场截面。口径见 `docs/limit-up-model.md`。
+
+`limit_up_v2` 与上述收益契约隔离。其唯一标签是下一交易日开盘不高于 3% 且收盘等于 raw 涨停价；未知标签从训练排除，最新日标签为空。v2 的收益、成本、仓位和持有期只能由后续回测消费 Top10，不能反向进入标签、特征消融或模型晋级。存储、窗口和晋级口径见 `docs/limit-up-v2.md`。
 
 活动库 `data/market.duckdb` 是项目内唯一数据库文件。成功备份后自动执行 7 份 daily、3 份 monthly 的保留策略；项目内不保存备份副本、历史报告或运行日志。
 

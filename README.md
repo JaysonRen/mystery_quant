@@ -52,17 +52,47 @@ readiness 只把 `meta.sync_run` 中明确失败的接口运行列为错误。�
 
 备份默认写入用户目录下的 `mystery_quant_backups`，也可通过根目录 `.env` 的 `MQ_BACKUP_DIR` 指向项目外的绝对路径。`data/` 只保留活动库，不保存备份副本、报告或运行日志。每次成功备份后自动执行保留策略，最多保留 7 份 daily 和 3 份 monthly；manifest 中只记录文件大小、SHA-256 和时间，不记录密钥或请求信息。
 
-## 涨停连板数据集
+## `limit_up_v1` 费后收益数据集
 
-`limit_up_v1` 从 raw 表只读生成 CSV，不写回数据库。历史样本为收盘涨停、非一字板、开盘涨幅不高于 3% 且非 ST 的股票，标签表示下一交易日是否再次收盘涨停；每日模式使用同一特征契约并保留空标签。
+`limit_up_v1` 从 raw 表只读生成全市场宽表 CSV，不写回数据库。每个信号日保留有日线的主板、创业板和科创板非 ST 股票；主标签表示 `t+1` 开盘买入、`t+4` 开盘卖出后的严格可成交费后收益是否至少 5%，次日有效涨停只作辅助诊断。最新交易日使用同一套 202 个模型特征并保留空标签，供全市场 Top10 模型使用。
 
 ```text
-uv run --no-sync mystery-quant dataset build-history --start-date 20160101 --end-date 20260821
-uv run --no-sync mystery-quant dataset build-daily --as-of-date 20260821
+uv run --no-sync mystery-quant dataset build
 ```
 
-输出位于 `outputs/datasets/limit_up_v1/` 且不会提交到 Git。完整数据、特征和验收契约见 `docs/limit-up-dataset-development-plan.md`。
-日期参数省略时，历史命令使用日线实际范围，每日命令使用日线与涨跌停价的最新共同日期；`--output` 可显式覆盖文件路径。命令完成后会输出候选数、CSV 行列数、正类数和 SHA-256。
+输出固定为 `outputs/datasets/limit_up_v1/history_dataset.csv` 和 `daily.csv`，且不会提交到 Git。统一入口以日线日期检查历史缺口，最新日期不进入 history；新增数据库交易日后，上一最新日取得标签并追加到 history，新的最新日覆盖 daily。非关键特征表缺日只提示，缺失特征保留为空。完整数据、特征和验收契约见 `docs/limit-up-dataset-development-plan.md`。
+
+## `limit_up_v1` 费后收益模型
+
+LightGBM 读取历史 CSV 的 `t` 日特征，预测 `t+1` 买入、`t+4` 卖出后费后收益至少 5% 的概率，并保留 Top10 供人工复查。训练按时间拆分为早停、阈值校准和最终测试；校准期以配置本金、最多同时 3 支和资金冻结模拟选择 0-3 支的行动阈值。新权重必须在最终测试组合结果上优于当前模型才会覆盖。
+
+```text
+uv run --no-sync mystery-quant model train --quick
+uv run --no-sync mystery-quant model train
+uv run --no-sync mystery-quant model train --weekly
+uv run --no-sync mystery-quant model train --full
+uv run --no-sync mystery-quant model predict
+```
+
+权重写入 `outputs/models/limit_up_v1/`，预测写入 `outputs/predictions/limit_up_v1/`，均不提交到 Git。`--quick` 只验证训练管道，不覆盖正式 `model.txt`。`--full` 在低内存机器上分批读取全量训练行。训练按本机 RAM/CPU 自动选择档位。说明见 `docs/limit-up-model.md` 和 `docs/limit-up-full-train.md`。
+
+## `limit_up_v2` 次日有效涨停 Top10
+
+v2 与收益模型隔离，只排序下一交易日开盘涨幅不高于 3% 且收盘涨停的可能性。它复用 v1
+基础特征 memmap，不复制历史大 CSV；收益、仓位和持有期仅由后续回测处理。历史门槛通过后
+先保存候选与强基线双 Top10，至少观察 40 个完整前瞻日后才允许显式晋级。
+
+```text
+uv run --no-sync mystery-quant dataset build-v2
+uv run --no-sync mystery-quant model analyze-v2
+uv run --no-sync mystery-quant model train-v2 --full --max-hours 24
+uv run --no-sync mystery-quant model audit-v2 --candidate --random-samples 200
+uv run --no-sync mystery-quant model predict-v2 --candidate
+uv run --no-sync mystery-quant model audit-forward-v2 --candidate --min-days 40
+uv run --no-sync mystery-quant model promote-v2
+```
+
+完整标签、特征、时间窗口、统计门槛和输出契约见 `docs/limit-up-v2.md`。
 
 ## 配置与开发
 
@@ -71,6 +101,7 @@ uv run --no-sync mystery-quant dataset build-daily --as-of-date 20260821
 - 密钥模板：`.env.example`
 - 项目外备份目录：`.env` 中的 `MQ_BACKUP_DIR`
 - 数据集输出目录：`config/settings.yaml` 中的 `dataset_output_dir`
+- 模型与预测输出目录：`config/settings.yaml` 中的 `model_output_dir`、`prediction_output_dir`
 - 依赖管理：`uv`
 
 ```text

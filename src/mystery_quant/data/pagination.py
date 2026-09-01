@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -30,8 +29,14 @@ from mystery_quant.constants import (
 )
 from mystery_quant.data.exceptions import DataError, PaginationError, SyncError
 from mystery_quant.data.fetcher import DateRequest, StockBasicRequest
-from mystery_quant.data.schemas import get_table_schema
-from mystery_quant.data.stock_universe import filter_target_stock_rows
+from mystery_quant.data.pagination_core import (
+    FetchedPage,
+    PageFetcher,
+    RequestFactory,
+    RetryFetcher,
+    fetch_page,
+    fetch_with_retries,
+)
 from mystery_quant.data.storage import (
     DuckDBStorage,
     transaction,
@@ -41,13 +46,27 @@ from mystery_quant.data.storage import (
 )
 
 RequestT = TypeVar("RequestT")
-PageFetcher = Callable[[RequestT], pd.DataFrame]
-RequestFactory = Callable[[int], RequestT]
-RetryFetcher = Callable[[PageFetcher[RequestT], RequestT], pd.DataFrame]
 DatePageFetcher = Callable[[DateRequest], pd.DataFrame]
 SnapshotPageFetcher = Callable[[StockBasicRequest], pd.DataFrame]
 SegmentPageFetcher = Callable[[str, int], pd.DataFrame]
 ProgressCallback = Callable[["SyncProgress"], None]
+
+__all__ = (
+    "DateEndpoint",
+    "DatePageFetcher",
+    "FetchedPage",
+    "PageFetcher",
+    "ProgressCallback",
+    "RawSyncResult",
+    "RequestFactory",
+    "RetryFetcher",
+    "SegmentPageFetcher",
+    "SnapshotEndpoint",
+    "SnapshotPageFetcher",
+    "SyncProgress",
+    "fetch_page",
+    "fetch_with_retries",
+)
 
 
 @dataclass(frozen=True)
@@ -132,17 +151,6 @@ class _RunTotals:
     partitions: int = 0
     observed_start: date | None = None
     observed_end: date | None = None
-
-
-@dataclass(frozen=True)
-class FetchedPage:
-    """A validated page and the cursor needed for the next request."""
-
-    frame: pd.DataFrame
-    rows_received: int
-    rows_filtered: int
-    next_offset: int
-    complete: bool
 
 
 class _PageRunner:
@@ -408,30 +416,15 @@ class _PageRunner:
         request: RequestT,
         request_interval_seconds: float,
     ) -> pd.DataFrame:
-        last_error: SyncError | OSError | TimeoutError | None = None
-        for attempt in range(self.settings.max_retries + 1):
-            try:
-                return page_fetcher(request)
-            except (SyncError, OSError, TimeoutError) as exc:
-                last_error = exc
-                if attempt < self.settings.max_retries:
-                    delay = min(
-                        self.settings.backoff_base_seconds * (2**attempt),
-                        self.settings.backoff_max_seconds,
-                    )
-                    if delay > 0:
-                        sleep(delay)
-            finally:
-                self._pause(request_interval_seconds)
-        category = last_error.provider_error_category if isinstance(last_error, SyncError) else None
-        raise SyncError(
-            "provider request failed after retries", provider_error_category=category
-        ) from None
-
-    @staticmethod
-    def _pause(request_interval_seconds: float) -> None:
-        if request_interval_seconds > 0:
-            sleep(request_interval_seconds)
+        return fetch_with_retries(
+            page_fetcher,
+            request,
+            max_retries=self.settings.max_retries,
+            backoff_base_seconds=self.settings.backoff_base_seconds,
+            backoff_max_seconds=self.settings.backoff_max_seconds,
+            request_interval_seconds=request_interval_seconds,
+            sleep_fn=sleep,
+        )
 
 
 def _request_interval_for(dataset: str, configured_interval: float) -> float:
@@ -469,58 +462,6 @@ def _emit_progress(
             result.checkpoint_cursor,
         )
     )
-
-
-def fetch_page(
-    dataset: str,
-    offset: int,
-    page_size: int,
-    short_page_is_final: bool,
-    oversized_page_is_final: bool,
-    request_factory: RequestFactory[RequestT],
-    page_fetcher: PageFetcher[RequestT],
-    retry_fetcher: RetryFetcher[RequestT],
-    seen_digests: set[str],
-) -> FetchedPage:
-    """Fetch, validate, and classify one raw endpoint page."""
-    raw_page = retry_fetcher(page_fetcher, request_factory(offset))
-    _validate_page(dataset, raw_page)
-    _record_page_digest(raw_page, seen_digests)
-    rows_received = len(raw_page.index)
-    if raw_page.empty:
-        return FetchedPage(raw_page, 0, 0, offset, True)
-    filtered = filter_target_stock_rows(raw_page)
-    next_offset = offset + rows_received
-    complete = short_page_is_final and (
-        rows_received < page_size or (oversized_page_is_final and rows_received > page_size)
-    )
-    return FetchedPage(
-        filtered.frame,
-        rows_received,
-        filtered.rows_filtered,
-        next_offset,
-        complete,
-    )
-
-
-def _validate_page(dataset: str, page: object) -> None:
-    if not isinstance(page, pd.DataFrame):
-        raise SyncError("provider response type is invalid", provider_error_category="provider")
-    if tuple(str(column) for column in page.columns) != get_table_schema(dataset).column_names:
-        raise SyncError("provider response columns are invalid", provider_error_category="provider")
-
-
-def _record_page_digest(page: pd.DataFrame, seen_digests: set[str]) -> None:
-    if page.empty:
-        return
-    try:
-        payload = pd.util.hash_pandas_object(page, index=True).to_numpy().tobytes()
-    except (TypeError, ValueError) as exc:
-        raise PaginationError("page digest could not be calculated") from exc
-    digest = hashlib.sha256(payload).hexdigest()
-    if digest in seen_digests:
-        raise PaginationError("repeated pagination page")
-    seen_digests.add(digest)
 
 
 def _validate_range(start_date: date, end_date: date) -> None:

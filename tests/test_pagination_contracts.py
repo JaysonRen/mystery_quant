@@ -8,8 +8,9 @@ import pandas as pd
 import pytest
 
 from mystery_quant.constants import STOCK_DAILY_DATASET
-from mystery_quant.data.exceptions import PaginationError
+from mystery_quant.data.exceptions import PaginationError, SyncError
 from mystery_quant.data.pagination import fetch_page
+from mystery_quant.data.pagination_core import fetch_with_retries
 from mystery_quant.data.schemas import get_table_schema
 
 
@@ -79,3 +80,30 @@ def test_repeated_non_empty_page_is_rejected() -> None:
     fetch_page(**arguments)
     with pytest.raises(PaginationError, match="repeated pagination page"):
         fetch_page(**arguments)
+
+
+def test_retry_policy_is_bounded_and_keeps_backoff_and_request_spacing() -> None:
+    page = _daily_page("600001.SH")
+    attempts = 0
+    sleeps: list[float] = []
+
+    def fetch(_: object) -> pd.DataFrame:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise SyncError("temporary provider failure", provider_error_category="rate_limit")
+        return page
+
+    result = fetch_with_retries(
+        fetch,
+        object(),
+        max_retries=1,
+        backoff_base_seconds=0.5,
+        backoff_max_seconds=2.0,
+        request_interval_seconds=0.25,
+        sleep_fn=sleeps.append,
+    )
+
+    assert result.equals(page)
+    assert attempts == 2
+    assert sleeps == [0.5, 0.25, 0.25]

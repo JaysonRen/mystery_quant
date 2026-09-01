@@ -11,6 +11,7 @@ from uuid import uuid4
 from mystery_quant.config import Settings, resolve_project_path, settings_with_database
 from mystery_quant.constants import RAW_DATASETS, STOCK_BASIC_DATASET, SYNC_RUN_DATASET
 from mystery_quant.data.backup import BackupResult, DuckDBBackupService
+from mystery_quant.data.database_files import database_wal_path, replace_database_file
 from mystery_quant.data.exceptions import DataConfigurationError, DataError
 from mystery_quant.data.fetcher import TushareFetcher
 from mystery_quant.data.lock import SingleWriterLock
@@ -22,11 +23,7 @@ from mystery_quant.data.raw_sync import (
     RawPreflightError,
     RawSynchronizer,
 )
-from mystery_quant.data.storage import (
-    DuckDBStorage,
-    database_wal_path,
-    replace_database_file,
-)
+from mystery_quant.data.storage import DuckDBStorage
 
 
 class RawRebuildError(DataError):

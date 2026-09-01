@@ -20,6 +20,7 @@ from mystery_quant.constants import (
 )
 from mystery_quant.data.exceptions import DataError
 from mystery_quant.data.schemas import TableSchema, get_table_schema
+from mystery_quant.data.sql import quote_identifier, quote_table
 from mystery_quant.data.storage import DuckDBStorage
 
 
@@ -76,18 +77,17 @@ class DuckDBRepository:
             raise ValueError("start_date must not exceed end_date")
         schema = get_table_schema(dataset)
         date_column = "snapshot_date" if dataset == STOCK_BASIC_DATASET else "trade_date"
-        conditions = [f'"{date_column}" BETWEEN ? AND ?']
+        conditions = [f"{quote_identifier(date_column)} BETWEEN ? AND ?"]
         parameters: list[object] = [start_date, end_date]
         if ts_code is not None:
-            conditions.append('"ts_code" = ?')
+            conditions.append(f"{quote_identifier('ts_code')} = ?")
             parameters.append(ts_code)
-        schema_name, table_name = dataset.split(".", maxsplit=1)
-        selected_columns = ", ".join(f'"{column}"' for column in schema.column_names)
+        selected_columns = ", ".join(quote_identifier(column) for column in schema.column_names)
         sql = (
             f"SELECT {selected_columns} "
-            f'FROM "{schema_name}"."{table_name}" '
+            f"FROM {quote_table(dataset)} "
             f"WHERE {' AND '.join(conditions)} "
-            f'ORDER BY "{date_column}", "ts_code"'
+            f"ORDER BY {quote_identifier(date_column)}, {quote_identifier('ts_code')}"
         )
         if not self.storage.exists:
             return pd.DataFrame(columns=list(schema.column_names))
@@ -103,9 +103,9 @@ class DuckDBRepository:
         if not self.storage.exists:
             return None, None
         date_column = _date_column(dataset)
-        schema_name, table_name = dataset.split(".", maxsplit=1)
         sql = (
-            f'SELECT MIN("{date_column}"), MAX("{date_column}") FROM "{schema_name}"."{table_name}"'
+            f"SELECT MIN({quote_identifier(date_column)}), MAX({quote_identifier(date_column)}) "
+            f"FROM {quote_table(dataset)}"
         )
         with self.storage.connect(read_only=True) as connection:
             try:
@@ -135,9 +135,10 @@ class DuckDBRepository:
             conditions.append('"trade_date" <= ?')
             parameters.append(end_date)
         where_clause = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+        date_identifier = quote_identifier("trade_date")
         sql = (
-            'SELECT DISTINCT "trade_date" FROM "raw"."stock_daily"'
-            f'{where_clause} ORDER BY "trade_date"'
+            f"SELECT DISTINCT {date_identifier} FROM {quote_table(STOCK_DAILY_DATASET)}"
+            f"{where_clause} ORDER BY {date_identifier}"
         )
         with self.storage.connect(read_only=True) as connection:
             try:
@@ -159,19 +160,19 @@ class DuckDBRepository:
         if not self.storage.exists:
             return ()
         date_column = _date_column(dataset)
-        schema_name, table_name = dataset.split(".", maxsplit=1)
         conditions: list[str] = []
         parameters: list[object] = []
         if start_date is not None:
-            conditions.append(f'"{date_column}" >= ?')
+            conditions.append(f"{quote_identifier(date_column)} >= ?")
             parameters.append(start_date)
         if end_date is not None:
-            conditions.append(f'"{date_column}" <= ?')
+            conditions.append(f"{quote_identifier(date_column)} <= ?")
             parameters.append(end_date)
         where_clause = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+        date_identifier = quote_identifier(date_column)
         sql = (
-            f'SELECT DISTINCT "{date_column}" FROM "{schema_name}"."{table_name}"'
-            f'{where_clause} ORDER BY "{date_column}"'
+            f"SELECT DISTINCT {date_identifier} FROM {quote_table(dataset)}"
+            f"{where_clause} ORDER BY {date_identifier}"
         )
         with self.storage.connect(read_only=True) as connection:
             try:
@@ -193,21 +194,28 @@ class DuckDBRepository:
         if not self.storage.exists:
             return pd.DataFrame(columns=list(schema.column_names))
         date_column = _date_column(dataset)
-        schema_name, table_name = dataset.split(".", maxsplit=1)
-        selected_columns = ", ".join(f'"{column}"' for column in schema.column_names)
+        selected_columns = ", ".join(quote_identifier(column) for column in schema.column_names)
         tie_breakers = [name for name in schema.key_columns if name not in ("ts_code", date_column)]
         window_order = ", ".join(
-            [f'"{date_column}" DESC', *(f'"{name}" ASC' for name in tie_breakers)]
+            [
+                f"{quote_identifier(date_column)} DESC",
+                *(f"{quote_identifier(name)} ASC" for name in tie_breakers),
+            ]
         )
         result_order = ", ".join(
-            [f'"{date_column}"', '"ts_code"', *(f'"{name}"' for name in tie_breakers)]
+            [
+                quote_identifier(date_column),
+                quote_identifier("ts_code"),
+                *(quote_identifier(name) for name in tie_breakers),
+            ]
         )
         sql = (
             f"SELECT {selected_columns} FROM ("
             f"SELECT {selected_columns}, ROW_NUMBER() OVER ("
-            f'PARTITION BY "ts_code" ORDER BY {window_order}) AS "_tail_row" '
-            f'FROM "{schema_name}"."{table_name}" WHERE "{date_column}" < ?'
-            f') WHERE "_tail_row" <= ? ORDER BY {result_order}'
+            f"PARTITION BY {quote_identifier('ts_code')} ORDER BY {window_order}) "
+            f"AS {quote_identifier('_tail_row')} FROM {quote_table(dataset)} "
+            f"WHERE {quote_identifier(date_column)} < ?"
+            f") WHERE {quote_identifier('_tail_row')} <= ? ORDER BY {result_order}"
         )
         with self.storage.connect(read_only=True) as connection:
             try:
@@ -226,7 +234,8 @@ class DuckDBRepository:
                 )
             with self.storage.connect(read_only=True) as connection:
                 row = connection.execute(
-                    'SELECT MAX("snapshot_date") FROM "raw"."stock_basic"'
+                    f"SELECT MAX({quote_identifier('snapshot_date')}) "
+                    f"FROM {quote_table(STOCK_BASIC_DATASET)}"
                 ).fetchone()
             if row is None or row[0] is None:
                 return pd.DataFrame(

@@ -1,9 +1,7 @@
-"""DuckDB raw-only storage and closed-file replacement helpers."""
+"""DuckDB raw-only storage and schema-aware upsert operations."""
 
 from __future__ import annotations
 
-import importlib
-import os
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -19,6 +17,13 @@ from mystery_quant.constants import (
     SYNC_CHECKPOINT_DATASET,
     SYNC_RUN_DATASET,
 )
+from mystery_quant.data.database_files import (
+    checkpoint_database,
+    configure_connection_timezone,
+    database_wal_path,
+    load_duckdb,
+    replace_database_file,
+)
 from mystery_quant.data.exceptions import DataError
 from mystery_quant.data.lock import SingleWriterLock
 from mystery_quant.data.schemas import (
@@ -29,97 +34,20 @@ from mystery_quant.data.schemas import (
     build_create_index_sql,
     build_create_table_sql,
 )
+from mystery_quant.data.sql import quote_identifier, quote_table
 
-
-def load_duckdb() -> Any:
-    """Load DuckDB lazily so missing runtime dependencies stay actionable."""
-    try:
-        return importlib.import_module("duckdb")
-    except ModuleNotFoundError as exc:
-        raise DataError("duckdb dependency is not installed") from exc
-
-
-def database_wal_path(database_path: Path) -> Path:
-    """Return DuckDB's sidecar WAL path for a database file."""
-    return database_path.with_name(database_path.name + ".wal")
-
-
-def checkpoint_database(database_path: Path, *, timezone: str = DEFAULT_TIMEZONE) -> None:
-    """Checkpoint and close a database without acquiring the application lock.
-
-    The caller must already hold the appropriate single-writer lock when the
-    database is part of an active workflow.
-
-    Args:
-        database_path: Database file to checkpoint.
-        timezone: DuckDB session timezone.
-
-    Raises:
-        DataError: If DuckDB cannot checkpoint or close the file.
-    """
-    if not database_path.is_file():
-        return
-    duckdb = load_duckdb()
-    connection: Any | None = None
-    close_error: BaseException | None = None
-    try:
-        connection = duckdb.connect(str(database_path), read_only=False)
-        _set_timezone(connection, timezone)
-        connection.execute("CHECKPOINT")
-    except Exception as exc:
-        raise DataError("database checkpoint failed") from exc
-    finally:
-        if connection is not None:
-            try:
-                connection.close()
-            except Exception as exc:
-                close_error = exc
-    if close_error is not None:
-        raise DataError("database connection could not be closed") from close_error
-
-
-def replace_database_file(
-    source_path: Path,
-    target_path: Path,
-    *,
-    timezone: str = DEFAULT_TIMEZONE,
-) -> None:
-    """Replace a closed database while protecting the target WAL sidecar.
-
-    The caller must hold the target database's single-writer lock. The old
-    WAL is quarantined before the target is opened so it cannot replay onto
-    the new main file. It is restored when the replacement fails.
-
-    Args:
-        source_path: Validated temporary database to install.
-        target_path: Active database path.
-        timezone: DuckDB session timezone used for the old target.
-
-    Raises:
-        DataError: If the source is missing or the replacement fails.
-    """
-    if not source_path.is_file():
-        raise DataError("replacement database does not exist")
-    if source_path.resolve() == target_path.resolve():
-        raise DataError("replacement database must differ from active database")
-
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    target_wal = database_wal_path(target_path)
-    quarantined_wal = target_path.with_name(f".{target_path.name}.wal-{uuid4().hex}.tmp")
-    wal_quarantined = False
-    try:
-        if target_wal.exists():
-            os.replace(target_wal, quarantined_wal)
-            wal_quarantined = True
-        checkpoint_database(target_path, timezone=timezone)
-        os.replace(source_path, target_path)
-    except (DataError, OSError) as exc:
-        _restore_quarantined_wal(target_wal, quarantined_wal, wal_quarantined)
-        raise DataError("database replacement failed") from exc
-    try:
-        quarantined_wal.unlink(missing_ok=True)
-    except OSError as exc:
-        raise DataError("database replacement cleanup failed") from exc
+__all__ = (
+    "DuckDBStorage",
+    "checkpoint_database",
+    "database_wal_path",
+    "load_duckdb",
+    "replace_database_file",
+    "transaction",
+    "upsert_records",
+    "write_checkpoint",
+    "write_partition_observation",
+    "write_sync_run",
+)
 
 
 class DuckDBStorage:
@@ -165,7 +93,7 @@ class DuckDBStorage:
             duckdb = load_duckdb()
             try:
                 connection = duckdb.connect(str(self.db_path), read_only=read_only)
-                _set_timezone(connection, self.timezone)
+                configure_connection_timezone(connection, self.timezone)
             except Exception as exc:
                 raise DataError("database connection failed") from exc
             try:
@@ -200,7 +128,7 @@ class DuckDBStorage:
                     raise DataError("legacy or unsupported tables require atomic rebuild")
         with self.connect() as connection, transaction(connection):
             for schema_name in SCHEMA_NAMES:
-                connection.execute(f"CREATE SCHEMA IF NOT EXISTS {_quote_identifier(schema_name)}")
+                connection.execute(f"CREATE SCHEMA IF NOT EXISTS {quote_identifier(schema_name)}")
             for schema in TABLE_SCHEMAS.values():
                 connection.execute(build_create_table_sql(schema))
             for schema in TABLE_SCHEMAS.values():
@@ -266,17 +194,17 @@ class DuckDBStorage:
 
         staging_name = f"staging_{uuid4().hex}"
         selected = valid_frame.loc[:, list(schema.column_names)]
-        columns = ", ".join(_quote_identifier(name) for name in schema.column_names)
-        keys = ", ".join(_quote_identifier(name) for name in schema.key_columns)
+        columns = ", ".join(quote_identifier(name) for name in schema.column_names)
+        keys = ", ".join(quote_identifier(name) for name in schema.key_columns)
         updates = ", ".join(
-            f"{_quote_identifier(name)} = excluded.{_quote_identifier(name)}"
+            f"{quote_identifier(name)} = excluded.{quote_identifier(name)}"
             for name in schema.column_names
             if name not in schema.key_columns
         )
         action = f"DO UPDATE SET {updates}" if updates else "DO NOTHING"
         sql = (
-            f"INSERT INTO {_quote_table(dataset)} ({columns}) "
-            f"SELECT {columns} FROM {_quote_identifier(staging_name)} "
+            f"INSERT INTO {quote_table(dataset)} ({columns}) "
+            f"SELECT {columns} FROM {quote_identifier(staging_name)} "
             f"ON CONFLICT ({keys}) {action}"
         )
         registered = False
@@ -322,17 +250,17 @@ def upsert_records(connection: Any, dataset: str, rows: Sequence[Sequence[object
         raise DataError(f"record field count mismatch: dataset={dataset}")
     if not rows:
         return 0
-    columns = ", ".join(_quote_identifier(name) for name in schema.column_names)
-    keys = ", ".join(_quote_identifier(name) for name in schema.key_columns)
+    columns = ", ".join(quote_identifier(name) for name in schema.column_names)
+    keys = ", ".join(quote_identifier(name) for name in schema.key_columns)
     updates = ", ".join(
-        f"{_quote_identifier(name)} = excluded.{_quote_identifier(name)}"
+        f"{quote_identifier(name)} = excluded.{quote_identifier(name)}"
         for name in schema.column_names
         if name not in schema.key_columns
     )
     action = f"DO UPDATE SET {updates}" if updates else "DO NOTHING"
     placeholders = ", ".join("?" for _ in schema.columns)
     sql = (
-        f"INSERT INTO {_quote_table(dataset)} ({columns}) VALUES ({placeholders}) "
+        f"INSERT INTO {quote_table(dataset)} ({columns}) VALUES ({placeholders}) "
         f"ON CONFLICT ({keys}) {action}"
     )
     try:
@@ -355,31 +283,6 @@ def write_checkpoint(connection: Any, row: Sequence[object]) -> None:
 def write_partition_observation(connection: Any, row: Sequence[object]) -> None:
     """Upsert one partition observation record."""
     upsert_records(connection, DATASET_PARTITION_OBSERVATION_DATASET, [row])
-
-
-def _set_timezone(connection: Any, timezone: str) -> None:
-    """Set the session timezone with an escaped literal."""
-    escaped = timezone.replace("'", "''")
-    connection.execute(f"SET TimeZone = '{escaped}'")
-
-
-def _restore_quarantined_wal(target_wal: Path, quarantined_wal: Path, was_moved: bool) -> None:
-    """Restore an old WAL without hiding the original replacement error."""
-    if not was_moved or target_wal.exists() or not quarantined_wal.exists():
-        return
-    with suppress(OSError):
-        os.replace(quarantined_wal, target_wal)
-
-
-def _quote_identifier(identifier: str) -> str:
-    """Quote a DuckDB identifier."""
-    return '"' + identifier.replace('"', '""') + '"'
-
-
-def _quote_table(dataset: str) -> str:
-    """Quote a schema-qualified dataset name."""
-    schema_name, table_name = dataset.split(".", maxsplit=1)
-    return f"{_quote_identifier(schema_name)}.{_quote_identifier(table_name)}"
 
 
 def _list_tables(connection: Any) -> list[str]:

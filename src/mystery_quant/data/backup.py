@@ -16,14 +16,14 @@ from typing import Final, cast
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from mystery_quant.data.exceptions import DataError
-from mystery_quant.data.lock import SingleWriterLock
-from mystery_quant.data.storage import (
+from mystery_quant.data.database_files import (
     checkpoint_database,
     database_wal_path,
     load_duckdb,
     replace_database_file,
 )
+from mystery_quant.data.exceptions import DataError
+from mystery_quant.data.lock import SingleWriterLock
 
 logger = logging.getLogger(__name__)
 

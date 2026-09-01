@@ -16,16 +16,13 @@ from mystery_quant.config import (
 )
 from mystery_quant.constants import META_DATASETS, RAW_DATASETS, SYNC_CHECKPOINT_DATASET
 from mystery_quant.data.backup import BackupResult, DuckDBBackupService
+from mystery_quant.data.database_files import database_wal_path, replace_database_file
 from mystery_quant.data.exceptions import DataError
 from mystery_quant.data.lock import SingleWriterLock
 from mystery_quant.data.schemas import get_table_schema
+from mystery_quant.data.sql import quote_identifier, quote_table
 from mystery_quant.data.stock_universe import TARGET_STOCK_CODE_PATTERN
-from mystery_quant.data.storage import (
-    DuckDBStorage,
-    database_wal_path,
-    replace_database_file,
-    transaction,
-)
+from mystery_quant.data.storage import DuckDBStorage, transaction
 
 
 class StockUniverseGovernanceError(DataError):
@@ -120,7 +117,7 @@ class StockUniverseGovernor:
 
 
 def _govern_table(storage: DuckDBStorage, dataset: str) -> TableGovernanceResult:
-    table = _quote_table(dataset)
+    table = quote_table(dataset)
     with storage.connect() as connection, transaction(connection):
         before = _count_rows(connection, table)
         connection.execute(
@@ -137,7 +134,7 @@ def _validate_candidate(storage: DuckDBStorage, meta_before: _MetaState) -> None
     storage.validate_schema()
     with storage.connect(read_only=True) as connection:
         for dataset in RAW_DATASETS:
-            table = _quote_table(dataset)
+            table = quote_table(dataset)
             row = connection.execute(
                 f"SELECT COUNT(*) FROM {table} "
                 "WHERE ts_code IS NULL OR NOT regexp_full_match(ts_code, ?)",
@@ -160,17 +157,17 @@ def _read_meta_state(storage: DuckDBStorage) -> _MetaState:
     checkpoints: tuple[tuple[object, ...], ...] = ()
     with storage.connect(read_only=True) as connection:
         for dataset in META_DATASETS:
-            counts.append((dataset, _count_rows(connection, _quote_table(dataset))))
+            counts.append((dataset, _count_rows(connection, quote_table(dataset))))
         schema = get_table_schema(SYNC_CHECKPOINT_DATASET)
-        order_by = ", ".join(_quote_identifier(key) for key in schema.key_columns)
+        order_by = ", ".join(quote_identifier(key) for key in schema.key_columns)
         serialized_columns = ", ".join(
-            f"CAST({_quote_identifier(column)} AS VARCHAR)" for column in schema.column_names
+            f"CAST({quote_identifier(column)} AS VARCHAR)" for column in schema.column_names
         )
         checkpoints = tuple(
             tuple(row)
             for row in connection.execute(
                 f"SELECT {serialized_columns} "
-                f"FROM {_quote_table(SYNC_CHECKPOINT_DATASET)} ORDER BY {order_by}"
+                f"FROM {quote_table(SYNC_CHECKPOINT_DATASET)} ORDER BY {order_by}"
             ).fetchall()
         )
     return _MetaState(tuple(counts), checkpoints)
@@ -206,12 +203,3 @@ def _cleanup_candidate(database_path: Path) -> None:
     database_wal_path(database_path).unlink(missing_ok=True)
     database_path.with_name(database_path.name + ".write.lock").unlink(missing_ok=True)
     database_path.unlink(missing_ok=True)
-
-
-def _quote_identifier(identifier: str) -> str:
-    return '"' + identifier.replace('"', '""') + '"'
-
-
-def _quote_table(dataset: str) -> str:
-    schema_name, table_name = dataset.split(".", maxsplit=1)
-    return f"{_quote_identifier(schema_name)}.{_quote_identifier(table_name)}"

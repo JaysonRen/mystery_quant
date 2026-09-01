@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import typer
 
+from mystery_quant.cli.presentation import (
+    echo_dataset_failure,
+    echo_dataset_result,
+    echo_v2_dataset_result,
+)
 from mystery_quant.config import get_settings, resolve_project_path
 from mystery_quant.data.exceptions import DataError
 from mystery_quant.data.repository import DuckDBRepository
@@ -11,10 +16,7 @@ from mystery_quant.data.storage import DuckDBStorage
 from mystery_quant.selection.limit_up_dataset import DATASET_VERSION
 from mystery_quant.selection.limit_up_v2 import DATASET_VERSION as V2_DATASET_VERSION
 from mystery_quant.selection.limit_up_v2_workflow import build_dataset as build_v2_dataset
-from mystery_quant.selection.limit_up_workflow import (
-    DatasetUpdateResult,
-    LimitUpDatasetWorkflow,
-)
+from mystery_quant.selection.limit_up_workflow import LimitUpDatasetWorkflow
 
 
 def register_dataset_workflow_commands(dataset_app: typer.Typer) -> None:
@@ -39,9 +41,9 @@ def register_dataset_workflow_commands(dataset_app: typer.Typer) -> None:
                 show_progress=True,
             ).run(output_dir)
         except (DataError, OSError, ValueError) as exc:
-            _fail(exc)
+            echo_dataset_failure(exc)
             raise typer.Exit(code=1) from exc
-        _echo_result(result)
+        echo_dataset_result(result)
 
     @dataset_app.command("build-v2")
     def build_v2_dataset_command() -> None:
@@ -60,35 +62,6 @@ def register_dataset_workflow_commands(dataset_app: typer.Typer) -> None:
                 shared_cache_dir=shared_cache_dir,
             )
         except (DataError, OSError, ValueError) as exc:
-            _fail(exc)
+            echo_dataset_failure(exc)
             raise typer.Exit(code=1) from exc
-        typer.echo(
-            "dataset-build-v2 status=succeeded "
-            f"rows={result['total_rows']} positives={result['positives']} "
-            f"latest_date={result['latest_date']} output_dir={output_dir}"
-        )
-
-
-def _echo_result(result: DatasetUpdateResult) -> None:
-    missing_inputs = ";".join(
-        f"{dataset}:{len(dates)}" for dataset, dates in result.missing_input_dates.items()
-    )
-    typer.echo(
-        f"dataset-build status=succeeded latest_date={result.latest_date} "
-        f"history_action={result.history_action} "
-        f"missing_history_dates={len(result.missing_history_dates)} "
-        f"pending_label_dates={len(result.pending_label_dates)} "
-        f"missing_input_dates={missing_inputs or 'none'} "
-        f"added_dates={result.added_dates} added_rows={result.added_rows} "
-        f"history_rows={result.history_rows} history_positives={result.history_positives} "
-        f"history_size={result.history_size_bytes} history_path={result.history_path} "
-        f"daily_rows={result.daily.rows} daily_size={result.daily.size_bytes} "
-        f"daily_path={result.daily.output_path}"
-    )
-
-
-def _fail(error: Exception) -> None:
-    typer.echo(
-        f"dataset-build status=failed error_type={type(error).__name__}",
-        err=True,
-    )
+        echo_v2_dataset_result(result, output_dir)

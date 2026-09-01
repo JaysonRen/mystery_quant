@@ -7,17 +7,29 @@ from typing import Annotated
 
 import typer
 
+from mystery_quant.cli.presentation import (
+    echo_candidate_promotion,
+    echo_model_audit_result,
+    echo_model_failure,
+    echo_predict_result,
+    echo_progress,
+    echo_train_result,
+    echo_v2_analysis_result,
+    echo_v2_audit_result,
+    echo_v2_forward_result,
+    echo_v2_predict_result,
+    echo_v2_promote_result,
+    echo_v2_train_result,
+    echo_walk_forward_result,
+)
 from mystery_quant.config import Settings, get_settings, resolve_project_path
 from mystery_quant.selection.limit_up_audit import AuditConfig, audit_limit_up_model
 from mystery_quant.selection.limit_up_dataset import DATASET_VERSION
-from mystery_quant.selection.limit_up_metrics import RankingMetrics
 from mystery_quant.selection.limit_up_model import (
     CANDIDATE_META_FILENAME,
     CANDIDATE_MODEL_FILENAME,
     MODEL_FILENAME,
-    PredictResult,
     TrainConfig,
-    TrainResult,
     predict_daily_top_k,
     promote_candidate_model,
     train_limit_up_model,
@@ -78,12 +90,12 @@ def register_model_workflow_commands(model_app: typer.Typer) -> None:
                     hardware_profile=settings.model_hardware_profile,
                     recipe=recipe,
                 ),
-                progress=typer.echo,
+                progress=echo_progress,
             )
         except (FileNotFoundError, OSError, ValueError) as exc:
-            _fail("model-train", exc)
+            echo_model_failure("model-train", exc)
             raise typer.Exit(code=1) from exc
-        _echo_train_result(result)
+        echo_train_result(result)
 
     @model_app.command("train-v2")
     def train_v2_model_command(
@@ -92,7 +104,7 @@ def register_model_workflow_commands(model_app: typer.Typer) -> None:
     ) -> None:
         """Train the pure T+1 effective-limit-up LambdaRank model."""
         if not full:
-            _fail("model-train-v2", ValueError("train-v2 requires --full"))
+            echo_model_failure("model-train-v2", ValueError("train-v2 requires --full"))
             raise typer.Exit(code=1)
         settings = get_settings()
         dataset_dir = resolve_project_path(settings.dataset_output_dir) / V2_DATASET_VERSION
@@ -107,18 +119,9 @@ def register_model_workflow_commands(model_app: typer.Typer) -> None:
                 )
             )
         except (FileNotFoundError, OSError, ValueError) as exc:
-            _fail("model-train-v2", exc)
+            echo_model_failure("model-train-v2", exc)
             raise typer.Exit(code=1) from exc
-        typer.echo(
-            f"model-train-v2 status={result.status} "
-            f"passed={str(result.passed).lower()} "
-            f"candidate_recipe={result.candidate_recipe or 'none'} "
-            f"baseline_recipe={result.baseline_recipe or 'none'} "
-            f"candidate_p10={_optional_float(result.outer_precision_at_10)} "
-            f"baseline_p10={_optional_float(result.baseline_precision_at_10)} "
-            f"delta_p05={_optional_float(result.bootstrap_lower_bound)} "
-            f"report_path={result.report_path}"
-        )
+        echo_v2_train_result(result)
 
     @model_app.command("analyze-v2")
     def analyze_v2_model_dataset_command() -> None:
@@ -128,17 +131,9 @@ def register_model_workflow_commands(model_app: typer.Typer) -> None:
         try:
             report = analyze_v2_store(dataset_dir)
         except (FileNotFoundError, OSError, ValueError) as exc:
-            _fail("model-analyze-v2", exc)
+            echo_model_failure("model-analyze-v2", exc)
             raise typer.Exit(code=1) from exc
-        typer.echo(
-            "model-analyze-v2 status=succeeded "
-            f"rows={report.rows} "
-            f"selected_features={len(report.selected_features)} "
-            f"constant_features={len(report.constant_features)} "
-            f"duplicate_features={len(report.duplicate_features)} "
-            f"correlation_clusters={len(report.correlation_clusters)} "
-            f"output_path={report.output_path}"
-        )
+        echo_v2_analysis_result(report)
 
     @model_app.command("predict-v2")
     def predict_v2_model_command(
@@ -146,7 +141,9 @@ def register_model_workflow_commands(model_app: typer.Typer) -> None:
     ) -> None:
         """Score v2 daily.csv and write its daily Top10 ranking."""
         if not candidate:
-            _fail("model-predict-v2", ValueError("predict-v2 currently requires --candidate"))
+            echo_model_failure(
+                "model-predict-v2", ValueError("predict-v2 currently requires --candidate")
+            )
             raise typer.Exit(code=1)
         settings = get_settings()
         dataset_dir = resolve_project_path(settings.dataset_output_dir) / V2_DATASET_VERSION
@@ -155,13 +152,9 @@ def register_model_workflow_commands(model_app: typer.Typer) -> None:
         try:
             result = predict_v2_candidate(dataset_dir, model_dir, prediction_dir)
         except (FileNotFoundError, OSError, ValueError) as exc:
-            _fail("model-predict-v2", exc)
+            echo_model_failure("model-predict-v2", exc)
             raise typer.Exit(code=1) from exc
-        typer.echo(
-            "model-predict-v2 status=succeeded "
-            f"signal_date={result.signal_date} rows={result.rows} "
-            f"candidate_path={result.candidate_path} baseline_path={result.baseline_path}"
-        )
+        echo_v2_predict_result(result)
 
     @model_app.command("audit-v2")
     def audit_v2_model_command(
@@ -170,23 +163,18 @@ def register_model_workflow_commands(model_app: typer.Typer) -> None:
     ) -> None:
         """Audit locked historical v2 evidence and random Top10 baskets."""
         if not candidate:
-            _fail("model-audit-v2", ValueError("audit-v2 currently requires --candidate"))
+            echo_model_failure(
+                "model-audit-v2", ValueError("audit-v2 currently requires --candidate")
+            )
             raise typer.Exit(code=1)
         settings = get_settings()
         model_dir = resolve_project_path(settings.model_output_dir) / V2_DATASET_VERSION
         try:
             result = audit_v2_candidate(model_dir, random_samples=random_samples)
         except (FileNotFoundError, OSError, ValueError) as exc:
-            _fail("model-audit-v2", exc)
+            echo_model_failure("model-audit-v2", exc)
             raise typer.Exit(code=1) from exc
-        typer.echo(
-            "model-audit-v2 status=succeeded "
-            f"candidate_p10={result.candidate_precision_at_10:.6f} "
-            f"baseline_p10={result.baseline_precision_at_10:.6f} "
-            f"random_p10={result.random_mean_precision_at_10:.6f} "
-            f"delta_p05={result.bootstrap_lower_bound:.6f} "
-            f"output_path={result.output_path}"
-        )
+        echo_v2_audit_result(result)
 
     @model_app.command("audit-forward-v2")
     def audit_forward_v2_model_command(
@@ -195,7 +183,7 @@ def register_model_workflow_commands(model_app: typer.Typer) -> None:
     ) -> None:
         """Audit complete post-lock v2 shadow days."""
         if not candidate:
-            _fail(
+            echo_model_failure(
                 "model-audit-forward-v2",
                 ValueError("audit-forward-v2 currently requires --candidate"),
             )
@@ -206,15 +194,9 @@ def register_model_workflow_commands(model_app: typer.Typer) -> None:
         try:
             result = audit_v2_forward(dataset_dir, model_dir, min_days=min_days)
         except (FileNotFoundError, OSError, ValueError) as exc:
-            _fail("model-audit-forward-v2", exc)
+            echo_model_failure("model-audit-forward-v2", exc)
             raise typer.Exit(code=1) from exc
-        typer.echo(
-            f"model-audit-forward-v2 status={result.status} "
-            f"passed={str(result.passed).lower()} complete_days={result.complete_days} "
-            f"candidate_p10={_optional_float(result.candidate_precision_at_10)} "
-            f"baseline_p10={_optional_float(result.baseline_precision_at_10)} "
-            f"output_path={result.output_path}"
-        )
+        echo_v2_forward_result(result)
 
     @model_app.command("promote-v2")
     def promote_v2_model_command() -> None:
@@ -224,11 +206,9 @@ def register_model_workflow_commands(model_app: typer.Typer) -> None:
         try:
             formal_dir, meta_path = promote_v2_candidate(model_dir)
         except (FileNotFoundError, OSError, ValueError) as exc:
-            _fail("model-promote-v2", exc)
+            echo_model_failure("model-promote-v2", exc)
             raise typer.Exit(code=1) from exc
-        typer.echo(
-            f"model-promote-v2 status=succeeded formal_dir={formal_dir} meta_path={meta_path}"
-        )
+        echo_v2_promote_result(formal_dir, meta_path)
 
     @model_app.command("tune")
     def tune_model_command() -> None:
@@ -253,13 +233,13 @@ def register_model_workflow_commands(model_app: typer.Typer) -> None:
                     execution_mode=settings.model_execution_mode,
                     hardware_profile=settings.model_hardware_profile,
                 ),
-                progress=typer.echo,
+                progress=echo_progress,
             )
         except (FileNotFoundError, OSError, ValueError) as exc:
-            _fail("model-tune", exc)
+            echo_model_failure("model-tune", exc)
             raise typer.Exit(code=1) from exc
         for result in results:
-            _echo_train_result(result)
+            echo_train_result(result)
 
     @model_app.command("predict")
     def predict_model_command(
@@ -291,9 +271,9 @@ def register_model_workflow_commands(model_app: typer.Typer) -> None:
                 execution_mode=settings.model_execution_mode,
             )
         except (FileNotFoundError, OSError, ValueError) as exc:
-            _fail("model-predict", exc)
+            echo_model_failure("model-predict", exc)
             raise typer.Exit(code=1) from exc
-        _echo_predict_result(result)
+        echo_predict_result(result)
 
     @model_app.command("audit")
     def audit_model_command(
@@ -327,17 +307,9 @@ def register_model_workflow_commands(model_app: typer.Typer) -> None:
                 )
             )
         except (FileNotFoundError, OSError, ValueError) as exc:
-            _fail("model-audit", exc)
+            echo_model_failure("model-audit", exc)
             raise typer.Exit(code=1) from exc
-        typer.echo(
-            "model-audit status=succeeded "
-            f"model_kind={artifact_kind} "
-            f"output_dir={result.output_dir} "
-            f"fixed_equity={result.fixed_top3.terminal_equity:.2f} "
-            f"threshold_equity={result.threshold_top3.terminal_equity:.2f} "
-            f"permutation_p50_equity={result.permutation_terminal_equity_p50:.2f} "
-            f"threshold_passed={str(result.threshold_passed).lower()}"
-        )
+        echo_model_audit_result(result, artifact_kind)
 
     @model_app.command("promote-candidate")
     def promote_candidate_command(
@@ -352,12 +324,9 @@ def register_model_workflow_commands(model_app: typer.Typer) -> None:
                 model_dir, candidate_audit_summary, formal_audit_summary
             )
         except (FileNotFoundError, OSError, ValueError) as exc:
-            _fail("model-promote-candidate", exc)
+            echo_model_failure("model-promote-candidate", exc)
             raise typer.Exit(code=1) from exc
-        typer.echo(
-            "model-promote-candidate status=succeeded "
-            f"model_path={model_path} meta_path={meta_path}"
-        )
+        echo_candidate_promotion(model_path, meta_path)
 
     @model_app.command("walk-forward")
     def walk_forward_model_command(
@@ -367,7 +336,7 @@ def register_model_workflow_commands(model_app: typer.Typer) -> None:
     ) -> None:
         """Run explicit annual full-data walk-forward candidate validation."""
         if not full:
-            _fail("model-walk-forward", ValueError("walk-forward requires --full"))
+            echo_model_failure("model-walk-forward", ValueError("walk-forward requires --full"))
             raise typer.Exit(code=1)
         settings = get_settings()
         dataset_dir = resolve_project_path(settings.dataset_output_dir) / DATASET_VERSION
@@ -396,15 +365,9 @@ def register_model_workflow_commands(model_app: typer.Typer) -> None:
                 )
             )
         except (FileNotFoundError, OSError, ValueError) as exc:
-            _fail("model-walk-forward", exc)
+            echo_model_failure("model-walk-forward", exc)
             raise typer.Exit(code=1) from exc
-        typer.echo(
-            "model-walk-forward status=succeeded "
-            f"output_dir={result.output_dir} "
-            f"completed_windows={result.completed_windows} "
-            f"total_trade_count={result.total_trade_count} "
-            f"passed={str(result.passed).lower()}"
-        )
+        echo_walk_forward_result(result)
 
 
 def _peek_signal_date(daily_path: Path) -> str:
@@ -418,61 +381,6 @@ def _peek_signal_date(daily_path: Path) -> str:
     return first_row.split(",", 1)[0]
 
 
-def _echo_train_result(result: TrainResult) -> None:
-    test = result.test_metrics
-    typer.echo(
-        "model-train status=succeeded "
-        f"mode={result.mode} full={str(result.full).lower()} "
-        f"elapsed_seconds={result.elapsed_seconds} "
-        f"overwrite={str(result.overwrite.accepted).lower()} "
-        f"reason={result.overwrite.reason} "
-        f"train_rows={result.train_rows} train_positives={result.train_positives} "
-        f"valid_rows={result.valid_rows} valid_positives={result.valid_positives} "
-        f"test_rows={result.test_rows} test_positives={result.test_positives} "
-        f"best_iteration={result.best_iteration} "
-        f"hardware={result.hardware_name} "
-        f"ram_avail_gb={result.available_ram_bytes / (1024**3):.2f} "
-        f"threads={result.num_threads} max_bin={result.max_bin} "
-        f"num_leaves={result.num_leaves} train_rows_full={result.train_rows_full} "
-        f"downsample={result.negative_per_positive or 'none'} "
-        f"refit={str(result.refit_performed).lower()} "
-        f"{_metric_fields('valid', result.valid_metrics)} "
-        f"{_metric_fields('test', test)} "
-        f"valid_auc={_optional_float(result.valid_auc)} "
-        f"valid_average_precision={_optional_float(result.valid_average_precision)} "
-        f"model_path={result.model_path} meta_path={result.meta_path}"
-    )
-
-
-def _echo_predict_result(result: PredictResult) -> None:
-    codes = ",".join(result.codes) if result.codes else "none"
-    signal = "none" if result.signal_date is None else result.signal_date.isoformat()
-    typer.echo(
-        "model-predict status=succeeded "
-        f"signal_date={signal} rows={result.rows} selected_rows={result.selected_rows} "
-        f"actionable_rows={result.actionable_rows} "
-        f"codes={codes} output_path={result.output_path}"
-    )
-
-
-def _metric_fields(prefix: str, metrics: RankingMetrics | None) -> str:
-    if metrics is None:
-        return (
-            f"{prefix}_precision_at_k=none {prefix}_hit_rate_at_k=none "
-            f"{prefix}_mean_hits_at_k=none {prefix}_days=none"
-        )
-    return (
-        f"{prefix}_precision_at_k={metrics.precision_at_k:.6f} "
-        f"{prefix}_hit_rate_at_k={metrics.hit_rate_at_k:.6f} "
-        f"{prefix}_mean_hits_at_k={metrics.mean_hits_at_k:.6f} "
-        f"{prefix}_days={metrics.days}"
-    )
-
-
-def _optional_float(value: float | None) -> str:
-    return "none" if value is None else f"{value:.6f}"
-
-
 def _execution_costs(settings: Settings) -> ExecutionCosts:
     return ExecutionCosts(
         buy_commission_rate=float(settings.trade_buy_commission_rate),
@@ -480,11 +388,4 @@ def _execution_costs(settings: Settings) -> ExecutionCosts:
         min_commission_cny=float(settings.trade_min_commission_cny),
         sell_stamp_tax_rate=float(settings.trade_sell_stamp_tax_rate),
         transfer_fee_rate=float(settings.trade_transfer_fee_rate),
-    )
-
-
-def _fail(command: str, error: Exception) -> None:
-    typer.echo(
-        f"{command} status=failed error_type={type(error).__name__} error={error}",
-        err=True,
     )

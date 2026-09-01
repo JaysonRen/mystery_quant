@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Final, Literal, cast
+from typing import Final
 
 import numpy as np
 import pandas as pd
-from numpy.typing import NDArray
 
+from mystery_quant.factors.panel_math import consecutive_days as _consecutive_days
+from mystery_quant.factors.panel_math import group_index as _group_index
 from mystery_quant.factors.panel_math import (
     log1p as _log1p,
 )
@@ -24,6 +24,8 @@ from mystery_quant.factors.panel_math import (
 from mystery_quant.factors.panel_math import (
     require_columns as _require_columns,
 )
+from mystery_quant.factors.panel_math import rolling as _rolling
+from mystery_quant.factors.panel_math import rolling_correlation as _rolling_correlation
 
 RETURN_WINDOWS: Final[tuple[int, ...]] = (1, 2, 3, 5, 10, 20, 60, 120, 250)
 MA_WINDOWS: Final[tuple[int, ...]] = (5, 10, 20, 60, 120, 250)
@@ -163,15 +165,6 @@ _BASIC_SOURCE_COLUMNS = (
     "total_mv",
     "circ_mv",
 )
-
-
-@dataclass(frozen=True)
-class _GroupIndex:
-    codes: pd.Series
-    code_values: NDArray[np.int64]
-    group_ids: NDArray[np.int64]
-    start_positions: NDArray[np.int64]
-    positions: NDArray[np.int64]
 
 
 def build_base_features(
@@ -415,99 +408,3 @@ def _add_limit_history_features(panel: pd.DataFrame) -> None:
     )
     panel["prior_one_price_count_20d"] = _rolling(prior_one_price, groups, 20, "sum")
     panel["history_observation_count_250"] = (positions + 1).clip(upper=250)
-
-
-def _rolling(
-    values: pd.Series,
-    groups: _GroupIndex,
-    window: int,
-    operation: Literal["mean", "std", "min", "max", "sum"],
-) -> pd.Series:
-    if operation in ("mean", "std", "sum"):
-        return _rolling_moment(values, groups, window, operation)
-    rolling = values.groupby(groups.codes, sort=False).rolling(window, min_periods=window)
-    result = rolling.min() if operation == "min" else rolling.max()
-    return result.reset_index(level=0, drop=True)
-
-
-def _rolling_moment(
-    values: pd.Series,
-    groups: _GroupIndex,
-    window: int,
-    operation: Literal["mean", "std", "sum"],
-) -> pd.Series:
-    numeric = pd.to_numeric(values, errors="coerce")
-    value_array = numeric.to_numpy(dtype="float64", na_value=np.nan)
-    known = np.isfinite(value_array)
-    rolling_sum = _rolling_group_sum(np.where(known, value_array, 0.0), groups, window)
-    rolling_count = _rolling_group_sum(known.astype("float64"), groups, window)
-    is_complete = rolling_count == window
-    if operation == "sum":
-        return pd.Series(np.where(is_complete, rolling_sum, np.nan), index=values.index)
-    mean = np.where(is_complete, rolling_sum / window, np.nan)
-    if operation == "mean":
-        return pd.Series(mean, index=values.index)
-    rolling_squared = _rolling_group_sum(
-        np.where(known, value_array * value_array, 0.0), groups, window
-    )
-    variance = np.maximum(rolling_squared / window - mean * mean, 0.0)
-    return pd.Series(np.where(is_complete, np.sqrt(variance), np.nan), index=values.index)
-
-
-def _rolling_group_sum(
-    values: NDArray[np.float64],
-    groups: _GroupIndex,
-    window: int,
-) -> NDArray[np.float64]:
-    if len(values) == 0:
-        return values.copy()
-    prefix = np.cumsum(values)
-    offsets = np.r_[0.0, prefix[groups.start_positions[1:] - 1]]
-    grouped_prefix = prefix - offsets[groups.group_ids]
-    prior = np.zeros(len(values), dtype="float64")
-    has_prior = groups.positions >= window
-    prior[has_prior] = grouped_prefix[np.flatnonzero(has_prior) - window]
-    return cast(NDArray[np.float64], grouped_prefix - prior)
-
-
-def _group_index(codes: pd.Series) -> _GroupIndex:
-    values, _ = pd.factorize(codes, sort=False)
-    code_values = values.astype("int64", copy=False)
-    starts = np.r_[True, code_values[1:] != code_values[:-1]]
-    start_positions = np.flatnonzero(starts).astype("int64", copy=False)
-    group_ids = (np.cumsum(starts) - 1).astype("int64", copy=False)
-    positions = np.arange(len(values), dtype="int64") - start_positions[group_ids]
-    return _GroupIndex(
-        codes=pd.Series(values, index=codes.index, dtype="int32"),
-        code_values=code_values,
-        group_ids=group_ids,
-        start_positions=start_positions,
-        positions=positions,
-    )
-
-
-def _rolling_correlation(
-    left: pd.Series,
-    right: pd.Series,
-    groups: _GroupIndex,
-    window: int,
-) -> pd.Series:
-    paired_left = left.where(right.notna())
-    paired_right = right.where(left.notna())
-    left_mean = _rolling(paired_left, groups, window, "mean")
-    right_mean = _rolling(paired_right, groups, window, "mean")
-    covariance = _rolling(paired_left * paired_right, groups, window, "mean")
-    covariance -= left_mean * right_mean
-    left_std = _rolling(paired_left, groups, window, "std")
-    right_std = _rolling(paired_right, groups, window, "std")
-    return _ratio(covariance, left_std * right_std)
-
-
-def _consecutive_days(
-    condition: pd.Series,
-    is_known: pd.Series,
-    groups: _GroupIndex,
-) -> pd.Series:
-    blocks = (~condition).groupby(groups.codes, sort=False).cumsum()
-    counts = condition.astype("int64").groupby([groups.codes, blocks], sort=False).cumsum()
-    return counts.clip(upper=20).where(is_known)

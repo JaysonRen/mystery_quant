@@ -6,6 +6,8 @@ import pandas as pd
 
 from mystery_quant.selection.limit_up_v2 import (
     DATASET_COLUMNS as FACADE_COLUMNS,
+)
+from mystery_quant.selection.limit_up_v2 import (
     feature_contract_fingerprint as facade_fingerprint,
 )
 from mystery_quant.selection.limit_up_v2_contract import (

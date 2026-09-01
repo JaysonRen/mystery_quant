@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from mystery_quant.selection.limit_up_v2 import (
+from mystery_quant.selection.limit_up_v2_contract import (
     EXTRA_FEATURE_COLUMNS,
     FEATURE_COLUMNS,
     REPORT_FILENAME,

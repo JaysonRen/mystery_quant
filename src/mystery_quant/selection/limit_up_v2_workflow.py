@@ -15,7 +15,8 @@ from numpy.typing import NDArray
 from mystery_quant.constants import STOCK_DAILY_DATASET, STOCK_LIMIT_DATASET
 from mystery_quant.data.repository import DataRepository
 from mystery_quant.selection.limit_up_dataset import LimitUpDatasetBuilder
-from mystery_quant.selection.limit_up_v2 import (
+from mystery_quant.selection.limit_up_v2_analysis import analyze_store
+from mystery_quant.selection.limit_up_v2_contract import (
     BASE_FEATURE_COLUMNS,
     DATASET_COLUMNS,
     DATASET_CONTRACT_REVISION,
@@ -25,11 +26,10 @@ from mystery_quant.selection.limit_up_v2 import (
     LABEL_COLUMN,
     LABEL_STATUS_CODES,
     REPORT_FILENAME,
-    attach_t1_effective_target,
     write_dataset_csv,
 )
-from mystery_quant.selection.limit_up_v2_analysis import analyze_store
 from mystery_quant.selection.limit_up_v2_features import write_extension_features
+from mystery_quant.selection.limit_up_v2_labels import attach_t1_effective_target
 from mystery_quant.selection.limit_up_v2_store import (
     EXTRA_FEATURES_FILENAME,
     LABEL_STATUS_FILENAME,

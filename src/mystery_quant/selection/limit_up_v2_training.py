@@ -30,15 +30,15 @@ from mystery_quant.factors.limit_up_context_features import (
     TECHNICAL_FEATURE_COLUMNS,
 )
 from mystery_quant.selection.limit_up_sequence import SEQUENCE_BATCH_ROWS
-from mystery_quant.selection.limit_up_v2 import (
+from mystery_quant.selection.limit_up_v2_analysis import (
+    CLUSTERS_FILENAME,
+    SELECTED_FEATURES_FILENAME,
+)
+from mystery_quant.selection.limit_up_v2_contract import (
     CROSS_SECTION_FEATURES,
     FREE_TURNOVER_FEATURES,
     LIMIT_ECOLOGY_FEATURES,
     LIMIT_STAGE_FEATURES,
-)
-from mystery_quant.selection.limit_up_v2_analysis import (
-    CLUSTERS_FILENAME,
-    SELECTED_FEATURES_FILENAME,
 )
 from mystery_quant.selection.limit_up_v2_metrics import (
     BootstrapInterval,

@@ -16,7 +16,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from mystery_quant.selection.limit_up_sequence import SEQUENCE_BATCH_ROWS
-from mystery_quant.selection.limit_up_v2 import (
+from mystery_quant.selection.limit_up_v2_contract import (
     BASE_FEATURE_COLUMNS,
     DATASET_CONTRACT_REVISION,
     DATASET_VERSION,

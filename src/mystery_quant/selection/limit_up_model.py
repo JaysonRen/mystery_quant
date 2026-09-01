@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any, Final, cast
+from typing import Any, cast
 
 import lightgbm as lgb
 import numpy as np
@@ -49,6 +49,36 @@ from mystery_quant.selection.limit_up_model_evaluation import (
     evaluate_split_trades,
     top_feature_importance,
 )
+from mystery_quant.selection.limit_up_model_parameters import (
+    BOOTSTRAP_SAMPLES,
+    CANDIDATE_META_FILENAME,
+    CANDIDATE_MODEL_FILENAME,
+    EARLY_STOPPING_ROUNDS,
+    FULL_HISTOGRAM_POOL_SIZE,
+    FULL_MAX_BIN,
+    FULL_THREAD_CAP,
+    LAST_RUN_FILENAME,
+    LIGHTGBM_TRAIN_PARAMS,
+    LOG_EVALUATION_PERIOD,
+    MAX_HIT_RATE_DECLINE,
+    META_FILENAME,
+    MIN_PRECISION_IMPROVEMENT,
+    MODEL_FILENAME,
+    NUM_BOOST_ROUND,
+    PREV_META_FILENAME,
+    PREV_MODEL_FILENAME,
+    QUICK_EARLY_STOPPING_ROUNDS,
+    QUICK_META_FILENAME,
+    QUICK_MODEL_FILENAME,
+    QUICK_NUM_BOOST_ROUND,
+    RUNS_FILENAME,
+    TUNE_RECIPES,
+    WEIGHT_ARTIFACT_NAMES,
+    apply_class_weight,
+    build_booster_params,
+    resolve_round_limits,
+    resolve_train_mode,
+)
 from mystery_quant.selection.limit_up_portfolio import (
     DEFAULT_EXECUTION_COSTS,
     STAGGERED_SLOTS,
@@ -78,64 +108,41 @@ from mystery_quant.selection.limit_up_split import (
 from mystery_quant.selection.output import write_top_k_prediction
 from mystery_quant.selection.rank import rank_top_k
 
-LIGHTGBM_TRAIN_PARAMS: Final[dict[str, object]] = {
-    "objective": "binary",
-    "metric": ["binary_logloss", "average_precision"],
-    "boosting_type": "gbdt",
-    "learning_rate": 0.035,
-    "num_leaves": 48,
-    "max_depth": 7,
-    "min_child_samples": 400,
-    "feature_fraction": 0.75,
-    "feature_fraction_bynode": 0.8,
-    "bagging_fraction": 0.8,
-    "bagging_freq": 1,
-    "lambda_l1": 0.1,
-    "lambda_l2": 5.0,
-    "min_gain_to_split": 0.01,
-    "path_smooth": 10.0,
-    "max_bin": 255,
-    "num_threads": 0,
-    "seed": 42,
-    "feature_pre_filter": False,
-    "verbose": -1,
-}
-TUNE_RECIPES: Final[dict[str, dict[str, object]]] = {
-    "rank_v1": {},
-    "rank_compact": {"num_leaves": 31, "min_child_samples": 600, "lambda_l2": 8.0},
-    "rank_balanced": {"num_leaves": 40, "min_child_samples": 500, "lambda_l1": 0.2},
-    "rank_expressive": {"num_leaves": 63, "min_child_samples": 300, "lambda_l2": 8.0},
-}
-NUM_BOOST_ROUND: Final[int] = 3000
-EARLY_STOPPING_ROUNDS: Final[int] = 150
-QUICK_NUM_BOOST_ROUND: Final[int] = 200
-QUICK_EARLY_STOPPING_ROUNDS: Final[int] = 20
-LOG_EVALUATION_PERIOD: Final[int] = 50
-MIN_PRECISION_IMPROVEMENT: Final[float] = 0.005
-MAX_HIT_RATE_DECLINE: Final[float] = 0.02
-BOOTSTRAP_SAMPLES: Final[int] = 1_000
-MODEL_FILENAME: Final[str] = "model.txt"
-META_FILENAME: Final[str] = "model.meta.json"
-PREV_MODEL_FILENAME: Final[str] = "model.prev.txt"
-PREV_META_FILENAME: Final[str] = "model.prev.meta.json"
-CANDIDATE_MODEL_FILENAME: Final[str] = "model.candidate.txt"
-CANDIDATE_META_FILENAME: Final[str] = "model.candidate.meta.json"
-QUICK_MODEL_FILENAME: Final[str] = "model.quick.txt"
-QUICK_META_FILENAME: Final[str] = "model.quick.meta.json"
-RUNS_FILENAME: Final[str] = "train_runs.jsonl"
-LAST_RUN_FILENAME: Final[str] = "last_run.json"
-FULL_MAX_BIN: Final[int] = 255
-FULL_HISTOGRAM_POOL_SIZE: Final[int] = 256
-FULL_THREAD_CAP: Final[int] = 2
-WEIGHT_ARTIFACT_NAMES: Final[tuple[str, ...]] = (
-    MODEL_FILENAME,
-    META_FILENAME,
-    PREV_MODEL_FILENAME,
-    PREV_META_FILENAME,
-    CANDIDATE_MODEL_FILENAME,
-    CANDIDATE_META_FILENAME,
-    QUICK_MODEL_FILENAME,
-    QUICK_META_FILENAME,
+__all__ = (
+    "BOOTSTRAP_SAMPLES",
+    "CANDIDATE_META_FILENAME",
+    "CANDIDATE_MODEL_FILENAME",
+    "EARLY_STOPPING_ROUNDS",
+    "FULL_HISTOGRAM_POOL_SIZE",
+    "FULL_MAX_BIN",
+    "FULL_THREAD_CAP",
+    "LAST_RUN_FILENAME",
+    "LIGHTGBM_TRAIN_PARAMS",
+    "LOG_EVALUATION_PERIOD",
+    "MAX_HIT_RATE_DECLINE",
+    "META_FILENAME",
+    "MIN_PRECISION_IMPROVEMENT",
+    "MODEL_FILENAME",
+    "NUM_BOOST_ROUND",
+    "PREV_META_FILENAME",
+    "PREV_MODEL_FILENAME",
+    "QUICK_EARLY_STOPPING_ROUNDS",
+    "QUICK_META_FILENAME",
+    "QUICK_MODEL_FILENAME",
+    "QUICK_NUM_BOOST_ROUND",
+    "RUNS_FILENAME",
+    "TUNE_RECIPES",
+    "WEIGHT_ARTIFACT_NAMES",
+    "PredictResult",
+    "TrainConfig",
+    "TrainResult",
+    "available_tune_recipes",
+    "clear_model_weights",
+    "decide_overwrite",
+    "predict_daily_top_k",
+    "promote_candidate_model",
+    "train_limit_up_model",
+    "tune_limit_up_model",
 )
 
 
@@ -729,65 +736,28 @@ def pd_to_date(value: object) -> date:
 
 
 def _train_mode(config: TrainConfig) -> TrainMode:
-    if config.weekly and config.quick:
-        raise ValueError("weekly and quick training modes are mutually exclusive")
-    if config.full and config.quick:
-        raise ValueError("full and quick training modes are mutually exclusive")
-    if config.weekly:
-        return "weekly"
-    if config.quick:
-        return "quick"
-    return "research"
+    """Compatibility wrapper for public training-mode resolution."""
+    return resolve_train_mode(config.weekly, config.quick, config.full)
 
 
 def _booster_params(config: TrainConfig, profile: HardwareProfile) -> dict[str, object]:
-    if config.booster_params is not None:
-        params = dict(config.booster_params)
-        if config.full:
-            thread_count = min(profile.num_threads, FULL_THREAD_CAP)
-        else:
-            thread_count = profile.num_threads
-        params.setdefault("num_threads", thread_count)
-        if config.full:
-            params.setdefault("histogram_pool_size", FULL_HISTOGRAM_POOL_SIZE)
-        return params
-    params = dict(LIGHTGBM_TRAIN_PARAMS)
-    if config.recipe not in TUNE_RECIPES:
-        raise ValueError(f"unknown model recipe: {config.recipe}")
-    params.update(TUNE_RECIPES[config.recipe])
-    if config.full:
-        params["num_threads"] = min(profile.num_threads, FULL_THREAD_CAP)
-        params["max_bin"] = FULL_MAX_BIN
-        params["histogram_pool_size"] = FULL_HISTOGRAM_POOL_SIZE
-        return params
-    params["num_threads"] = profile.num_threads
-    params["max_bin"] = profile.max_bin
-    if config.recipe == "rank_v1":
-        params["num_leaves"] = profile.num_leaves
-        params["min_child_samples"] = profile.min_child_samples
-    return params
+    """Compatibility wrapper for recipe and hardware parameter assembly."""
+    return build_booster_params(
+        config.booster_params,
+        recipe=config.recipe,
+        full=config.full,
+        profile=profile,
+    )
 
 
 def _round_limits(config: TrainConfig, mode: TrainMode) -> tuple[int, int]:
-    if config.num_boost_round is not None and config.early_stopping_rounds is not None:
-        return config.num_boost_round, config.early_stopping_rounds
-    if mode == "quick":
-        return (
-            config.num_boost_round or QUICK_NUM_BOOST_ROUND,
-            config.early_stopping_rounds or QUICK_EARLY_STOPPING_ROUNDS,
-        )
-    return (
-        config.num_boost_round or NUM_BOOST_ROUND,
-        config.early_stopping_rounds or EARLY_STOPPING_ROUNDS,
-    )
+    """Compatibility wrapper for mode-specific round limits."""
+    return resolve_round_limits(mode, config.num_boost_round, config.early_stopping_rounds)
 
 
 def _apply_class_weight(params: dict[str, object], train: ModelSplit) -> None:
     """Balance rare target returns without changing validation or test samples."""
-    positives = train.positives
-    negatives = train.rows - positives
-    if positives > 0 and negatives > 0:
-        params["scale_pos_weight"] = negatives / positives
+    apply_class_weight(params, rows=train.rows, positives=train.positives)
 
 
 def _fit_booster(

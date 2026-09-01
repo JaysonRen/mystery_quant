@@ -10,7 +10,6 @@ from mystery_quant.selection.limit_up_model_parameters import (
     resolve_train_mode,
 )
 
-
 _PROFILE = HardwareProfile(
     name="test",
     total_ram_bytes=2,

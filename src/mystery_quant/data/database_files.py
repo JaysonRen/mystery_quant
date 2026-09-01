@@ -32,6 +32,11 @@ def database_wal_path(database_path: Path) -> Path:
     return database_path.with_name(database_path.name + ".wal")
 
 
+def database_lock_path(database_path: Path) -> Path:
+    """Return the application lock path associated with a database file."""
+    return database_path.with_name(database_path.name + ".write.lock")
+
+
 def checkpoint_database(database_path: Path, *, timezone: str = DEFAULT_TIMEZONE) -> None:
     """Checkpoint and close a database without acquiring the application lock.
 

@@ -11,7 +11,11 @@ from uuid import uuid4
 from mystery_quant.config import Settings, resolve_project_path, settings_with_database
 from mystery_quant.constants import RAW_DATASETS, STOCK_BASIC_DATASET, SYNC_RUN_DATASET
 from mystery_quant.data.backup import BackupResult, DuckDBBackupService
-from mystery_quant.data.database_files import database_wal_path, replace_database_file
+from mystery_quant.data.database_files import (
+    database_lock_path,
+    database_wal_path,
+    replace_database_file,
+)
 from mystery_quant.data.exceptions import DataConfigurationError, DataError
 from mystery_quant.data.fetcher import TushareFetcher
 from mystery_quant.data.lock import SingleWriterLock
@@ -189,7 +193,7 @@ class RawDatabaseRebuilder:
     def _validate_resume_temporary(
         self, temporary_path: Path, start_date: date, end_date: date
     ) -> None:
-        lock_path = temporary_path.with_name(temporary_path.name + ".write.lock")
+        lock_path = database_lock_path(temporary_path)
         if lock_path.exists():
             raise RawRebuildError("resume path has a write lock")
         _assert_no_wal(temporary_path)
@@ -241,7 +245,7 @@ class RawDatabaseRebuilder:
         )
 
     def _replace_activity(self, temporary_path: Path) -> None:
-        lock_path = self.active_path.with_name(self.active_path.name + ".write.lock")
+        lock_path = database_lock_path(self.active_path)
         with SingleWriterLock(lock_path):
             replace_database_file(
                 temporary_path,
@@ -344,7 +348,7 @@ def _make_resumable(database_path: Path, timezone: str) -> bool:
         storage.checkpoint()
         storage.validate_schema()
         _assert_no_wal(database_path)
-        database_path.with_name(database_path.name + ".write.lock").unlink(missing_ok=True)
+        database_lock_path(database_path).unlink(missing_ok=True)
     except (DataError, OSError):
         return False
     return True
@@ -352,7 +356,7 @@ def _make_resumable(database_path: Path, timezone: str) -> bool:
 
 def _remove_sidecars(database_path: Path) -> None:
     database_wal_path(database_path).unlink(missing_ok=True)
-    database_path.with_name(database_path.name + ".write.lock").unlink(missing_ok=True)
+    database_lock_path(database_path).unlink(missing_ok=True)
 
 
 def _cleanup_temporary(database_path: Path) -> None:

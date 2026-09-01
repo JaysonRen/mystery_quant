@@ -16,7 +16,11 @@ from mystery_quant.config import (
 )
 from mystery_quant.constants import META_DATASETS, RAW_DATASETS, SYNC_CHECKPOINT_DATASET
 from mystery_quant.data.backup import BackupResult, DuckDBBackupService
-from mystery_quant.data.database_files import database_wal_path, replace_database_file
+from mystery_quant.data.database_files import (
+    database_lock_path,
+    database_wal_path,
+    replace_database_file,
+)
 from mystery_quant.data.exceptions import DataError
 from mystery_quant.data.lock import SingleWriterLock
 from mystery_quant.data.schemas import get_table_schema
@@ -107,7 +111,7 @@ class StockUniverseGovernor:
         return backup
 
     def _replace_activity(self, candidate_path: Path) -> None:
-        lock_path = self.active_path.with_name(self.active_path.name + ".write.lock")
+        lock_path = database_lock_path(self.active_path)
         with SingleWriterLock(lock_path):
             replace_database_file(
                 candidate_path,
@@ -147,7 +151,7 @@ def _validate_candidate(storage: DuckDBStorage, meta_before: _MetaState) -> None
     if _read_meta_state(storage) != meta_before:
         raise StockUniverseGovernanceError("candidate metadata changed during governance")
     _assert_no_wal(storage.db_path)
-    lock_path = storage.db_path.with_name(storage.db_path.name + ".write.lock")
+    lock_path = database_lock_path(storage.db_path)
     if lock_path.exists():
         raise StockUniverseGovernanceError("candidate write lock remains after governance")
 
@@ -196,10 +200,10 @@ def _assert_no_wal(database_path: Path) -> None:
 def _remove_empty_sidecars(database_path: Path) -> None:
     _assert_no_wal(database_path)
     database_wal_path(database_path).unlink(missing_ok=True)
-    database_path.with_name(database_path.name + ".write.lock").unlink(missing_ok=True)
+    database_lock_path(database_path).unlink(missing_ok=True)
 
 
 def _cleanup_candidate(database_path: Path) -> None:
     database_wal_path(database_path).unlink(missing_ok=True)
-    database_path.with_name(database_path.name + ".write.lock").unlink(missing_ok=True)
+    database_lock_path(database_path).unlink(missing_ok=True)
     database_path.unlink(missing_ok=True)

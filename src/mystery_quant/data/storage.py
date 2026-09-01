@@ -20,6 +20,7 @@ from mystery_quant.constants import (
 from mystery_quant.data.database_files import (
     checkpoint_database,
     configure_connection_timezone,
+    database_lock_path,
     database_wal_path,
     load_duckdb,
     replace_database_file,
@@ -224,7 +225,7 @@ class DuckDBStorage:
         """Build the write lock for a connection, if needed."""
         if read_only:
             return None
-        return SingleWriterLock(self.db_path.with_name(self.db_path.name + ".write.lock"))
+        return SingleWriterLock(database_lock_path(self.db_path))
 
 
 @contextmanager

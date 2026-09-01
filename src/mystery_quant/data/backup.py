@@ -46,6 +46,7 @@ from mystery_quant.data.backup_artifacts import (
 )
 from mystery_quant.data.database_files import (
     checkpoint_database,
+    database_lock_path,
     database_wal_path,
     load_duckdb,
     replace_database_file,
@@ -93,7 +94,7 @@ class DuckDBBackupService:
         self.database_path = database_path
         self.backup_dir = backup_dir
         self.timezone = timezone
-        self.lock_path = lock_path or database_path.with_name(database_path.name + ".write.lock")
+        self.lock_path = lock_path or database_lock_path(database_path)
 
     def create_backup(
         self,

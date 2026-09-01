@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from mystery_quant.selection.limit_up_model import (
     OverwriteDecision as FacadeOverwriteDecision,
+)
+from mystery_quant.selection.limit_up_model import (
     PredictResult as FacadePredictResult,
+)
+from mystery_quant.selection.limit_up_model import (
     TrainConfig as FacadeTrainConfig,
 )
 from mystery_quant.selection.limit_up_model_types import (

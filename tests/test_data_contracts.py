@@ -282,11 +282,11 @@ def test_invalid_primary_key_rows_are_dropped_without_fabricating_data(
 def test_sync_run_audit_keeps_running_and_terminal_writes_separate(
     storage: DuckDBStorage,
 ) -> None:
-    now = lambda: pd.Timestamp("2024-01-02 09:30:00", tz="Asia/Shanghai").to_pydatetime()
+    def now() -> pd.Timestamp:
+        return pd.Timestamp("2024-01-02 09:30:00", tz="Asia/Shanghai").to_pydatetime()
+
     audit = SyncRunAudit(storage, now)
-    run_id, started_at = audit.start(
-        STOCK_DAILY_DATASET, date(2024, 1, 2), date(2024, 1, 3)
-    )
+    run_id, started_at = audit.start(STOCK_DAILY_DATASET, date(2024, 1, 2), date(2024, 1, 3))
     audit.update(
         run_id,
         STOCK_DAILY_DATASET,

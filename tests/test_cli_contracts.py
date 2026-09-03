@@ -46,7 +46,7 @@ def test_root_help_only_exposes_platform_and_data_commands() -> None:
     output = _plain(result.stdout)
     assert " run " in output
     assert " data " in output
-    assert " dataset " not in output
+    assert " dataset " in output
     assert " model " not in output
 
 

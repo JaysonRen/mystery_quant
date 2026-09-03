@@ -16,10 +16,9 @@ from mystery_quant.data.storage import DuckDBStorage
 def test_single_writer_lock_releases_after_body_failure(tmp_path: Path) -> None:
     lock_path = tmp_path / "market.duckdb.write.lock"
 
-    with pytest.raises(RuntimeError):
-        with SingleWriterLock(lock_path):
-            assert lock_path.is_file()
-            raise RuntimeError("body failed")
+    with pytest.raises(RuntimeError), SingleWriterLock(lock_path):
+        assert lock_path.is_file()
+        raise RuntimeError("body failed")
 
     assert not lock_path.exists()
     with SingleWriterLock(lock_path):

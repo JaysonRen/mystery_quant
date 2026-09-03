@@ -20,6 +20,7 @@ from mystery_quant.data.raw_sync import (
 )
 from mystery_quant.data.readiness import ReadinessReport
 from mystery_quant.data.rebuild import RawRebuildError, RawRebuildResult
+from mystery_quant.dataset.workflow import DatasetBuildResult
 from mystery_quant.platform_workflow import PlatformRunResult
 
 
@@ -145,6 +146,32 @@ def echo_platform_failure(run_date: date, error: Exception) -> None:
     if isinstance(error, RawRebuildError) and error.resume_path is not None:
         message += f" resume_path={error.resume_path}"
     typer.echo(message, err=True)
+
+
+def echo_dataset_result(result: DatasetBuildResult) -> None:
+    """Print a stable dataset build summary."""
+    completed = (
+        result.completed_signal_date.isoformat()
+        if result.completed_signal_date is not None
+        else "none"
+    )
+    latest_history = (
+        result.latest_history_date.isoformat() if result.latest_history_date is not None else "none"
+    )
+    latest_daily = (
+        result.latest_daily_date.isoformat() if result.latest_daily_date is not None else "none"
+    )
+    typer.echo(
+        f"dataset-build status=succeeded mode={result.mode} "
+        f"history_rows={result.history_rows} daily_rows={result.daily_rows} "
+        f"completed_signal_date={completed} latest_history_date={latest_history} "
+        f"latest_daily_date={latest_daily}"
+    )
+
+
+def echo_dataset_failure(error: Exception) -> None:
+    """Print a stable dataset failure without exposing raw query details."""
+    typer.echo(f"dataset-build status=failed error_type={type(error).__name__}", err=True)
 
 
 def echo_data_failure(action: str, error: Exception) -> None:

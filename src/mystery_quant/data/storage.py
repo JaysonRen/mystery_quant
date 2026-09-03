@@ -14,6 +14,9 @@ from mystery_quant.config import Settings, resolve_project_path
 from mystery_quant.constants import (
     DATASET_PARTITION_OBSERVATION_DATASET,
     DEFAULT_TIMEZONE,
+    OBSERVATION_EMPTY_CONFIRMED,
+    OBSERVATION_ROWS_OBSERVED,
+    RAW_DATASETS,
     SYNC_CHECKPOINT_DATASET,
     SYNC_RUN_DATASET,
 )
@@ -169,6 +172,36 @@ class DuckDBStorage:
             return ()
         with self.connect(read_only=True) as connection:
             return tuple(_list_tables(connection))
+
+    def has_raw_sync_state(self) -> bool:
+        """Return whether an existing raw-only database can continue incrementally.
+
+        The check validates the schema first and treats source rows, successful
+        partition observations, or a resumable checkpoint as reusable state.
+
+        Raises:
+            DataError: If an existing database does not match the raw-only schema.
+        """
+        if not self.exists:
+            return False
+        self.validate_schema()
+        raw_exists = " OR ".join(
+            f"EXISTS (SELECT 1 FROM {quote_table(dataset)} LIMIT 1)" for dataset in RAW_DATASETS
+        )
+        query = (
+            "SELECT "
+            f"EXISTS (SELECT 1 FROM {quote_table(DATASET_PARTITION_OBSERVATION_DATASET)} "
+            "WHERE observation_status IN (?, ?) LIMIT 1) OR "
+            f"EXISTS (SELECT 1 FROM {quote_table(SYNC_CHECKPOINT_DATASET)} "
+            "WHERE last_success_date IS NOT NULL OR last_success_cursor IS NOT NULL LIMIT 1) OR "
+            f"{raw_exists}"
+        )
+        with self.connect(read_only=True) as connection:
+            row = connection.execute(
+                query,
+                [OBSERVATION_ROWS_OBSERVED, OBSERVATION_EMPTY_CONFIRMED],
+            ).fetchone()
+        return bool(row and row[0])
 
     def upsert_frame(self, connection: Any, dataset: str, frame: pd.DataFrame) -> int:
         """Idempotently upsert a raw frame while allowing NULL overwrites.

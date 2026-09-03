@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
+import mystery_quant.data.pagination as pagination
 from mystery_quant.config import Settings
 from mystery_quant.constants import (
     DATASET_PARTITION_OBSERVATION_DATASET,
@@ -22,6 +23,7 @@ from mystery_quant.constants import (
     SYNC_CHECKPOINT_DATASET,
     SYNC_RUN_DATASET,
 )
+from mystery_quant.data.exceptions import DataError, SyncError
 from mystery_quant.data.fetcher import DateRequest, TushareFetcher
 from mystery_quant.data.pagination import DateEndpoint
 from mystery_quant.data.raw_sync import RawSynchronizer
@@ -30,6 +32,7 @@ from mystery_quant.data.schemas import get_table_schema
 from mystery_quant.data.stock_universe import filter_target_stock_rows
 from mystery_quant.data.storage import DuckDBStorage, transaction
 from mystery_quant.data.sync_audit import SyncRunAudit, SyncRunStats
+from mystery_quant.platform_workflow import DailyPlatformWorkflow
 
 
 class FakeProvider:
@@ -51,6 +54,55 @@ class FakeProvider:
         if not queue:
             return pd.DataFrame()
         return queue.pop(0).copy()
+
+
+_RAW_METHODS = frozenset(
+    {
+        "stock_basic",
+        "daily",
+        "daily_basic",
+        "adj_factor",
+        "stock_st",
+        "suspend_d",
+        "stk_limit",
+        "stk_factor_pro",
+    }
+)
+
+
+class EmptyPlatformProvider:
+    """Return explicit empty raw responses and a fixed SSE calendar."""
+
+    def __init__(self, open_dates: tuple[date, ...]) -> None:
+        self.open_dates = open_dates
+        self.calls: list[tuple[str, dict[str, object]]] = []
+
+    def trade_cal(self, **params: object) -> pd.DataFrame:
+        self.calls.append(("trade_cal", params))
+        return pd.DataFrame(
+            {
+                "cal_date": [value.strftime("%Y%m%d") for value in self.open_dates],
+                "is_open": [1] * len(self.open_dates),
+            }
+        )
+
+    def __getattr__(self, name: str) -> Callable[..., pd.DataFrame]:
+        if name not in _RAW_METHODS:
+            raise AttributeError(name)
+
+        def fetch(**params: object) -> pd.DataFrame:
+            self.calls.append((name, params))
+            return pd.DataFrame()
+
+        return fetch
+
+
+class FailingCalendarProvider(EmptyPlatformProvider):
+    """Fail before platform initialization can create a database."""
+
+    def trade_cal(self, **params: object) -> pd.DataFrame:
+        self.calls.append(("trade_cal", params))
+        raise RuntimeError("provider unavailable")
 
 
 @pytest.fixture
@@ -262,3 +314,126 @@ def test_sync_run_audit_keeps_running_and_terminal_writes_separate(
         ).fetchone()
 
     assert row == (STATUS_FAILED, 2, 1, "interface_failure")
+
+
+@pytest.fixture
+def platform_settings(tmp_path: Path) -> Settings:
+    """Build platform settings isolated from dotenv and the activity database."""
+    return Settings(
+        _env_file=None,
+        db_path=tmp_path / "platform.duckdb",
+        backup_dir=tmp_path / "platform-backups",
+        initial_backfill_date=date(2024, 1, 5),
+        final_backfill_date=date(2024, 1, 5),
+        max_retries=0,
+        request_interval_seconds=0,
+        backoff_base_seconds=0,
+        backoff_max_seconds=0,
+    )
+
+
+def test_platform_initializes_then_only_fills_a_historical_gap(
+    platform_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pagination, "STOCK_FACTOR_PRO_MIN_REQUEST_INTERVAL_SECONDS", 0.0)
+    friday = date(2024, 1, 5)
+    provider = EmptyPlatformProvider((friday,))
+    storage = DuckDBStorage.from_settings(platform_settings)
+    workflow = DailyPlatformWorkflow(
+        platform_settings,
+        fetcher=TushareFetcher(provider),
+        storage=storage,
+        today=lambda: date(2024, 1, 7),
+    )
+
+    initialized = workflow.run(preflight=False)
+
+    assert initialized.status == STATUS_SUCCEEDED
+    assert initialized.data_mode == "initialized"
+    assert initialized.run_date == date(2024, 1, 7)
+    assert initialized.target_date == friday
+    assert initialized.missing_partitions is None
+    assert storage.has_raw_sync_state()
+
+    provider.calls.clear()
+    repeated = workflow.run(preflight=False)
+
+    assert repeated.data_mode == "incremental"
+    assert repeated.missing_partitions == 0
+    assert [name for name, _ in provider.calls] == ["trade_cal"]
+
+    with storage.connect() as connection, transaction(connection):
+        connection.execute(
+            f"DELETE FROM {DATASET_PARTITION_OBSERVATION_DATASET} "
+            "WHERE dataset = ? AND partition_date = ?",
+            [STOCK_DAILY_DATASET, friday],
+        )
+    provider.calls.clear()
+
+    repaired = workflow.run(preflight=False)
+
+    assert repaired.data_mode == "incremental"
+    assert repaired.missing_partitions == 1
+    assert [name for name, _ in provider.calls] == ["trade_cal", "daily"]
+
+
+def test_platform_treats_a_valid_empty_database_as_initialization(
+    platform_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pagination, "STOCK_FACTOR_PRO_MIN_REQUEST_INTERVAL_SECONDS", 0.0)
+    storage = DuckDBStorage.from_settings(platform_settings)
+    storage.initialize()
+    assert not storage.has_raw_sync_state()
+    provider = EmptyPlatformProvider((date(2024, 1, 5),))
+
+    result = DailyPlatformWorkflow(
+        platform_settings,
+        fetcher=TushareFetcher(provider),
+        storage=storage,
+        today=lambda: date(2024, 1, 5),
+    ).run(preflight=False)
+
+    assert result.data_mode == "initialized"
+    assert storage.has_raw_sync_state()
+    assert any(Path(platform_settings.backup_dir).glob("daily-*/manifest.json"))
+
+
+def test_platform_rejects_an_incompatible_database_without_replacing_it(
+    platform_settings: Settings,
+) -> None:
+    storage = DuckDBStorage.from_settings(platform_settings)
+    with storage.connect() as connection:
+        connection.execute("CREATE TABLE legacy_marker (value INTEGER)")
+        connection.execute("INSERT INTO legacy_marker VALUES (7)")
+    provider = EmptyPlatformProvider((date(2024, 1, 5),))
+
+    with pytest.raises(DataError, match="table inventory does not match"):
+        DailyPlatformWorkflow(
+            platform_settings,
+            fetcher=TushareFetcher(provider),
+            storage=storage,
+            today=lambda: date(2024, 1, 5),
+        ).run(preflight=False)
+
+    assert provider.calls == []
+    with storage.connect(read_only=True) as connection:
+        assert connection.execute("SELECT value FROM legacy_marker").fetchone() == (7,)
+
+
+def test_platform_calendar_failure_does_not_create_an_activity_database(
+    platform_settings: Settings,
+) -> None:
+    storage = DuckDBStorage.from_settings(platform_settings)
+    provider = FailingCalendarProvider(())
+
+    with pytest.raises(SyncError, match="provider request failed"):
+        DailyPlatformWorkflow(
+            platform_settings,
+            fetcher=TushareFetcher(provider),
+            storage=storage,
+            today=lambda: date(2024, 1, 5),
+        ).run(preflight=False)
+
+    assert not storage.exists

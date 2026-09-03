@@ -6,7 +6,7 @@ from collections.abc import Callable
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal, cast
+from typing import cast
 
 from pydantic_settings import (
     BaseSettings,
@@ -31,21 +31,6 @@ class Settings(BaseSettings):
     dataset_batch_size: int = 20
     model_output_dir: Path = Path("outputs/models")
     prediction_output_dir: Path = Path("outputs/predictions")
-    model_train_end: date = date(2023, 12, 31)
-    model_valid_end: date = date(2024, 12, 31)
-    model_weekly_valid_days: int = 20
-    model_top_k: int = 10
-    model_max_positions: int = 3
-    model_execution_mode: Literal["staggered_slots"] = "staggered_slots"
-    model_holding_trading_days: int = 3
-    model_target_net_return: float = 0.05
-    account_capital_cny: float = 50_000.0
-    model_hardware_profile: str = "auto"
-    trade_buy_commission_rate: float = 0.0003
-    trade_sell_commission_rate: float = 0.0003
-    trade_min_commission_cny: float = 5.0
-    trade_sell_stamp_tax_rate: float = 0.001
-    trade_transfer_fee_rate: float = 0.00001
     initial_backfill_date: date = DEFAULT_START_DATE
     final_backfill_date: date = DEFAULT_END_DATE
     request_timeout_seconds: float = 30.0

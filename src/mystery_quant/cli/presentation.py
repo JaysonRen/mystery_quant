@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Mapping
-from pathlib import Path
+from datetime import date
 from typing import TextIO
 
 import typer
@@ -21,52 +20,7 @@ from mystery_quant.data.raw_sync import (
 )
 from mystery_quant.data.readiness import ReadinessReport
 from mystery_quant.data.rebuild import RawRebuildError, RawRebuildResult
-from mystery_quant.selection.limit_up_audit import AuditResult
-from mystery_quant.selection.limit_up_metrics import RankingMetrics
-from mystery_quant.selection.limit_up_model import PredictResult, TrainResult
-from mystery_quant.selection.limit_up_v2_analysis import V2AnalysisResult
-from mystery_quant.selection.limit_up_v2_runtime import (
-    ForwardAuditResult,
-    V2AuditResult,
-    V2PredictResult,
-)
-from mystery_quant.selection.limit_up_v2_training_config import V2TrainResult
-from mystery_quant.selection.limit_up_walk_forward import WalkForwardResult
-from mystery_quant.selection.limit_up_workflow import DatasetUpdateResult
-
-
-def format_optional_float(value: float | None) -> str:
-    """Render an optional metric without locale-dependent formatting."""
-    return "none" if value is None else f"{value:.6f}"
-
-
-def format_metric_fields(prefix: str, metrics: RankingMetrics | None) -> str:
-    """Render the stable ranking metric field group used by model commands."""
-    if metrics is None:
-        return (
-            f"{prefix}_precision_at_k=none {prefix}_hit_rate_at_k=none "
-            f"{prefix}_mean_hits_at_k=none {prefix}_days=none"
-        )
-    return (
-        f"{prefix}_precision_at_k={metrics.precision_at_k:.6f} "
-        f"{prefix}_hit_rate_at_k={metrics.hit_rate_at_k:.6f} "
-        f"{prefix}_mean_hits_at_k={metrics.mean_hits_at_k:.6f} "
-        f"{prefix}_days={metrics.days}"
-    )
-
-
-def format_v2_train_result(result: V2TrainResult) -> str:
-    """Render one v2 training result."""
-    return (
-        f"model-train-v2 status={result.status} "
-        f"passed={str(result.passed).lower()} "
-        f"candidate_recipe={result.candidate_recipe or 'none'} "
-        f"baseline_recipe={result.baseline_recipe or 'none'} "
-        f"candidate_p10={format_optional_float(result.outer_precision_at_10)} "
-        f"baseline_p10={format_optional_float(result.baseline_precision_at_10)} "
-        f"delta_p05={format_optional_float(result.bootstrap_lower_bound)} "
-        f"report_path={result.report_path}"
-    )
+from mystery_quant.platform_workflow import PlatformRunResult
 
 
 def echo_progress(message: str) -> None:
@@ -169,6 +123,30 @@ def echo_latest_result(result: RawLatestResult) -> None:
     )
 
 
+def echo_platform_result(result: PlatformRunResult) -> None:
+    """Print the aggregate one-shot platform outcome."""
+    missing = "none" if result.missing_partitions is None else str(result.missing_partitions)
+    error_type = result.error_type or "none"
+    typer.echo(
+        f"platform-run status={result.status} run_date={result.run_date} "
+        f"data_mode={result.data_mode} target_date={result.target_date} "
+        f"missing_partitions={missing} failed_datasets={len(result.failed_datasets)} "
+        f"error_type={error_type}",
+        err=result.status != "succeeded",
+    )
+
+
+def echo_platform_failure(run_date: date, error: Exception) -> None:
+    """Print a stable platform failure without exposing supplier details."""
+    message = (
+        f"platform-run status=failed run_date={run_date} data_mode=unknown "
+        f"target_date=none error_type={type(error).__name__}"
+    )
+    if isinstance(error, RawRebuildError) and error.resume_path is not None:
+        message += f" resume_path={error.resume_path}"
+    typer.echo(message, err=True)
+
+
 def echo_data_failure(action: str, error: Exception) -> None:
     """Print a stable raw error while retaining resumable-path information."""
     message = f"{action} status=failed error_type={type(error).__name__}"
@@ -221,172 +199,6 @@ def echo_backup_result(result: BackupResult) -> None:
 def echo_restore_result(result: RestoreResult) -> None:
     """Print restore metadata."""
     typer.echo(f"restore status=succeeded sha256={result.sha256}")
-
-
-def echo_dataset_result(result: DatasetUpdateResult) -> None:
-    """Print the unified v1 dataset update result."""
-    missing_inputs = ";".join(
-        f"{dataset}:{len(dates)}" for dataset, dates in result.missing_input_dates.items()
-    )
-    typer.echo(
-        f"dataset-build status=succeeded latest_date={result.latest_date} "
-        f"history_action={result.history_action} "
-        f"missing_history_dates={len(result.missing_history_dates)} "
-        f"pending_label_dates={len(result.pending_label_dates)} "
-        f"missing_input_dates={missing_inputs or 'none'} "
-        f"added_dates={result.added_dates} added_rows={result.added_rows} "
-        f"history_rows={result.history_rows} history_positives={result.history_positives} "
-        f"history_size={result.history_size_bytes} history_path={result.history_path} "
-        f"daily_rows={result.daily.rows} daily_size={result.daily.size_bytes} "
-        f"daily_path={result.daily.output_path}"
-    )
-
-
-def echo_v2_dataset_result(result: Mapping[str, object], output_dir: Path) -> None:
-    """Print the v2 dataset build result."""
-    typer.echo(
-        "dataset-build-v2 status=succeeded "
-        f"rows={result['total_rows']} positives={result['positives']} "
-        f"latest_date={result['latest_date']} output_dir={output_dir}"
-    )
-
-
-def echo_dataset_failure(error: Exception) -> None:
-    """Print the stable v1 dataset error type."""
-    typer.echo(f"dataset-build status=failed error_type={type(error).__name__}", err=True)
-
-
-def echo_v2_train_result(result: V2TrainResult) -> None:
-    """Print a v2 training result."""
-    typer.echo(format_v2_train_result(result))
-
-
-def echo_v2_analysis_result(report: V2AnalysisResult) -> None:
-    """Print a v2 static-analysis result."""
-    typer.echo(
-        "model-analyze-v2 status=succeeded "
-        f"rows={report.rows} "
-        f"selected_features={len(report.selected_features)} "
-        f"constant_features={len(report.constant_features)} "
-        f"duplicate_features={len(report.duplicate_features)} "
-        f"correlation_clusters={len(report.correlation_clusters)} "
-        f"output_path={report.output_path}"
-    )
-
-
-def echo_v2_predict_result(result: V2PredictResult) -> None:
-    """Print a v2 daily prediction result."""
-    typer.echo(
-        "model-predict-v2 status=succeeded "
-        f"signal_date={result.signal_date} rows={result.rows} "
-        f"candidate_path={result.candidate_path} baseline_path={result.baseline_path}"
-    )
-
-
-def echo_v2_audit_result(result: V2AuditResult) -> None:
-    """Print a v2 historical audit result."""
-    typer.echo(
-        "model-audit-v2 status=succeeded "
-        f"candidate_p10={result.candidate_precision_at_10:.6f} "
-        f"baseline_p10={result.baseline_precision_at_10:.6f} "
-        f"random_p10={result.random_mean_precision_at_10:.6f} "
-        f"delta_p05={result.bootstrap_lower_bound:.6f} "
-        f"output_path={result.output_path}"
-    )
-
-
-def echo_v2_forward_result(result: ForwardAuditResult) -> None:
-    """Print a v2 forward-audit result."""
-    typer.echo(
-        f"model-audit-forward-v2 status={result.status} "
-        f"passed={str(result.passed).lower()} complete_days={result.complete_days} "
-        f"candidate_p10={format_optional_float(result.candidate_precision_at_10)} "
-        f"baseline_p10={format_optional_float(result.baseline_precision_at_10)} "
-        f"output_path={result.output_path}"
-    )
-
-
-def echo_v2_promote_result(formal_dir: Path, meta_path: Path) -> None:
-    """Print a v2 promotion result."""
-    typer.echo(f"model-promote-v2 status=succeeded formal_dir={formal_dir} meta_path={meta_path}")
-
-
-def echo_train_result(result: TrainResult) -> None:
-    """Print a v1 training result."""
-    test = result.test_metrics
-    typer.echo(
-        "model-train status=succeeded "
-        f"mode={result.mode} full={str(result.full).lower()} "
-        f"elapsed_seconds={result.elapsed_seconds} "
-        f"overwrite={str(result.overwrite.accepted).lower()} "
-        f"reason={result.overwrite.reason} "
-        f"train_rows={result.train_rows} train_positives={result.train_positives} "
-        f"valid_rows={result.valid_rows} valid_positives={result.valid_positives} "
-        f"test_rows={result.test_rows} test_positives={result.test_positives} "
-        f"best_iteration={result.best_iteration} "
-        f"hardware={result.hardware_name} "
-        f"ram_avail_gb={result.available_ram_bytes / (1024**3):.2f} "
-        f"threads={result.num_threads} max_bin={result.max_bin} "
-        f"num_leaves={result.num_leaves} train_rows_full={result.train_rows_full} "
-        f"downsample={result.negative_per_positive or 'none'} "
-        f"refit={str(result.refit_performed).lower()} "
-        f"{format_metric_fields('valid', result.valid_metrics)} "
-        f"{format_metric_fields('test', test)} "
-        f"valid_auc={format_optional_float(result.valid_auc)} "
-        f"valid_average_precision={format_optional_float(result.valid_average_precision)} "
-        f"model_path={result.model_path} meta_path={result.meta_path}"
-    )
-
-
-def echo_predict_result(result: PredictResult) -> None:
-    """Print a v1 daily prediction result."""
-    codes = ",".join(result.codes) if result.codes else "none"
-    signal = "none" if result.signal_date is None else result.signal_date.isoformat()
-    typer.echo(
-        "model-predict status=succeeded "
-        f"signal_date={signal} rows={result.rows} selected_rows={result.selected_rows} "
-        f"actionable_rows={result.actionable_rows} "
-        f"codes={codes} output_path={result.output_path}"
-    )
-
-
-def echo_model_audit_result(result: AuditResult, artifact_kind: str) -> None:
-    """Print a v1 model audit result."""
-    typer.echo(
-        "model-audit status=succeeded "
-        f"model_kind={artifact_kind} "
-        f"output_dir={result.output_dir} "
-        f"fixed_equity={result.fixed_top3.terminal_equity:.2f} "
-        f"threshold_equity={result.threshold_top3.terminal_equity:.2f} "
-        f"permutation_p50_equity={result.permutation_terminal_equity_p50:.2f} "
-        f"threshold_passed={str(result.threshold_passed).lower()}"
-    )
-
-
-def echo_candidate_promotion(model_path: Path, meta_path: Path) -> None:
-    """Print a v1 candidate promotion result."""
-    typer.echo(
-        f"model-promote-candidate status=succeeded model_path={model_path} meta_path={meta_path}"
-    )
-
-
-def echo_walk_forward_result(result: WalkForwardResult) -> None:
-    """Print a v1 walk-forward result."""
-    typer.echo(
-        "model-walk-forward status=succeeded "
-        f"output_dir={result.output_dir} "
-        f"completed_windows={result.completed_windows} "
-        f"total_trade_count={result.total_trade_count} "
-        f"passed={str(result.passed).lower()}"
-    )
-
-
-def echo_model_failure(command: str, error: Exception) -> None:
-    """Print the historical model error shape."""
-    typer.echo(
-        f"{command} status=failed error_type={type(error).__name__} error={error}",
-        err=True,
-    )
 
 
 def _format_checkpoint(progress: SyncProgress) -> str:

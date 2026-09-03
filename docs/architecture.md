@@ -2,11 +2,13 @@
 
 ## 1. 项目边界
 
-本项目是非商用个人 A 股量化研究仓库。数据层负责把 Tushare 股票接口的原始响应按日期写入 DuckDB，并提供只读 repository 查询；当前支持隔离的 `limit_up_v1` 费后收益模型和 `limit_up_v2` 次日有效涨停 Top10 排名模型。策略回测、通知和常驻调度保持为后续层，不得反向侵入数据采集层。
+本项目是非商用个人 A 股量化研究平台。目标主流程按固定顺序执行：数据库拉取 -> CSV 数据集 -> 模型训练或预测 -> 交易策略 -> 回测。根级 `mystery-quant run` 是每日一次性入口，由外部任务计划触发；当前只接入数据库阶段，后续阶段不得用占位调用伪装完成。
+
+旧 `limit_up_v1`、`limit_up_v2` 和审计研究链路已经归档并清场。历史结论保存在 `docs/archive/limit-up-experiment-history.md`；旧代码、CLI、专用文档和忽略产物不再属于架构。新 CSV 数据集和模型按 `docs/platform-dataset-model-development-plan.md` 独立开发，验收完成前不接入平台主线。
 
 数据库不保存 core 业务表、申万分类、指数权重、公共备用源、字段修复结果或过滤证据。raw 数据允许空行、空字段和空分区；数据层不以业务完整性推断供应商成功，也不因空数据让同步停在一个日期或接口上循环。
 
-默认历史范围为 `20160101` 至 `20260821`。`stock_basic` 没有历史日期参数，只保存 `snapshot_date=20260821` 的当前快照。
+日期型接口的默认起点为 `20160101`。平台首次初始化动态同步至运行日以前最近的 SSE 交易日；`stock_basic` 没有历史日期参数，现阶段仍只保存 `snapshot_date=20260821` 的固定快照。
 
 ## 2. 设计原则
 
@@ -21,7 +23,8 @@
 8. 所有真实供应商操作使用根目录 `.env` 的 token，日志和审计只记录脱敏标签。
 9. 新库采用临时 DuckDB 构建，备份、校验和成功后原子替换保证旧库不被失败运行破坏。
 10. 代码保持分层解耦和可读性，但不为个人项目叠加企业级质量闸门、修复流程或完整性熔断。
-11. 派生数据集通过 repository 只读取数，由因子层计算特征、选股层装配样本，只写 `outputs/`。
+11. 派生数据集只通过 repository 读取 raw 数据，只写 `outputs/`；特征和标签不得回写数据库。
+12. 平台工作流只编排已实现且完成独立验收的阶段，不把算法复制到 CLI，也不为未实现阶段创建占位结果。
 
 ## 3. 目录结构
 
@@ -36,6 +39,7 @@ mystery_quant/
 ├── src/mystery_quant/
 │   ├── config.py
 │   ├── constants.py
+│   ├── platform_workflow.py
 │   ├── data/
 │   │   ├── fetcher.py
 │   │   ├── raw_sync.py
@@ -55,32 +59,13 @@ mystery_quant/
 │   │   ├── rebuild.py
 │   │   └── backup.py
 │   ├── factors/
-│   │   ├── limit_up_base_features.py
-│   │   ├── limit_up_context_features.py
-│   │   └── panel_math.py
 │   ├── strategies/
 │   ├── selection/
-│   │   ├── limit_up_dataset.py
-│   │   ├── limit_up_dataset_contract.py
-│   │   ├── limit_up_dataset_io.py
-│   │   ├── limit_up_labels.py
-│   │   ├── limit_up_universe.py
-│   │   ├── limit_up_workflow.py
-│   │   ├── limit_up_model.py
-│   │   ├── limit_up_model_artifacts.py
-│   │   ├── limit_up_model_evaluation.py
-│   │   ├── limit_up_model_parameters.py
-│   │   ├── limit_up_model_types.py
-│   │   ├── limit_up_hardware.py
-│   │   ├── limit_up_sequence.py
-│   │   ├── limit_up_scoring.py
-│   │   └── rank.py
 │   ├── backtest/
 │   ├── notify/
 │   └── cli/
 │       ├── data_workflows.py
-│       ├── dataset_workflows.py
-│       ├── model_workflows.py
+│       ├── platform_workflows.py
 │       └── presentation.py
 ├── tests/
 ├── data/market.duckdb
@@ -88,8 +73,8 @@ mystery_quant/
     ├── architecture.md
     ├── coding-standard.md
     ├── data-layer-acceptance.md
-    ├── limit-up-model.md
-    └── limit-up-full-train.md
+    ├── platform-dataset-model-development-plan.md
+    └── archive/limit-up-experiment-history.md
 ```
 
 旧的 `core`、申万/指数、fallback、provenance、repair、coverage 和质量解决模块不属于当前支持的采集链路；证券宇宙过滤是 raw 写入边界的一部分，不恢复旧过滤证据或质量模块。无调用方的遗留实现应删除，不能继续被 CLI 注册。
@@ -140,29 +125,54 @@ data.pagination（原始页游标/摘要、统一证券过滤和短写提交）
 
 实现职责按边界拆分：`provider_client` 只处理供应商客户端，`source_frames` 只归一化 raw 响应；`repository_queries` 只生成参数化查询，`pagination_core` 只计算原始页游标/摘要，`sync_audit` 只负责同步审计写入。备份清单、数据库文件、锁和临时替换分别由 `backup_artifacts`、`database_files` 和 `lock_process` 承载，工作流模块不重复实现这些规则。
 
-因子层使用 `panel_math` 的纯向量化滚动原语。v1 的数据集合同、CSV I/O、标签/股票池、时间切分、模型评分/评估/参数和值对象分别独立，`limit_up_dataset` 和 `limit_up_model` 只保留兼容入口与流程编排。v2 的 contract、labels、ranking 和 artifact helper 独立于 v1，store/runtime/training/workflow 通过 manifest 和只读 memmap 连接；v2 不接受收益标签、交易成本或仓位策略依赖。
+平台数据阶段的编排为：
+
+```text
+mystery-quant run
+   │
+   ▼
+DailyPlatformWorkflow
+   ├── 无活动库或合法空库 ──► RawDatabaseRebuilder（临时库全量构建、校验、原子安装）
+   └── 已有可复用状态 ──────► RawHistorySynchronizer.sync_latest（只补缺失分区）
+```
+
+“可复用状态”是任一 raw 表已有业务行、存在 `rows_observed` / `empty_confirmed` 分区观测，或 checkpoint 具有成功日期/游标。判断使用 `EXISTS` 查询，不扫描完整业务表。活动库存在但 schema 不兼容时直接失败，不自动覆盖。
+
+第二阶段数据集和模型模块尚未实现。未来实现必须通过 `data.repository` 读取 raw 数据，固定生成 CSV，并把股票池、标签、63 个特征、CSV 生命周期、训练评估和模型产物分开；详细依赖、文件合同和验收顺序见 `docs/platform-dataset-model-development-plan.md`。
 
 日期型接口按自然日执行。分页先用供应商原始页计算 offset、终止条件和重复页摘要，再按集中式代码规则过滤写入；原始有行但全部被过滤仍是 `rows_observed`。先前的空日期被标记为成功空响应；第一条非空观测作为有效起点，但不生成任何合成数据。checkpoint 按 `(dataset, scope='all')` 恢复：完成日期从下一日继续，中途失败从最后成功页游标继续，已完成日期不重复请求。成功分页立即写入；后续分页失败时保留已写分页，记录失败，达到重试上限后前进，不反复请求同一页。完整页继续请求；供应商忽略游标造成重复页时记录 `pagination_failure`。`stock_basic` 按 `L/D/P` 三段同步，使用 `<status>:<offset>` 游标并只在三段完成后写最终分区观测。每次供应商调用（包括空响应和重试）都执行请求间隔。`rebuild-raw` 默认把已校验备份复制到新临时库复用 checkpoint；若最新 `sync_run` 范围不覆盖本次请求则拒绝复用并要求 `--fresh`，只有显式 `--fresh` 才建立空库。
 
 当前请求失败的范围限于：供应商明确失败且重试耗尽、响应不是 DataFrame、分页协议无法继续。空响应、缺字段、部分行缺主键都不属于整段历史回补的阻断条件。认证或本地配置错误可以中止整次运行；其它单点失败不得卡住后续接口。
 
-## 6. CLI 和验收
+## 6. 平台入口、路线图和验收
 
-- `data sync-daily-all`：raw-only 串行历史同步，默认 `20160101` 到 `20260821`，运行前默认对 8 个 raw 接口各做一次无写入预检。
+`mystery-quant run` 每次只运行一次，由 Windows 任务计划或 cron 在供应商当日数据发布后每日调用。参数为 `--request-interval` 和 `--preflight/--no-preflight`；输出至少包含 `status`、`run_date`、`data_mode`、`target_date` 和脱敏 `error_type`。当前入口只执行数据库阶段：
+
+- 无活动库或合法空库时，先通过 SSE `trade_cal` 取得截至运行日的最近交易日，再以 `initial_backfill_date` 至该日作为范围执行 fresh 临时库重建。若已有合法空库，先按现有数据库安全规则备份，再原子替换。
+- 已有可复用状态时，执行 `sync_latest`，根据成功分区观测补齐历史缺口和最新交易日；重复运行没有缺口时只查询交易日历。
+- 供应商日内数据尚未发布时可能被记录为空响应，因此外部调度必须安排在数据发布后；平台本阶段不增加常驻进程或发布时间状态机。
+- 初始化失败不安装临时库；增量失败保留已成功分页和 checkpoint，并以非零退出码结束。
+
+可行性结论：数据库阶段可直接复用现有交易日历、分区观测、分页续传和原子重建边界，新增编排成本较低；CSV 全量加增量方案可行，但大文件必须保留校验追加和原子重建两条路径；按交易日切换训练/预测在技术上可行，但单一 60 日验证窗口没有独立最终测试集，不能解释为无偏的样本外成绩。
+
+开发阶段按以下顺序推进：
+
+1. **数据库（本阶段）**：完成自动全量初始化、增量补缺和根级运行入口。
+2. **CSV 数据集（后续）**：按固定 63 特征和五级标签实现；无兼容数据集时流式全量制作，已有数据集时只增加新取得标签的交易日。大 CSV 使用校验后追加，内部缺口或契约变化使用同目录临时文件原子替换。
+3. **模型（后续）**：使用单一固定 LightGBM LambdaRank 配方。交易日只用已有权重预测 Top50，非交易日训练并保存权重；最新 60 个标签完整交易日为唯一验证集，更早数据全部训练。没有独立测试集会增加调参过拟合风险，这是已接受的个人研究约束。交易日缺少权重时明确失败，不回退到临时训练。
+4. **交易策略（暂缓）**：只保留流程位置，不做实现或详细设计。
+5. **回测（暂缓）**：只保留流程位置，不做实现或详细设计。
+
+当前 CLI 只注册根级 `run` 和 `data` 子命令：
+
+- `run`：平台每日一次性入口，当前只接入数据库阶段。
+- `data sync-daily-all`：独立 raw-only 增量同步，根据 SSE 交易日历补齐从配置起点到运行日的缺失分区，运行前默认对 8 个 raw 接口各做一次无写入预检。
 - `data rebuild-raw`：默认从已校验备份复制活动库到临时 DuckDB，预检通过后按 checkpoint 回补；完成同步、`CHECKPOINT`、连接关闭、schema 和 WAL 校验后原子替换活动库；没有活动库时直接安装临时库。`--validate-only` 不替换活动库。
 - `data govern-stock-universe`：不访问供应商；从项目外备份复制临时库，逐表删除目标沪深 A 股之外的 raw 行，校验后原子替换。`--validate-only` 只保留候选库。
 - `data check-readiness`：只读检查显式失败运行；空数据、空库和覆盖不完整只输出提示并返回成功。
 - `data backup` / `data restore`：使用单写锁、manifest、临时文件和原子替换；备份目录默认位于用户目录，可由 `MQ_BACKUP_DIR` 指向项目外绝对路径。
-- `dataset build`：唯一日常数据集入口；核对 raw 分区日期，补齐历史缺失交易日，并用最新日生成同特征契约、空标签的 `daily.csv`。固定输出 `history_dataset.csv`、`daily.csv` 和历史状态文件。
-- `model train`：只读 `history_dataset.csv`，按信号日切分后训练 LightGBM，按本机 RAM/CPU 选择档位，权重写入 `outputs/models/limit_up_v1/`。`--full` 用 Sequence 分批读取全量训练行，不下采样。
-- `model predict`：只读 `daily.csv` 和本地权重，写出 Top10 到 `outputs/predictions/limit_up_v1/`。
-- `dataset build-v2`：复用 v1 只读基础特征 memmap，只写 v2 独立标签、扩展特征、tail block、报告和最新日 `daily.csv`，不复制历史大 CSV。
-- `model analyze-v2` / `train-v2 --full`：流式分析 v2 memmap，以 2019-2022 内层锁定特征和参数，再在 2023-2026 做冻结外层确认；试验按数据指纹续跑。
-- `model predict-v2 --candidate` / `audit-v2` / `audit-forward-v2` / `promote-v2`：保存候选与强基线双 Top10，完成历史、随机和至少 40 个前瞻日的审计后显式晋级。排名分数不解释为概率或仓位建议。
 
-数据集每行表示信号日一只有日线的主板、创业板或科创板非 ST 股票。历史保留辅助有效涨停标签及 `signal_close`，主标签为 `target_t4_open_profit_5pct`，连续结果为 `target_t4_open_net_return`：信号后 `t+1` 开盘买入、`t+4` 开盘卖出，买卖停牌、买入涨停开盘、卖出跌停开盘或字段缺失均为未知。比例费用和 5% 收益目标由配置集中管理。历史仅构建至倒数第五个交易日，最新四日等待标签，最新日仍生成空标签 `daily.csv`。模型以二元概率预测该收益目标，按时间顺序分为训练、早停、阈值校准和最终测试；校准期用 5 万本金、最多同时 3 支、等额资金冻结的模拟选择阈值。预测仍输出 Top10 供人工复查，仅对阈值以上且有剩余持仓位的 0-3 支给出整手金额估算。模型训练和预测只读 CSV，实际成交与延长持有均由人工决定。训练可按内存对负类下采样，评估必须使用全市场截面。口径见 `docs/limit-up-model.md`。
-
-`limit_up_v2` 与上述收益契约隔离。其唯一标签是下一交易日开盘不高于 3% 且收盘等于 raw 涨停价；未知标签从训练排除，最新日标签为空。v2 的收益、成本、仓位和持有期只能由后续回测消费 Top10，不能反向进入标签、特征消融或模型晋级。存储、窗口和晋级口径见 `docs/limit-up-v2.md`。
+旧数据集、模型、审计和研究命令已经删除，不保留兼容入口。第二阶段未来产物、训练日历和 Top50/Top10 门控合同只见 `docs/platform-dataset-model-development-plan.md`；旧实验指标只见归档，不作为新模型晋级标准。
 
 活动库 `data/market.duckdb` 是项目内唯一数据库文件。成功备份后自动执行 7 份 daily、3 份 monthly 的保留策略；项目内不保存备份副本、历史报告或运行日志。
 

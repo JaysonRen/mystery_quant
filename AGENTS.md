@@ -34,6 +34,18 @@
 - 不伪造股票代码、日期或空响应对应的业务行。
 - 依赖只用 `uv` 管理；`uv.lock` 只能由 `uv sync` 生成。
 
+## 平台主线与开发阶段
+
+项目按固定顺序演进和每日执行：数据库拉取 -> CSV 数据集 -> 模型训练或预测 -> 交易策略 -> 回测。统一入口是一次性命令 `mystery-quant run`，由 Windows 任务计划或 cron 在供应商当日数据发布后每日触发；仓库不实现常驻调度器。
+
+1. **数据库阶段（已接入平台）**：活动库不存在，或 raw-only schema 合法但没有 raw 行、成功分区观测和可恢复 checkpoint 时，从 `initial_backfill_date` 全量同步至运行日以前最近的 SSE 交易日，并通过临时 DuckDB 校验后原子安装；已有可复用状态时只补交易日缺失分区。非法 schema 必须非破坏性失败。
+2. **数据集阶段（后续）**：初始格式为 CSV。没有兼容数据集时全量制作；已有数据集时只增加新交易日。追加前必须校验，失败时恢复旧文件；内部缺口或契约变化仍用同目录临时文件原子替换。
+3. **模型阶段（后续）**：交易日只加载已保存权重预测，禁止临时训练；非交易日训练并保存权重。最新 60 个标签完整交易日固定作为唯一验证集，更早数据全部用于训练，不另设测试集。该口径存在调参过拟合风险，属于个人研究约束。交易日缺少权重时明确失败。
+4. **交易策略阶段（暂缓）**：只保留执行顺序，不做实现和详细技术设计。
+5. **回测阶段（暂缓）**：只保留执行顺序，不做实现和详细技术设计。
+
+当前 `mystery-quant run` 只执行数据库阶段，不得调用或伪造后续阶段。旧 `limit_up_v1`、`limit_up_v2`、`model audit-capture` 及其数据集、权重和命令已经归档并清场；历史结论只查阅 `docs/archive/limit-up-experiment-history.md`，不得恢复旧合同。新数据集和模型按 `docs/platform-dataset-model-development-plan.md` 分批实现并独立验收，通过前不得接入根级 `run`。
+
 ## 编码要求（Clean Code）
 
 写代码时按这些习惯落地，细节以 `docs/coding-standard.md` 为准：
@@ -66,26 +78,22 @@
 
 仍属当前范围之外：realtime、申万/指数同步、gap diagnosis、fallback、repair、质量解决、core 表。
 
-当前支持 `limit_up_v1` 全市场派生 CSV 和 LightGBM Top10 概率复查名单：每个信号日保留有日线的主板、创业板和科创板非 ST 股票。主训练标签为 `t+1` 开盘买入、`t+4` 开盘卖出后的严格可成交费后净收益至少 5%；买卖限价开盘、停牌或标签源缺失保留未知。`target_next_close_limit_up` 保留为辅助诊断。历史和每日模式必须共用特征契约；每日标签留空。数据集入口固定为 `dataset build`，输出 `history_dataset.csv` 和 `daily.csv`。模型入口为 `model train` / `model predict`，只读这些 CSV，权重、Top10 及交易指标表只写 `outputs/`，不得回写数据库。训练按本机 RAM/CPU 自适应；默认内存不足时只对训练集按日保留正类并下采样负类。`model train --full` 用 LightGBM Sequence 分批读取 memmap，不下采样，早停、校准和最终 Test 必须全市场。模型在校准期确定概率阈值；预测仅对阈值以上且账户最多同时持有 3 支的 0-3 支给出整手金额估算，实际成交与延长持有始终由人工决定。详细口径见 `docs/limit-up-dataset-development-plan.md`、`docs/limit-up-model.md` 和 `docs/limit-up-full-train.md`。
+旧涨停实验的收益、仓位、费用、退出和晋级口径只属于历史归档，不得带入第二阶段数据集标签或模型验收。第二阶段锁定的股票池、63 个特征、五级标签、60 日验证、Top50 收盘候选和未来开盘 Top10 门控以 `docs/platform-dataset-model-development-plan.md` 为唯一开发合同。
 
-`limit_up_v2` 是独立的纯选股契约：标签只表示 `t+1` 开盘按整数分计算不高于 3% 且收盘等于供应商 `up_limit`，收益和交易策略不得进入训练。v2 只读复用 v1 的 202 列基础特征 memmap，以独立标签、30 列扩展特征和 tail block 补齐历史，不生成第二份历史大 CSV。模型按日排序并输出恰好 Top10，排名分数不是概率；2019-2022 只做内层选择，2023-2026 只做冻结外层确认。历史门槛失败不得生成候选；通过后还需至少 40 个标签完整的前瞻日不弱于强基线，并由 `model promote-v2` 显式晋级。详细契约见 `docs/limit-up-v2.md`。
-
-raw / meta 表清单、主键和默认同步范围见 `docs/architecture.md`。默认历史范围为 `20160101` 到 `20260821`；`stock_basic` 只保存 `snapshot_date=20260821` 的快照，并按 `list_status=L/D/P` 分段拉取。
+raw / meta 表清单、主键和同步范围见 `docs/architecture.md`。平台首次初始化的日期型接口从 `20160101` 动态同步到最近 SSE 交易日；现有 `stock_basic` 合同仍只保存 `snapshot_date=20260821` 的快照，并按 `list_status=L/D/P` 分段拉取。
 
 兼容性规则是后续实现的目标。供应商映射使用 `stk_limit` 和 `stk_factor_pro`；`limit_list_d` 是不同接口，不替换现有 `raw.stock_limit`。`stk_limit` 请求页大小不得超过 5800；若供应商无视该限制并返回超页响应，将该原始页作为终止页，不能再按 offset 请求重复页。`stk_factor_pro` 使用不低于 2 秒的有效请求间隔。现有同步代码若仍把缺主键当成整批失败，只在任务真正改到同步实现时再对齐代码和测试，不要在无关改动里顺手重写分页。
 
 ## 已落地的模块边界
 
-重构后的实现保持旧 CLI 和公共 facade 兼容，同时把职责收口到以下边界：
+当前已落地实现把职责收口到以下边界：
 
 - `data.provider_client` 负责供应商客户端调用，`data.source_frames` 负责 raw 响应归一化，`data.repository_queries` 只构造参数化只读 SQL。
 - `data.pagination_core`、`data.sync_audit`、`data.database_files`、`data.backup_artifacts` 和 `data.lock_process` 分别承载分页纯逻辑、审计写入、文件生命周期、备份清单和锁进程边界；`pagination`、`raw_sync`、`rebuild` 保留工作流编排。
-- `factors.panel_math` 只提供按证券/日期分组的向量化滚动原语；v1 基础特征和上下文特征负责特征编排，不直接访问供应商或数据库。
-- v1 选股使用 `limit_up_dataset_contract`、`limit_up_dataset_io`、`limit_up_labels`、`limit_up_universe`、`limit_up_split_types`、`limit_up_model_types`、`limit_up_scoring`、`limit_up_model_evaluation`、`limit_up_model_parameters` 和 `limit_up_model_artifacts`；`limit_up_dataset`、`limit_up_model` 继续提供兼容入口和工作流编排。
-- v2 使用独立的 `limit_up_v2_contract`、`limit_up_v2_labels`、`limit_up_v2_artifacts` 和 `limit_up_v2_ranking`，并由既有 store/runtime/training/workflow 组合；v2 不共享 v1 收益标签或交易逻辑。
+- `platform_workflow.DailyPlatformWorkflow` 只按数据库状态选择全量初始化或增量同步；不直接访问 Tushare/DuckDB，也不复制数据层算法。`cli.platform_workflows` 只注册根级 `run` 命令。
 - `cli.presentation` 只负责结果展示和脱敏错误文本，命令模块负责参数、配置和工作流装配，不复制数据或模型算法。
 
-这些模块只改变实现依赖方向，不改变 raw schema、checkpoint、v1/v2 数据集列和版本、模型输出、memmap 或公开 CLI 合同。策略、回测、通知和工具空壳仍不实现新业务。
+根 CLI 当前只注册 `run` 和 `data`。数据集、模型、策略、回测、通知和工具空壳仍不实现新业务；第二阶段开发不得改变 raw schema、checkpoint 或数据库平台合同。
 
 ## Git：中文提交，按需推送
 
@@ -109,7 +117,7 @@ raw / meta 表清单、主键和默认同步范围见 `docs/architecture.md`。�
 ## 验收
 
 新增或修改功能用离线 fake SDK 和临时 DuckDB 测试。不要把离线测试说成真实供应商已成功。
-数据集测试只使用合成 DataFrame 和临时 DuckDB；活动库仅允许只读生成验收，CSV 写入已忽略的 `outputs/`。历史 CSV 正常新增日期采用校验后可回滚追加；内部缺口和契约变化使用同目录临时文件原子归并，失败不得破坏旧文件。模型测试只用合成 DataFrame 和临时 CSV，不读取活动 `history_dataset.csv` 或真实权重。
+第二阶段数据集测试只使用合成 DataFrame、fake repository 和临时 DuckDB；活动库仅允许另行批准的只读生成验收，CSV 写入已忽略的 `outputs/`。历史 CSV 正常新增日期采用校验后可回滚追加；内部缺口和契约变化使用同目录临时文件原子归并，失败不得破坏旧文件。模型测试只用合成 DataFrame 和临时 CSV，不读取活动历史 CSV 或真实权重；详细验收矩阵见 `docs/platform-dataset-model-development-plan.md`。
 
 完成代码后依次运行：
 

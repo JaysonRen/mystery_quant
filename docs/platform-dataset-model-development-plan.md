@@ -1,0 +1,335 @@
+# 平台数据集与模型开发计划
+
+> **开发前置要求：** GPT-5.6 Luna Max 在修改任何文件前，必须完整读取最新的 `AGENTS.md`、`docs/coding-standard.md` 和 `docs/architecture.md`，随后检查工作树和相关实现，识别并保留用户已有的未提交改动。本计划是第二阶段的实现合同；若它与三份仓库规范冲突，先同步规范并以最新明确约束为准。
+
+## 1. 目标、范围与交付顺序
+
+第二阶段实现单一的 CSV 数据集和单一的 LightGBM LambdaRank 模型链路。数据集用信号日 `t` 收盘前已知信息预测 `t+1` 的涨停接近程度，模型输出收盘候选 Top50；未来开盘门控最多保留 Top10。
+
+本阶段不实现交易策略、回测、实时行情、开盘命令、成交、仓位、费用、连板退出和收益目标，也不恢复任何 `limit_up_v1` / `limit_up_v2` 兼容入口。开发顺序固定为：数据合同与 repository 查询 -> 特征与标签 -> CSV 全量/增量工作流 -> 模型训练/预测与产物 -> 独立 CLI -> 离线验收 -> 最后再决定是否接入根级 `run`。
+
+在新链路完成全部离线验收之前，`mystery-quant run` 仍只执行数据库阶段，不得用占位结果声明数据集或模型已完成。
+
+## 2. 模块和依赖边界
+
+- 新业务只通过 `data.repository` 的公共只读接口取得 raw 数据。DuckDB SQL 留在数据层；数据集、模型和 CLI 不直接导入 DuckDB，也不调用 Tushare。
+- 数据集模块负责股票池、特征、标签、合同和 CSV 生命周期；模型模块只消费合同一致的 CSV，不复制特征或标签计算。
+- CLI 只做参数、配置、工作流装配和展示。公共路径来自 `config/settings.yaml` 与 `config.py`。
+- 派生数据只写 `outputs/`，不回写数据库。测试只用 fake repository、合成 DataFrame、临时 CSV 和临时 DuckDB。
+- 不新增依赖。直接使用仓库保留的 LightGBM、pandas、numpy 和现有原子文件工具；大表计算优先 SQL 过滤、分块读取和向量化。
+
+建议先建立最少且职责清晰的模块：数据集合同/类型、特征注册表、标签、股票池、构建工作流、CSV/状态文件 I/O、模型参数、训练/验证、产物、预测工作流及对应 CLI。最终命名服从仓库现有边界，不建立 v1/v2 版本树。
+
+## 3. 数据集合同
+
+### 3.1 行、主键和股票池
+
+一行代表一个 `(signal_date, ts_code)`。`signal_date=t`，特征截止到 `t` 日收盘；标签来自下一 SSE 交易日 `t+1`。
+
+合格股票池必须同时满足：
+
+1. `t` 日存在合法日线，证券代码符合仓库沪深 A 股规则，只包括沪深主板、创业板和科创板。
+2. `t` 日不是 ST。优先使用当日可得名称/状态；同时以 `raw.stock_limit` 的实际涨停幅度复核，实际涨停幅度接近 5% 的记录排除，不能只按代码前缀猜测。
+3. `t` 日有正常涨跌停制度。上市初期无普通涨跌停限制的日期排除；上市日期和板块规则仅用于识别制度是否适用，实际涨停价仍以 `raw.stock_limit` 为准。
+4. 不因后续停牌或缺少 `t+1` 标签而从当日预测池删除。标签未知行可进入 `daily.csv`，但不得进入历史训练集。
+
+股票池和截面统计只能使用同一 `signal_date` 的合格股票。任何 `_rank` 特征都在该截面内按有效值计算百分位，缺失值保持缺失，不参与排序。
+
+### 3.2 时间隔离
+
+- 特征只可读取日期不晚于 `t` 的记录。任何 `shift(-1)` 或 `t+1` join 只能存在于标签构建路径。
+- 滚动特征必须先按 `ts_code, trade_date` 排序，以当前日为窗口末端；不得居中，不得反向填充。
+- 市场/板块环境只聚合同一个 `t` 日的合格股票，不使用 `t+1` 成分或结果。
+- 历史表只保存标签必需字段完整的行。最新信号日及其他标签尚未知的行只进入 `daily.csv`。
+
+### 3.3 价格和标签
+
+所有价格边界比较先把供应商价格按人民币分转换为整数，再比较。转换使用十进制定点的四舍五入；不得直接用二进制浮点判断 3% 或涨停价相等。
+
+定义：
+
+```text
+normalized_close_gain =
+    (close_t1 / pre_close_t1 - 1)
+    / (up_limit_t1 / pre_close_t1 - 1)
+```
+
+分母不为正、价格非正、字段缺失或非有限数时，该连续标签和相关等级为未知。
+
+`open_eligible` 同时要求：
+
+- `t+1` 未停牌；日线成交量大于 0，且开、高、低、收均为有效正价格；
+- `open_t1` 开盘涨幅不高于 3%，含 3% 边界，即以分为单位满足 `open_cents * 100 <= pre_close_cents * 103`。
+
+`close_sealed` 要求 `t+1` 收盘价与供应商 `raw.stock_limit` 的涨停价转换为分后完全相等。触及涨停后回落不是封板。
+
+LambdaRank 等级固定为：
+
+| 等级 | 条件 | gain |
+| ---: | --- | ---: |
+| 4 | `open_eligible` 且 `close_sealed` | 15 |
+| 3 | `close_sealed` 且开盘不合格 | 7 |
+| 2 | `open_eligible` 且 `normalized_close_gain >= 0.8` | 3 |
+| 1 | `normalized_close_gain >= 0.5` | 1 |
+| 0 | 其余标签完整样本 | 0 |
+
+判断按表格从上到下执行，`label_gain=[0,1,3,7,15]`。数据集同时保存：
+
+- 连续标签 `target_normalized_close_gain`；
+- 诊断标签 `target_open_eligible`；
+- 诊断标签 `target_close_sealed`；
+- 诊断标签 `target_effective_limit_up`，等于前两者同时为真；
+- 排序等级 `target_relevance`。
+
+这些列不是特征。缺少 `t+1` 日线、`pre_close`、开收盘、成交/停牌判定或实际涨停价时，相关标签保持未知，整行不进入 `history.csv`，不得强制写 0。
+
+### 3.4 固定 63 个特征
+
+首版特征顺序是合同的一部分，严格固定为以下 63 列。除合同修订外不得增删、自动发现或按 gain 筛列。
+
+**板块 3 个**
+
+1. `is_main_board`
+2. `is_chinext`
+3. `is_star_market`
+
+**当日形态 10 个**
+
+4. `return_1d`
+5. `open_gap_1d`
+6. `intraday_return_1d`
+7. `amplitude_1d`
+8. `close_location_1d`
+9. `candle_body_ratio_1d`
+10. `upper_shadow_ratio_1d`
+11. `lower_shadow_ratio_1d`
+12. `distance_to_up_limit_1d`
+13. `distance_to_down_limit_1d`
+
+**流动性与规模 7 个**
+
+14. `turnover_rate`
+15. `turnover_rate_free`
+16. `volume_ratio`
+17. `log_amount`
+18. `log_total_mv`
+19. `log_circ_mv`
+20. `turnover_rate_rank`
+
+**滚动动量与波动 14 个**
+
+21. `return_5d`
+22. `return_10d`
+23. `return_20d`
+24. `return_60d`
+25. `volatility_5d`
+26. `volatility_10d`
+27. `volatility_20d`
+28. `volatility_60d`
+29. `amplitude_mean_5d`
+30. `amplitude_mean_20d`
+31. `max_return_10d`
+32. `min_return_10d`
+33. `drawdown_20d`
+34. `up_day_ratio_10d`
+
+**涨停生态 7 个**
+
+35. `is_close_sealed_1d`
+36. `is_touched_up_limit_1d`
+37. `limit_up_count_5d`
+38. `limit_up_count_10d`
+39. `limit_up_count_20d`
+40. `limit_up_count_60d`
+41. `days_since_limit_up`
+
+**标准化技术指标 8 个**
+
+42. `rsi_6`
+43. `rsi_12`
+44. `bias_5`
+45. `bias_10`
+46. `bias_20`
+47. `macd_dif_ratio`
+48. `macd_dea_ratio`
+49. `macd_hist_ratio`
+
+**市场与板块环境 12 个**
+
+50. `market_return_1d`
+51. `market_return_5d`
+52. `market_return_20d`
+53. `market_up_ratio`
+54. `market_limit_up_ratio`
+55. `market_median_turnover`
+56. `board_return_1d`
+57. `board_return_5d`
+58. `board_return_20d`
+59. `board_up_ratio`
+60. `board_limit_up_ratio`
+61. `board_median_turnover`
+
+**源可用性 2 个**
+
+62. `has_factor_snapshot`
+63. `has_limit_price`
+
+窗口只允许 5、10、20、60 个交易日，技术指标的 6/12 参数仅属于指标定义，不扩展通用滚动窗口。收益用复权因子一致的可比价格；当日价格形态和涨停边界用未复权交易价格。具体公式在数据集合同代码和测试中一次定义，不得在训练代码重算。
+
+比值分母为零、负数、缺失或非有限数时写空值；对数只接受正值。不得隐式填充、裁剪成任意常数或产生正负无穷。首版不保留 PE、PB 或其他曾产生历史爆炸值且未证明有增量的估值列。LightGBM 原生处理缺失值。
+
+### 3.5 CSV 和状态文件
+
+固定产物：
+
+```text
+outputs/datasets/limit_up/history.csv
+outputs/datasets/limit_up/daily.csv
+outputs/datasets/limit_up/state.json
+```
+
+`history.csv` 按 `signal_date, ts_code` 唯一且升序，包含键、63 个特征和标签列；`daily.csv` 是最新可预测信号日，只包含键、63 特征和必要展示字段，不包含伪标签。`state.json` 至少记录合同修订、列顺序、完成日期、最新历史日期、最新 daily 日期、行数、数据库数据上界、schema 指纹、数据指纹和文件大小。
+
+没有三个相互兼容的产物时，从最早可计算日期分块流式全量构建。不得把全市场十年数据一次性装入内存。完整结果先写同目录临时文件，校验键、顺序、列合同、有限值和状态后原子替换。
+
+正常增量只处理新获得 `t+1` 标签的信号日：先校验新增块的合同、日期和键，再追加 `history.csv`；异常时按追加前原始字节长度截断并恢复旧 `state.json`。无论历史是否增加，都原子重写最新 `daily.csv`。检测到内部日期缺口、重复键、状态不匹配或合同变化时，不原地补洞，改走同目录临时文件的完整原子归并；失败保留旧正式文件。
+
+## 4. 模型合同
+
+### 4.1 固定训练配方
+
+只实现一个 LightGBM LambdaRank 配方：
+
+```yaml
+objective: lambdarank
+metric: ndcg
+label_gain: [0, 1, 3, 7, 15]
+num_leaves: 40
+max_depth: 7
+min_data_in_leaf: 500
+learning_rate: 0.035
+lambda_l1: 0.2
+lambda_l2: 5.0
+feature_fraction: 0.8
+num_boost_round: 1500
+early_stopping_rounds: 100
+```
+
+训练和验证均按 `signal_date` 分组，组内按 `ts_code` 稳定排序。最新 60 个“全市场标签已完整”的交易日是唯一验证集，更早所有合格日期用于训练。不设测试集，不随机拆分，不做超参搜索，不根据这 60 日反复增删特征。少于 61 个标签完整日期时明确失败。
+
+模型元数据必须记录数据指纹、63 列特征合同指纹、标签合同、参数指纹、训练/验证日期、各组大小、best iteration、LightGBM 版本和生成时间。
+
+### 4.2 验证报告
+
+按验证日先按 score 降序、再按 `ts_code` 升序打破并列，报告：
+
+- `target_effective_limit_up` 的 P@1、P@3、P@10；
+- Top50 Recall；
+- 使用固定 gain 的分级 NDCG；
+- Top10 至少命中一个有效封板的交易日比例；
+- 在每个日期股票池内等量随机抽样、使用固定种子的随机基线；
+- 历史开盘门控后的封板 P@10：仅在原 Top50 内按真实 `t+1` 开盘条件过滤，保持原分数顺序取最多 10 个；逐日以实际入选数为分母，零入选日记 0，同时报告零入选日比例。
+
+所有汇总同时记录有效交易日数、候选数和命中数，避免只有百分比。分数只表示当日截面相对排序，不校准也不称为概率。本阶段没有收益指标或模型晋级门槛。
+
+### 4.3 模型产物
+
+每次成功训练写入不可变运行目录，例如：
+
+```text
+outputs/models/limit_up/runs/<run_id>/model.txt
+outputs/models/limit_up/runs/<run_id>/metadata.json
+outputs/models/limit_up/runs/<run_id>/validation.json
+outputs/models/limit_up/current.json
+```
+
+先在新运行目录完成模型加载、特征顺序、指纹和最小预测验证，再用同目录临时文件原子更新 `current.json`。训练或验证失败时不更新指针，旧权重继续有效。禁止覆盖不可变运行目录。
+
+当数据指纹、特征合同指纹、标签合同指纹和参数指纹与 `current.json` 指向的权重全部一致时，非交易日训练成功跳过并返回 `model_mode=skipped_unchanged`。
+
+## 5. 每日运行合同
+
+### 5.1 交易日预测
+
+按 SSE 交易日历判断运行日。交易日只允许加载 `current.json` 指向的已验证权重，对 `daily.csv` 预测；缺少指针、权重、元数据或指纹不兼容时明确失败，禁止临时训练或退回旧合同。
+
+按 score 降序、`ts_code` 升序稳定取 Top50，原子写入：
+
+```text
+outputs/predictions/limit_up/YYYYMMDD_watchlist.csv
+```
+
+文件至少包含信号日、代码、rank、score 和解释所需的少量原始展示字段。它是收盘候选名单，不是买入清单。
+
+### 5.2 非交易日训练
+
+非交易日只基于当前兼容 `history.csv` 训练或按相同指纹跳过，不输出伪造的当日预测。失败保留旧权重和指针，并使模型阶段明确失败。
+
+### 5.3 未来开盘门控
+
+本阶段只定义接口合同，不实现命令或实时采集：未来取得真实 `t+1` 开盘数据后，从前一日 Top50 内过滤开盘涨幅高于 3%、停牌或不可成交的股票，保持原模型排序，最多保留 Top10。门控不得回到全股票池重新排序，也不得把事后开盘字段写回训练特征。
+
+当前数据库只有收盘后日线，无法在开盘时提供该门控。因此 Top10 只用于历史离线指标和未来接口约束，不得在现阶段产出虚构的实时 Top10。
+
+### 5.4 平台接入
+
+新链路独立验收通过后，另一个明确任务才可扩展根级 `mystery-quant run`：
+
+```text
+数据库成功 -> 数据集 -> 交易日预测 / 非交易日训练
+```
+
+结果增加 `dataset_mode` 和 `model_mode`。任一阶段失败立即停止后续阶段，已经验证的旧 CSV、权重和预测不得受损。接入前 `run` 的返回合同仍保持数据库阶段现状。
+
+## 6. CLI 与可观测性
+
+第二阶段开发期间先用独立、明确的数据集/模型命令完成离线验收；只有平台接入任务才能改变根级 `run`。CLI 日志和结果至少说明：处理日期范围、全量或增量模式、读写行数、历史/daily 日期、训练或验证日期、权重 run id、预测数量和失败类型。
+
+长时间数据集、训练和验证工作使用 `tqdm`，测试默认关闭进度。空数据或缺失非关键源记录提示并前进；会破坏标签、键、合同或现有正式产物的错误必须失败。不得打印绝对秘密路径、供应商 token 或完整数据库连接信息。
+
+## 7. 实现批次与验收
+
+### 批次一：数据合同和纯计算
+
+实现并测试 repository 查询边界、股票池、价格转分、标签等级、63 列注册表及向量化特征。覆盖：
+
+- 主板、创业板、科创板非 ST 纳入；
+- ST、实际涨停幅度接近 5% 和无普通涨跌停制度的新股日期排除；
+- 开盘涨幅 3% 精确包含边界；
+- 实际供应商涨停价、封板和炸板等级；
+- 未知标签不变成负类；
+- `t+1` 数据不进入任一特征；
+- 63 列数量、名称和顺序完全一致；
+- 非法分母产生空值，输出无无穷值；
+- 截面排名仅使用同日合格池。
+
+### 批次二：CSV 生命周期
+
+使用 fake repository、合成 DataFrame 和临时目录测试首次流式构建、正常追加、最新 daily 原子重写、追加失败按字节恢复、状态失败恢复、内部缺口归并、合同变化重建和原子替换失败保留旧文件。测试不得读取活动历史 CSV。
+
+### 批次三：模型与产物
+
+使用小型临时 CSV 测试严格最新 60 日验证、日期分组、固定参数和 gain、少于 61 日失败、Top50 稳定排序、随机基线、离线开盘门控指标、不可变运行目录、加载验证、原子指针及失败保留旧权重。
+
+### 批次四：日历工作流
+
+用 fake calendar 测试交易日禁止训练、缺权重失败、兼容权重预测、非交易日训练、相同指纹跳过、训练失败保留旧指针。不得访问供应商、活动 DuckDB 或真实权重。
+
+### 批次五：平台接入（独立批准）
+
+只有前四批离线验收完成后才提出接入。验证数据库失败会阻止数据集、数据集失败会阻止模型，以及结果中的 `dataset_mode` / `model_mode`。不得在前四批中提前修改当前 data-only 根级 `run`。
+
+每个交付批次只保留一组权威最终结果，并依次运行：
+
+```text
+uv run --no-sync ruff check .
+uv run --no-sync ruff format --check .
+uv run --no-sync mypy src
+uv run --no-sync pytest
+```
+
+本计划不授权真实数据回补、活动库写入、旧数据集恢复、长时间全量构建、模型正式训练、commit 或 push。
+
+## 8. 完成定义
+
+第二阶段代码完成需要同时满足：数据和模型合同均有离线测试；63 特征和标签无未来数据；全量/增量 CSV 失败不破坏旧文件；训练严格使用 60 日验证；交易日绝不训练；权重和指针可恢复；Top50 明确是相对排序候选；开盘 Top10 仍只是未实现的门控合同；四项质量命令全部通过。收益、交易策略和回测继续留在后续阶段。

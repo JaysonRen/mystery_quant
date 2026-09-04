@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from mystery_quant.data.stock_universe import TARGET_STOCK_CODE_PATTERN
-from mystery_quant.selection.dataset_contract import SIGNAL_KEY_COLUMNS, price_to_cents
+from mystery_quant.selection.dataset_contract import SIGNAL_KEY_COLUMNS, prices_to_cents
 
 _LIMIT_PRICE_COLUMNS = ("pre_close", "up_limit", "down_limit")
 
@@ -46,14 +46,12 @@ def select_eligible_signals(
     if base.empty:
         return _empty_signals()
 
-    limits = _prepare_limit_frame(stock_limit)
+    limits = _prepare_limit_frame(stock_limit, daily)
     if limits.empty:
         return _empty_signals()
     base = base.merge(limits, on=["ts_code", "signal_date"], how="inner", validate="one_to_one")
 
-    price_cents = {
-        name: base[name].map(price_to_cents).astype("Int64") for name in _LIMIT_PRICE_COLUMNS
-    }
+    price_cents = {name: prices_to_cents(base[name]) for name in _LIMIT_PRICE_COLUMNS}
     has_valid_limit = (
         price_cents["pre_close"].gt(0)
         & price_cents["up_limit"].gt(price_cents["pre_close"])
@@ -96,15 +94,36 @@ def select_eligible_signals(
     )
 
 
-def _prepare_limit_frame(frame: pd.DataFrame) -> pd.DataFrame:
+def _prepare_limit_frame(frame: pd.DataFrame, daily: pd.DataFrame) -> pd.DataFrame:
     required = {"ts_code", "trade_date", *_LIMIT_PRICE_COLUMNS}
     if not required.issubset(frame.columns):
         return pd.DataFrame(columns=["ts_code", "signal_date", *_LIMIT_PRICE_COLUMNS])
     result = _prepare_key_frame(frame, "trade_date")
     result = result.rename(columns={"trade_date": "signal_date"})
-    return result.loc[:, ["ts_code", "signal_date", *_LIMIT_PRICE_COLUMNS]].drop_duplicates(
+    result = result.loc[:, ["ts_code", "signal_date", *_LIMIT_PRICE_COLUMNS]].drop_duplicates(
         ["ts_code", "signal_date"]
     )
+    daily_pre_close = _prepare_daily_pre_close(daily)
+    if not daily_pre_close.empty:
+        result = result.merge(
+            daily_pre_close,
+            on=["ts_code", "signal_date"],
+            how="left",
+            validate="one_to_one",
+        )
+        # stk_limit 重复的昨收价偶尔为空，使用同日 daily 的原始昨收价判断涨停制度。
+        result["pre_close"] = result["pre_close"].combine_first(result.pop("daily_pre_close"))
+    return result
+
+
+def _prepare_daily_pre_close(frame: pd.DataFrame) -> pd.DataFrame:
+    if not {"ts_code", "trade_date", "pre_close"}.issubset(frame.columns):
+        return pd.DataFrame(columns=["ts_code", "signal_date", "daily_pre_close"])
+    result = _prepare_key_frame(frame, "trade_date")
+    result = result.loc[:, ["ts_code", "trade_date", "pre_close"]].rename(
+        columns={"trade_date": "signal_date", "pre_close": "daily_pre_close"}
+    )
+    return result.drop_duplicates(["ts_code", "signal_date"])
 
 
 def _prepare_key_frame(frame: pd.DataFrame, date_column: str) -> pd.DataFrame:

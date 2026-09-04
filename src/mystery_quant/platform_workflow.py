@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, time
 from typing import Literal
 from zoneinfo import ZoneInfo
 
@@ -20,6 +20,7 @@ from mystery_quant.data.raw_sync import (
 )
 from mystery_quant.data.rebuild import RawDatabaseRebuilder
 from mystery_quant.data.storage import DuckDBStorage
+from mystery_quant.utils.trading_calendar import latest_available_trading_date
 
 PlatformDataMode = Literal["initialized", "incremental"]
 PlanCallback = Callable[[RawLatestPlan], None]
@@ -49,12 +50,24 @@ class DailyPlatformWorkflow:
         storage: DuckDBStorage | None = None,
         progress_callback: ProgressCallback | None = None,
         today: Callable[[], date] | None = None,
+        now: Callable[[], datetime] | None = None,
     ) -> None:
         self.settings = settings
         self.storage = storage or DuckDBStorage.from_settings(settings)
         self._fetcher = fetcher
         self.progress_callback = progress_callback
-        self._today = today or (lambda: datetime.now(ZoneInfo(self.settings.timezone)).date())
+        if today is not None and now is not None:
+            raise ValueError("today and now cannot both be provided")
+        if now is not None:
+            self._now = now
+        elif today is not None:
+            self._now = lambda: datetime.combine(
+                today(),
+                time.max,
+                tzinfo=ZoneInfo("Asia/Shanghai"),
+            )
+        else:
+            self._now = lambda: datetime.now(ZoneInfo("Asia/Shanghai"))
 
     def run(
         self,
@@ -77,16 +90,21 @@ class DailyPlatformWorkflow:
             DataError: If schema validation, supplier access, or synchronization fails.
             ValueError: If the configured historical range is invalid.
         """
-        run_date = self._today()
+        current_time = self._now()
+        if current_time.tzinfo is None or current_time.utcoffset() is None:
+            raise ValueError("current time must be timezone-aware")
+        run_date = current_time.astimezone(ZoneInfo("Asia/Shanghai")).date()
         if self.storage.has_raw_sync_state():
             return self._run_incremental(
                 run_date,
+                current_time,
                 preflight=preflight,
                 preflight_callback=preflight_callback,
                 plan_callback=plan_callback,
             )
         return self._run_initialization(
             run_date,
+            current_time,
             preflight=preflight,
             preflight_callback=preflight_callback,
         )
@@ -94,17 +112,21 @@ class DailyPlatformWorkflow:
     def _run_initialization(
         self,
         run_date: date,
+        current_time: datetime,
         *,
         preflight: bool,
         preflight_callback: PreflightCallback | None,
     ) -> PlatformRunResult:
         fetcher = self._get_fetcher()
-        trading_dates = fetcher.fetch_open_trade_dates(
-            self.settings.initial_backfill_date,
-            run_date,
-        )
-        target_date = trading_dates[-1]
-        result = RawDatabaseRebuilder(self.settings).rebuild(
+        target_date = self.settings.final_backfill_date
+        if target_date is None:
+            trading_dates = fetcher.fetch_open_trade_dates(
+                self.settings.initial_backfill_date,
+                run_date,
+            )
+            target_date = latest_available_trading_date(trading_dates, current_time)
+        resolved_settings = self.settings.model_copy(update={"final_backfill_date": target_date})
+        result = RawDatabaseRebuilder(resolved_settings).rebuild(
             self.settings.initial_backfill_date,
             target_date,
             fetcher=fetcher,
@@ -126,6 +148,7 @@ class DailyPlatformWorkflow:
     def _run_incremental(
         self,
         run_date: date,
+        current_time: datetime,
         *,
         preflight: bool,
         preflight_callback: PreflightCallback | None,
@@ -141,7 +164,7 @@ class DailyPlatformWorkflow:
             preflight=preflight,
             preflight_callback=preflight_callback,
             plan_callback=plan_callback,
-            as_of_date=run_date,
+            as_of_time=current_time,
         )
         return PlatformRunResult(
             result.status,

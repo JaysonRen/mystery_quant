@@ -12,7 +12,7 @@ import pandas as pd
 from mystery_quant.selection.dataset_contract import (
     LABEL_COLUMNS,
     SIGNAL_KEY_COLUMNS,
-    price_to_cents,
+    prices_to_cents,
 )
 
 
@@ -115,7 +115,7 @@ def _prepare_suspend(frame: pd.DataFrame) -> pd.DataFrame:
 def _calculate_labels(frame: pd.DataFrame) -> pd.DataFrame:
     index = frame.index
     price_cents = {
-        name: frame[name].map(price_to_cents).astype("Int64")
+        name: prices_to_cents(frame[name])
         for name in ("open", "high", "low", "close", "pre_close", "up_limit")
     }
     prices = {

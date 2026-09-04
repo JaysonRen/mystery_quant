@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -105,6 +106,45 @@ class DatasetArtifactStore:
         candidate = paths or self.paths
         return self.validate_files(candidate.history, candidate.daily, candidate.state)
 
+    def validate_fast(self) -> ArtifactSnapshot:
+        """Validate formal artifacts without rescanning the large history body."""
+        return self.validate_fast_files(self.paths.history, self.paths.daily, self.paths.state)
+
+    def validate_fast_files(
+        self,
+        history_path: Path,
+        daily_path: Path,
+        state_path: Path,
+    ) -> ArtifactSnapshot:
+        """Validate a mixed candidate set using persisted history summaries."""
+        for path in (history_path, daily_path, state_path):
+            if not path.is_file():
+                raise ArtifactValidationError(f"dataset artifact is missing: {path.name}")
+        _validate_csv_header(history_path, HISTORY_COLUMNS)
+        daily_rows, latest_daily_date = _validate_csv(daily_path, DAILY_COLUMNS)
+        state = _read_state(state_path)
+        history_rows = _state_non_negative_int(state, "history_rows")
+        latest_history_date = _state_date(state, "latest_history_date")
+        if _last_csv_date(history_path, HISTORY_COLUMNS) != latest_history_date:
+            raise ArtifactValidationError("dataset history tail date mismatch")
+        _validate_state(
+            state,
+            history_rows=history_rows,
+            daily_rows=daily_rows,
+            latest_history_date=latest_history_date,
+            latest_daily_date=latest_daily_date,
+            history_path=history_path,
+            daily_path=daily_path,
+            verify_history_content=False,
+        )
+        return ArtifactSnapshot(
+            history_rows,
+            daily_rows,
+            latest_history_date,
+            latest_daily_date,
+            state,
+        )
+
     def validate_files(
         self,
         history_path: Path,
@@ -131,6 +171,7 @@ class DatasetArtifactStore:
             latest_daily_date=latest_daily_date,
             history_path=history_path,
             daily_path=daily_path,
+            verify_history_content=True,
         )
         return ArtifactSnapshot(
             history_rows,
@@ -173,6 +214,22 @@ def file_fingerprint(path: Path) -> dict[str, object]:
     return {"sha256": digest.hexdigest(), "size": size, "bytes": size}
 
 
+def frame_fingerprint(frame: pd.DataFrame, columns: Sequence[str]) -> str:
+    """Return a deterministic digest for one ordered signal-date partition."""
+    payload = frame.reindex(columns=list(columns)).to_csv(
+        index=False,
+        header=False,
+        lineterminator="\n",
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def mapping_fingerprint(values: Mapping[str, object]) -> str:
+    """Return a stable digest for a JSON-compatible mapping."""
+    payload = json.dumps(values, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def build_dataset_state(
     history_path: Path,
     daily_path: Path,
@@ -181,13 +238,34 @@ def build_dataset_state(
     database_start_date: date | None,
     database_end_date: date | None,
     processed_signal_dates: tuple[date, ...],
+    date_statistics: Mapping[str, Mapping[str, object]],
+    source_partition_fingerprints: Mapping[str, str],
+    history_rows: int,
+    latest_history_date: date | None,
     mode: str,
 ) -> dict[str, object]:
     """Build the persisted state object for already-written CSV files."""
-    history_rows, latest_history_date = _validate_csv(history_path, HISTORY_COLUMNS)
     daily_rows, latest_daily_date = _validate_csv(daily_path, DAILY_COLUMNS)
-    history_fingerprint = file_fingerprint(history_path)
     daily_fingerprint = file_fingerprint(daily_path)
+    ordered_statistics = {name: dict(date_statistics[name]) for name in sorted(date_statistics)}
+    complete_label_dates = [
+        name
+        for name, statistics in ordered_statistics.items()
+        if _mapping_non_negative_int(statistics, "eligible_rows") > 0
+        and _mapping_non_negative_int(statistics, "eligible_rows")
+        == _mapping_non_negative_int(statistics, "complete_label_rows")
+    ]
+    dataset_fingerprint = mapping_fingerprint(
+        {
+            "schema": schema_fingerprint(),
+            "dates": {
+                name: statistics.get("content_fingerprint")
+                for name, statistics in ordered_statistics.items()
+                if _mapping_non_negative_int(statistics, "history_rows") > 0
+            },
+        }
+    )
+    history_size = history_path.stat().st_size
     state: dict[str, object] = {
         "contract_revision": DATASET_CONTRACT_REVISION,
         "mode": mode,
@@ -199,6 +277,9 @@ def build_dataset_state(
         "daily_columns": list(DAILY_COLUMNS),
         "completed_signal_date": _date_text(completed_signal_date),
         "processed_signal_dates": [value.isoformat() for value in processed_signal_dates],
+        "complete_label_dates": complete_label_dates,
+        "date_statistics": ordered_statistics,
+        "source_partition_fingerprints": dict(sorted(source_partition_fingerprints.items())),
         "signal_start_date": _date_text(
             processed_signal_dates[0] if processed_signal_dates else None
         ),
@@ -209,12 +290,12 @@ def build_dataset_state(
         "history_rows": history_rows,
         "daily_rows": daily_rows,
         "schema_fingerprint": schema_fingerprint(),
+        "dataset_fingerprint": dataset_fingerprint,
         "artifacts": {
-            "history": history_fingerprint,
+            "history": {"size": history_size, "bytes": history_size},
             "daily": daily_fingerprint,
         },
-        "history_sha256": history_fingerprint["sha256"],
-        "history_size": history_fingerprint["size"],
+        "history_size": history_size,
         "daily_sha256": daily_fingerprint["sha256"],
         "daily_size": daily_fingerprint["size"],
     }
@@ -242,17 +323,12 @@ def write_json(path: Path, payload: Mapping[str, object]) -> None:
 
 
 def _validate_csv(path: Path, columns: tuple[str, ...]) -> tuple[int, date | None]:
-    try:
-        header = tuple(pd.read_csv(path, nrows=0).columns.astype(str))
-    except (OSError, ValueError, pd.errors.ParserError) as exc:
-        raise ArtifactValidationError(f"dataset CSV cannot be read: {path.name}") from exc
-    if header != columns:
-        raise ArtifactValidationError(f"dataset CSV columns mismatch: {path.name}")
+    _validate_csv_header(path, columns)
 
     row_count = 0
     latest_date: date | None = None
     previous_key: tuple[date, str] | None = None
-    seen_keys: set[tuple[date, str]] = set()
+    daily_date: date | None = None
     try:
         chunks = pd.read_csv(path, chunksize=_CSV_CHUNK_SIZE)
         for chunk in chunks:
@@ -276,14 +352,18 @@ def _validate_csv(path: Path, columns: tuple[str, ...]) -> tuple[int, date | Non
             _validate_numeric_values(chunk, columns, path.name)
             keys = list(zip(date_values.dt.date, code_values.astype(str), strict=True))
             for key in keys:
-                if key in seen_keys:
+                if previous_key == key:
                     raise ArtifactValidationError(
                         f"dataset CSV contains duplicate keys: {path.name}"
                     )
                 if previous_key is not None and key < previous_key:
                     raise ArtifactValidationError(f"dataset CSV is not stably sorted: {path.name}")
-                seen_keys.add(key)
                 previous_key = key
+                if columns == DAILY_COLUMNS:
+                    if daily_date is None:
+                        daily_date = key[0]
+                    elif daily_date != key[0]:
+                        raise ArtifactValidationError("daily CSV must contain one signal date")
             row_count += len(chunk.index)
             chunk_latest = date_values.max().date()
             if latest_date is None or chunk_latest > latest_date:
@@ -293,8 +373,6 @@ def _validate_csv(path: Path, columns: tuple[str, ...]) -> tuple[int, date | Non
     except (OSError, ValueError, pd.errors.ParserError) as exc:
         raise ArtifactValidationError(f"dataset CSV cannot be read: {path.name}") from exc
 
-    if columns == DAILY_COLUMNS and len({key[0] for key in seen_keys}) > 1:
-        raise ArtifactValidationError("daily CSV must contain one signal date")
     return row_count, latest_date
 
 
@@ -313,6 +391,43 @@ def _validate_numeric_values(frame: pd.DataFrame, columns: tuple[str, ...], name
         numeric_array = numeric.to_numpy(dtype="float64", na_value=np.nan)
         if np.isinf(numeric_array).any():
             raise ArtifactValidationError(f"dataset CSV contains infinite values: {name}")
+    if columns == HISTORY_COLUMNS:
+        relevance = pd.to_numeric(frame["target_relevance"], errors="coerce")
+        if not relevance.isin((0, 1, 2, 3, 4)).all():
+            raise ArtifactValidationError(f"dataset CSV contains invalid relevance: {name}")
+
+
+def _validate_csv_header(path: Path, columns: tuple[str, ...]) -> None:
+    try:
+        header = tuple(pd.read_csv(path, nrows=0).columns.astype(str))
+    except (OSError, ValueError, pd.errors.ParserError) as exc:
+        raise ArtifactValidationError(f"dataset CSV cannot be read: {path.name}") from exc
+    if header != columns:
+        raise ArtifactValidationError(f"dataset CSV columns mismatch: {path.name}")
+
+
+def _last_csv_date(path: Path, columns: tuple[str, ...]) -> date | None:
+    try:
+        with path.open("rb") as stream:
+            size = stream.seek(0, os.SEEK_END)
+            if size == 0:
+                raise ArtifactValidationError(f"dataset CSV is empty: {path.name}")
+            stream.seek(max(0, size - 65536))
+            if stream.tell() > 0:
+                stream.readline()
+            lines = [line for line in stream.readlines() if line.strip()]
+        if not lines:
+            return None
+        row = next(csv.reader([lines[-1].decode("utf-8")]))
+        if tuple(row) == columns:
+            return None
+        if len(row) != len(columns):
+            raise ArtifactValidationError(f"dataset CSV tail is invalid: {path.name}")
+        return date.fromisoformat(row[columns.index("signal_date")])
+    except ArtifactValidationError:
+        raise
+    except (OSError, UnicodeDecodeError, ValueError, csv.Error) as exc:
+        raise ArtifactValidationError(f"dataset CSV tail cannot be read: {path.name}") from exc
 
 
 def _read_state(path: Path) -> Mapping[str, object]:
@@ -335,6 +450,7 @@ def _validate_state(
     latest_daily_date: date | None,
     history_path: Path,
     daily_path: Path,
+    verify_history_content: bool,
 ) -> None:
     expected_lists = {
         "key_columns": SIGNAL_KEY_COLUMNS,
@@ -359,6 +475,16 @@ def _validate_state(
         _state_date(state, name)
     if "processed_signal_dates" not in state:
         raise ArtifactValidationError("dataset state field is missing: processed_signal_dates")
+    complete_dates = _state_dates(state, "complete_label_dates")
+    statistics = state.get("date_statistics")
+    if not isinstance(statistics, dict):
+        raise ArtifactValidationError("dataset state date statistics are missing")
+    source_fingerprints = state.get("source_partition_fingerprints")
+    if not isinstance(source_fingerprints, dict) or any(
+        not isinstance(name, str) or not isinstance(value, str) or len(value) != 64
+        for name, value in source_fingerprints.items()
+    ):
+        raise ArtifactValidationError("dataset state source fingerprints are missing")
     if state.get("mode") not in ("full", "incremental"):
         raise ArtifactValidationError("dataset state mode is invalid")
     for name, expected in expected_lists.items():
@@ -367,6 +493,18 @@ def _validate_state(
             raise ArtifactValidationError(f"dataset state columns mismatch: {name}")
     if state.get("schema_fingerprint") != schema_fingerprint():
         raise ArtifactValidationError("dataset schema fingerprint mismatch")
+    expected_dataset_fingerprint = mapping_fingerprint(
+        {
+            "schema": schema_fingerprint(),
+            "dates": {
+                name: value.get("content_fingerprint")
+                for name, value in sorted(statistics.items())
+                if isinstance(value, dict) and value.get("history_rows", 0) > 0
+            },
+        }
+    )
+    if state.get("dataset_fingerprint") != expected_dataset_fingerprint:
+        raise ArtifactValidationError("dataset content fingerprint mismatch")
     if state.get("history_rows") != history_rows or state.get("daily_rows") != daily_rows:
         raise ArtifactValidationError("dataset state row count mismatch")
     if _state_date(state, "latest_history_date") != latest_history_date:
@@ -380,6 +518,9 @@ def _validate_state(
         raise ArtifactValidationError("dataset state completion date mismatch")
     if not processed and completed is not None:
         raise ArtifactValidationError("dataset state has no processed dates")
+    if not set(complete_dates).issubset(processed):
+        raise ArtifactValidationError("dataset complete dates are outside the processed range")
+    _validate_date_statistics(statistics, processed, complete_dates, history_rows)
 
     artifacts = state.get("artifacts")
     if not isinstance(artifacts, dict):
@@ -388,17 +529,57 @@ def _validate_state(
         metadata = artifacts.get(name)
         if not isinstance(metadata, dict):
             raise ArtifactValidationError(f"dataset state fingerprint is missing: {name}")
-        current = file_fingerprint(path)
-        if (
-            metadata.get("sha256") != current["sha256"]
-            or metadata.get("size") != current["size"]
-            or metadata.get("bytes") != current["bytes"]
-        ):
+        current_size = path.stat().st_size
+        if metadata.get("size") != current_size or metadata.get("bytes") != current_size:
             raise ArtifactValidationError(f"dataset state fingerprint mismatch: {name}")
-        direct_hash = state.get(f"{name}_sha256")
         direct_size = state.get(f"{name}_size")
-        if direct_hash != current["sha256"] or direct_size != current["size"]:
+        if direct_size != current_size:
             raise ArtifactValidationError(f"dataset state direct fingerprint mismatch: {name}")
+        if name == "daily":
+            current = file_fingerprint(path)
+            if metadata.get("sha256") != current["sha256"]:
+                raise ArtifactValidationError("dataset state fingerprint mismatch: daily")
+            if state.get("daily_sha256") != current["sha256"]:
+                raise ArtifactValidationError("dataset state direct fingerprint mismatch: daily")
+        elif verify_history_content and current_size <= 0:
+            raise ArtifactValidationError("dataset history file is empty")
+
+
+def _validate_date_statistics(
+    statistics: Mapping[str, object],
+    processed: tuple[date, ...],
+    complete_dates: tuple[date, ...],
+    history_rows: int,
+) -> None:
+    if tuple(statistics) != tuple(value.isoformat() for value in processed):
+        raise ArtifactValidationError("dataset date statistics do not match processed dates")
+    complete_text = {value.isoformat() for value in complete_dates}
+    total_history_rows = 0
+    for name, value in statistics.items():
+        if not isinstance(value, dict):
+            raise ArtifactValidationError("dataset date statistics are invalid")
+        eligible = _mapping_non_negative_int(value, "eligible_rows")
+        complete = _mapping_non_negative_int(value, "complete_label_rows")
+        rows = _mapping_non_negative_int(value, "history_rows")
+        if complete > eligible or rows != (eligible if name in complete_text else 0):
+            raise ArtifactValidationError("dataset date statistics counts are inconsistent")
+        fingerprint = value.get("content_fingerprint")
+        if rows > 0 and (not isinstance(fingerprint, str) or len(fingerprint) != 64):
+            raise ArtifactValidationError("dataset date fingerprint is invalid")
+        total_history_rows += rows
+    if total_history_rows != history_rows:
+        raise ArtifactValidationError("dataset date statistics row count mismatch")
+
+
+def _state_non_negative_int(state: Mapping[str, object], name: str) -> int:
+    return _mapping_non_negative_int(state, name)
+
+
+def _mapping_non_negative_int(values: Mapping[str, object], name: str) -> int:
+    value = values.get(name)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ArtifactValidationError(f"dataset state count is invalid: {name}")
+    return value
 
 
 def _state_date(state: Mapping[str, object], name: str) -> date | None:

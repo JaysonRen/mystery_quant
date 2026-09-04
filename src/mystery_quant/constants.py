@@ -7,7 +7,6 @@ from typing import Final
 
 DEFAULT_TIMEZONE: Final[str] = "Asia/Shanghai"
 DEFAULT_START_DATE: Final[date] = date(2016, 1, 1)
-DEFAULT_END_DATE: Final[date] = date(2026, 8, 21)
 
 STOCK_BASIC_DATASET: Final[str] = "raw.stock_basic"
 STOCK_DAILY_DATASET: Final[str] = "raw.stock_daily"

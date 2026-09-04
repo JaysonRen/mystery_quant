@@ -21,6 +21,7 @@ from mystery_quant.data.raw_sync import (
 from mystery_quant.data.readiness import ReadinessReport
 from mystery_quant.data.rebuild import RawRebuildError, RawRebuildResult
 from mystery_quant.dataset.workflow import DatasetBuildResult
+from mystery_quant.model.contract import ModelPredictionResult, ModelTrainResult
 from mystery_quant.platform_workflow import PlatformRunResult
 
 
@@ -172,6 +173,31 @@ def echo_dataset_result(result: DatasetBuildResult) -> None:
 def echo_dataset_failure(error: Exception) -> None:
     """Print a stable dataset failure without exposing raw query details."""
     typer.echo(f"dataset-build status=failed error_type={type(error).__name__}", err=True)
+
+
+def echo_model_train_result(result: ModelTrainResult) -> None:
+    """Print a stable model training summary."""
+    typer.echo(
+        f"model-train status=succeeded model_mode={result.mode} run_id={result.run_id} "
+        f"training_dates={len(result.training_dates)} "
+        f"validation_dates={len(result.validation_dates)}"
+    )
+
+
+def echo_model_prediction_result(result: ModelPredictionResult) -> None:
+    """Print a stable model prediction summary."""
+    typer.echo(
+        f"model-predict status=succeeded model_mode={result.mode} run_id={result.run_id} "
+        f"signal_date={result.signal_date.isoformat()} candidates={result.candidates}"
+    )
+
+
+def echo_model_failure(action: str, error: Exception) -> None:
+    """Print a stable model failure without exposing artifact contents."""
+    typer.echo(
+        f"model-{action} status=failed error_type={type(error).__name__}",
+        err=True,
+    )
 
 
 def echo_data_failure(action: str, error: Exception) -> None:

@@ -15,7 +15,7 @@ from pydantic_settings import (
     YamlConfigSettingsSource,
 )
 
-from mystery_quant.constants import DEFAULT_END_DATE, DEFAULT_START_DATE, DEFAULT_TIMEZONE
+from mystery_quant.constants import DEFAULT_START_DATE, DEFAULT_TIMEZONE
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SETTINGS_FILE = PROJECT_ROOT / "config" / "settings.yaml"
@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     model_output_dir: Path = Path("outputs/models")
     prediction_output_dir: Path = Path("outputs/predictions")
     initial_backfill_date: date = DEFAULT_START_DATE
-    final_backfill_date: date = DEFAULT_END_DATE
+    final_backfill_date: date | None = None
     request_timeout_seconds: float = 30.0
     max_retries: int = 3
     backoff_base_seconds: float = 1.0

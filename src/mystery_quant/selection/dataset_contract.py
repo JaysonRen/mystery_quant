@@ -8,7 +8,7 @@ from typing import Final
 
 import pandas as pd
 
-DATASET_CONTRACT_REVISION: Final[int] = 1
+DATASET_CONTRACT_REVISION: Final[int] = 2
 SIGNAL_KEY_COLUMNS: Final[tuple[str, ...]] = ("signal_date", "ts_code")
 LABEL_COLUMNS: Final[tuple[str, ...]] = (
     "target_normalized_close_gain",
@@ -140,3 +140,18 @@ def price_to_cents(value: object) -> int | None:
     except (InvalidOperation, ValueError, OverflowError):
         return None
     return int(cents)
+
+
+def prices_to_cents(values: pd.Series) -> pd.Series:
+    """Convert a price series to nullable cents without repeated Decimal work.
+
+    Args:
+        values: Supplier price values.
+
+    Returns:
+        A nullable integer series aligned to ``values``.
+    """
+    text = values.astype("string").str.strip()
+    unique_values = text.dropna().unique()
+    converted = {value: price_to_cents(value) for value in unique_values}
+    return text.map(converted).astype("Int64")

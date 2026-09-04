@@ -10,23 +10,13 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
-from typing import Final, Literal
+from typing import Literal
 
-import numpy as np
 import pandas as pd
 from tqdm import tqdm  # type: ignore[import-untyped]  # tqdm 当前未提供内置类型存根。
 
 from mystery_quant.config import Settings, resolve_project_path
-from mystery_quant.constants import (
-    STOCK_ADJ_FACTOR_DATASET,
-    STOCK_BASIC_DATASET,
-    STOCK_DAILY_BASIC_DATASET,
-    STOCK_DAILY_DATASET,
-    STOCK_FACTOR_PRO_DATASET,
-    STOCK_LIMIT_DATASET,
-    STOCK_ST_DATASET,
-    STOCK_SUSPEND_DATASET,
-)
+from mystery_quant.constants import STOCK_BASIC_DATASET, STOCK_DAILY_DATASET
 from mystery_quant.data.exceptions import DataError
 from mystery_quant.data.lock import SingleWriterLock
 from mystery_quant.data.repository import DataRepository
@@ -35,34 +25,18 @@ from mystery_quant.dataset.artifacts import (
     DatasetArtifactPaths,
     DatasetArtifactStore,
     build_dataset_state,
+    mapping_fingerprint,
     write_frame,
     write_json,
 )
-from mystery_quant.factors.platform_features import build_signal_features
+from mystery_quant.dataset.batch import SOURCE_DATASETS, DatasetBatchResult, build_dataset_batch
 from mystery_quant.selection.dataset_contract import (
     DAILY_COLUMNS,
-    DATASET_FEATURE_COLUMNS,
     HISTORY_COLUMNS,
-    LABEL_COLUMNS,
-    SIGNAL_KEY_COLUMNS,
-    DatasetSourceFrames,
 )
-from mystery_quant.selection.labels import attach_next_day_labels
-from mystery_quant.selection.universe import select_eligible_signals
 
 DatasetMode = Literal["full", "incremental"]
 ProgressCallback = Callable[["DatasetProgress"], None]
-
-_ROLLING_HISTORY_DAYS: Final[int] = 60
-_SOURCE_DATASETS: Final[tuple[str, ...]] = (
-    STOCK_DAILY_DATASET,
-    STOCK_DAILY_BASIC_DATASET,
-    STOCK_ADJ_FACTOR_DATASET,
-    STOCK_LIMIT_DATASET,
-    STOCK_ST_DATASET,
-    STOCK_SUSPEND_DATASET,
-    STOCK_FACTOR_PRO_DATASET,
-)
 
 
 class DatasetBuildError(DataError):
@@ -102,12 +76,7 @@ class _MarketContext:
     raw_start_date: date | None
     raw_end_date: date | None
     stock_basic: pd.DataFrame
-
-
-@dataclass(frozen=True)
-class _BatchResult:
-    history: pd.DataFrame
-    daily: pd.DataFrame
+    source_partition_fingerprints: Mapping[str, str]
 
 
 class LimitUpDatasetWorkflow:
@@ -168,7 +137,10 @@ class LimitUpDatasetWorkflow:
         return DatasetArtifactPaths(root)
 
     def _validate_settings(self) -> None:
-        if self.settings.initial_backfill_date > self.settings.final_backfill_date:
+        if (
+            self.settings.final_backfill_date is not None
+            and self.settings.initial_backfill_date > self.settings.final_backfill_date
+        ):
             raise ValueError("initial backfill date must not exceed final backfill date")
         if self.settings.dataset_batch_size <= 0:
             raise ValueError("dataset batch size must be positive")
@@ -178,7 +150,7 @@ class LimitUpDatasetWorkflow:
         start_date = _as_date(raw_start)
         end_date = _as_date(raw_end)
         if start_date is None or end_date is None:
-            return _MarketContext((), start_date, end_date, pd.DataFrame())
+            return _MarketContext((), start_date, end_date, pd.DataFrame(), {})
         if start_date > end_date:
             raise ValueError("raw daily date bounds are invalid")
         calendar = _normalize_dates(
@@ -186,7 +158,29 @@ class LimitUpDatasetWorkflow:
         )
         calendar = tuple(value for value in calendar if start_date <= value <= end_date)
         stock_basic = self._load_stock_basic()
-        return _MarketContext(calendar, start_date, end_date, stock_basic)
+        source_fingerprints = self._source_partition_fingerprints(start_date, end_date)
+        return _MarketContext(calendar, start_date, end_date, stock_basic, source_fingerprints)
+
+    def _source_partition_fingerprints(
+        self,
+        start_date: date,
+        end_date: date,
+    ) -> Mapping[str, str]:
+        return {
+            dataset: mapping_fingerprint(
+                {
+                    "dates": [
+                        value.isoformat()
+                        for value in self.repository.get_partition_dates(
+                            dataset,
+                            start_date=start_date,
+                            end_date=end_date,
+                        )
+                    ]
+                }
+            )
+            for dataset in SOURCE_DATASETS
+        }
 
     def _load_stock_basic(self) -> pd.DataFrame:
         _, snapshot_date_value = self.repository.get_date_bounds(STOCK_BASIC_DATASET)
@@ -201,7 +195,10 @@ class LimitUpDatasetWorkflow:
         if not context.calendar:
             return ()
         lower = max(self.settings.initial_backfill_date, context.calendar[0])
-        upper = min(self.settings.final_backfill_date, context.calendar[-1])
+        if self.settings.final_backfill_date is None:
+            upper = context.calendar[-1]
+        else:
+            upper = min(self.settings.final_backfill_date, context.calendar[-1])
         if lower > upper:
             return ()
         return tuple(value for value in context.calendar if lower <= value <= upper)
@@ -214,7 +211,7 @@ class LimitUpDatasetWorkflow:
         from mystery_quant.dataset.artifacts import ArtifactValidationError
 
         try:
-            snapshot = self._artifact_store().validate()
+            snapshot = self._artifact_store().validate_fast()
         except (ArtifactValidationError, OSError, ValueError):
             return None
         if not self._state_matches_context(snapshot.state, context, target_dates):
@@ -238,6 +235,14 @@ class LimitUpDatasetWorkflow:
 
         if state.get("signal_start_date") != _date_text(target_dates[0] if target_dates else None):
             return False
+        stored_source_fingerprints = state.get("source_partition_fingerprints")
+        if context.raw_start_date is not None and old_end is not None:
+            observed_source_fingerprints = self._source_partition_fingerprints(
+                context.raw_start_date,
+                old_end,
+            )
+            if stored_source_fingerprints != dict(sorted(observed_source_fingerprints.items())):
+                return False
         processed = _state_dates(state, "processed_signal_dates")
         completed = _state_date(state, "completed_signal_date")
         if completed is None:
@@ -257,6 +262,7 @@ class LimitUpDatasetWorkflow:
         write_frame(candidate.history, pd.DataFrame(), HISTORY_COLUMNS)
         latest_daily = pd.DataFrame(columns=list(DAILY_COLUMNS))
         history_rows = 0
+        date_statistics: dict[str, Mapping[str, object]] = {}
         batches = _batch_dates(target_dates, self.settings.dataset_batch_size)
         reporter = _ProgressReporter(len(batches), self.show_progress, self.progress_callback)
         try:
@@ -264,6 +270,7 @@ class LimitUpDatasetWorkflow:
                 result = self._build_batch(context, batch)
                 _append_frame(candidate.history, result.history, HISTORY_COLUMNS)
                 history_rows += len(result.history.index)
+                date_statistics.update(result.date_statistics)
                 if batch[-1] == target_dates[-1]:
                     latest_daily = result.daily
                 reporter.update(
@@ -285,12 +292,14 @@ class LimitUpDatasetWorkflow:
             candidate.daily,
             context,
             target_dates,
+            date_statistics,
+            history_rows,
             mode="full",
         )
         write_json(candidate.state, state)
         self._artifact_store().validate(candidate)
         self._install_full(candidate, build_dir)
-        snapshot = self._artifact_store().validate()
+        snapshot = self._artifact_store().validate_fast()
         _remove_directory(build_dir)
         return _result_from_snapshot(self.paths, snapshot, "full")
 
@@ -316,18 +325,28 @@ class LimitUpDatasetWorkflow:
         delta_path = build_dir / "history.delta.csv"
         write_frame(delta_path, pd.DataFrame(), HISTORY_COLUMNS)
         latest_daily = pd.DataFrame(columns=list(DAILY_COLUMNS))
-        existing_keys, last_existing_key = _read_history_keys(self.paths.history)
+        date_statistics = _state_statistics(existing.state)
+        latest_history_date = existing.latest_history_date
         batches = _batch_dates(pending, self.settings.dataset_batch_size)
         reporter = _ProgressReporter(len(batches), self.show_progress, self.progress_callback)
         history_delta_rows = 0
         try:
             for batch_index, batch in enumerate(batches, start=1):
                 result = self._build_batch(context, batch)
-                new_history = _drop_existing_keys(result.history, existing_keys)
+                new_history, must_rebuild = _incremental_history(
+                    result,
+                    date_statistics,
+                    latest_history_date,
+                )
+                if must_rebuild:
+                    reporter.close()
+                    _remove_directory(build_dir)
+                    return self._build_full(context, target_dates)
                 if not new_history.empty:
                     _append_frame(delta_path, new_history, HISTORY_COLUMNS)
                     history_delta_rows += len(new_history.index)
-                    existing_keys.update(_key_set(new_history))
+                    latest_history_date = _latest_frame_date(new_history)
+                date_statistics.update(result.date_statistics)
                 if batch[-1] == pending[-1]:
                     latest_daily = result.daily
                 reporter.update(
@@ -345,15 +364,6 @@ class LimitUpDatasetWorkflow:
 
         write_frame(candidate.daily, latest_daily, DAILY_COLUMNS)
         delta_rows, _ = self._artifact_store().validate_csv(delta_path, HISTORY_COLUMNS)
-        first_delta_key = _first_csv_key(delta_path) if delta_rows else None
-        if (
-            first_delta_key is not None
-            and last_existing_key is not None
-            and first_delta_key <= last_existing_key
-        ):
-            _remove_directory(build_dir)
-            return self._build_full(context, target_dates)
-
         old_history_size = self.paths.history.stat().st_size
         daily_backup = build_dir / "old-daily.csv"
         state_backup = build_dir / "old-state.json"
@@ -363,17 +373,19 @@ class LimitUpDatasetWorkflow:
         try:
             _append_csv_file(self.paths.history, delta_path)
             appended = delta_rows > 0
-            self._artifact_store().validate_csv(self.paths.history, HISTORY_COLUMNS)
             processed_dates = tuple(sorted(set(processed).union(pending)))
+            total_history_rows = existing.history_rows + delta_rows
             state = self._make_state(
                 self.paths.history,
                 candidate.daily,
                 context,
                 processed_dates,
+                date_statistics,
+                total_history_rows,
                 mode="incremental",
             )
             write_json(candidate.state, state)
-            self._artifact_store().validate_files(
+            self._artifact_store().validate_fast_files(
                 self.paths.history,
                 candidate.daily,
                 candidate.state,
@@ -389,74 +401,19 @@ class LimitUpDatasetWorkflow:
         else:
             _remove_directory(build_dir)
 
-        snapshot = self._artifact_store().validate()
+        snapshot = self._artifact_store().validate_fast()
         return _result_from_snapshot(self.paths, snapshot, "incremental")
 
     def _build_batch(
         self,
         context: _MarketContext,
         signal_dates: tuple[date, ...],
-    ) -> _BatchResult:
-        positions = {value: index for index, value in enumerate(context.calendar)}
-        first_position = positions[signal_dates[0]]
-        last_position = positions[signal_dates[-1]]
-        source_start = context.calendar[max(0, first_position - _ROLLING_HISTORY_DAYS)]
-        label_position = min(len(context.calendar) - 1, last_position + 1)
-        source_end = context.calendar[label_position]
-        source = self._read_source_frames(source_start, source_end, context.stock_basic)
-        feature_source = _restrict_source_dates(source, source_start, signal_dates[-1])
-        signal_daily = _restrict_frame(source.daily, signal_dates[0], signal_dates[-1])
-        signal_limit = _restrict_frame(source.stock_limit, signal_dates[0], signal_dates[-1])
-        signal_st = _restrict_frame(source.stock_st, signal_dates[0], signal_dates[-1])
-        eligible = select_eligible_signals(
-            signal_daily,
-            signal_limit,
-            signal_st,
+    ) -> DatasetBatchResult:
+        return build_dataset_batch(
+            self.repository,
+            context.calendar,
             context.stock_basic,
-            context.calendar,
-        )
-        features = build_signal_features(feature_source, eligible)
-        labels = attach_next_day_labels(
-            features.loc[:, list(SIGNAL_KEY_COLUMNS)],
-            source.daily,
-            source.stock_limit,
-            source.stock_suspend,
-            context.calendar,
-        )
-        combined = features.merge(
-            labels,
-            on=list(SIGNAL_KEY_COLUMNS),
-            how="left",
-            validate="one_to_one",
-        )
-        history = combined.loc[combined.loc[:, list(LABEL_COLUMNS)].notna().all(axis=1)].copy()
-        history = history.reindex(columns=list(HISTORY_COLUMNS))
-        daily = _build_daily_display(features, source.daily, source.stock_limit)
-        daily = daily.loc[daily["signal_date"].eq(signal_dates[-1])].copy()
-        return _BatchResult(
-            history.sort_values(list(SIGNAL_KEY_COLUMNS), kind="mergesort").reset_index(drop=True),
-            daily.sort_values(list(SIGNAL_KEY_COLUMNS), kind="mergesort").reset_index(drop=True),
-        )
-
-    def _read_source_frames(
-        self,
-        start_date: date,
-        end_date: date,
-        stock_basic: pd.DataFrame,
-    ) -> DatasetSourceFrames:
-        frames = {
-            dataset: _frame_or_empty(self.repository.get_raw(dataset, start_date, end_date))
-            for dataset in _SOURCE_DATASETS
-        }
-        return DatasetSourceFrames(
-            daily=frames[STOCK_DAILY_DATASET],
-            daily_basic=frames[STOCK_DAILY_BASIC_DATASET],
-            adj_factor=frames[STOCK_ADJ_FACTOR_DATASET],
-            stock_limit=frames[STOCK_LIMIT_DATASET],
-            stock_st=frames[STOCK_ST_DATASET],
-            stock_basic=stock_basic,
-            factor_pro=frames[STOCK_FACTOR_PRO_DATASET],
-            stock_suspend=frames[STOCK_SUSPEND_DATASET],
+            signal_dates,
         )
 
     def _make_state(
@@ -465,6 +422,8 @@ class LimitUpDatasetWorkflow:
         daily_path: Path,
         context: _MarketContext,
         processed_dates: Sequence[date],
+        date_statistics: Mapping[str, Mapping[str, object]],
+        history_rows: int,
         *,
         mode: str,
     ) -> dict[str, object]:
@@ -476,6 +435,10 @@ class LimitUpDatasetWorkflow:
             database_start_date=context.raw_start_date,
             database_end_date=context.raw_end_date,
             processed_signal_dates=tuple(processed_dates),
+            date_statistics=date_statistics,
+            source_partition_fingerprints=context.source_partition_fingerprints,
+            history_rows=history_rows,
+            latest_history_date=_latest_history_date(date_statistics),
             mode=mode,
         )
         return state
@@ -601,105 +564,64 @@ def _remove_directory(path: Path) -> None:
         shutil.rmtree(path)
 
 
-def _restrict_source_dates(
-    source: DatasetSourceFrames,
-    start_date: date,
-    end_date: date,
-) -> DatasetSourceFrames:
-    return DatasetSourceFrames(
-        daily=_restrict_frame(source.daily, start_date, end_date),
-        daily_basic=_restrict_frame(source.daily_basic, start_date, end_date),
-        adj_factor=_restrict_frame(source.adj_factor, start_date, end_date),
-        stock_limit=_restrict_frame(source.stock_limit, start_date, end_date),
-        stock_st=_restrict_frame(source.stock_st, start_date, end_date),
-        stock_basic=source.stock_basic,
-        factor_pro=_restrict_frame(source.factor_pro, start_date, end_date),
-        stock_suspend=_restrict_frame(source.stock_suspend, start_date, end_date),
-    )
-
-
-def _restrict_frame(frame: pd.DataFrame, start_date: date, end_date: date) -> pd.DataFrame:
-    if "trade_date" not in frame.columns:
-        return frame.iloc[0:0].copy()
-    values = pd.to_datetime(frame["trade_date"], errors="coerce").dt.date
-    mask = values.ge(start_date) & values.le(end_date)
-    return frame.loc[mask.fillna(False)].copy()
-
-
-def _build_daily_display(
-    features: pd.DataFrame,
-    daily: pd.DataFrame,
-    stock_limit: pd.DataFrame,
-) -> pd.DataFrame:
-    result = features.loc[:, list(DATASET_FEATURE_COLUMNS)].copy()
-    daily_values = _display_values(daily, ("close",))
-    limit_values = _display_values(stock_limit, ("up_limit", "down_limit"))
-    result = result.merge(
-        daily_values,
-        on=list(SIGNAL_KEY_COLUMNS),
-        how="left",
-        validate="one_to_one",
-    )
-    result = result.merge(
-        limit_values,
-        on=list(SIGNAL_KEY_COLUMNS),
-        how="left",
-        validate="one_to_one",
-    )
-    return result.reindex(columns=list(DAILY_COLUMNS))
-
-
-def _display_values(frame: pd.DataFrame, value_columns: tuple[str, ...]) -> pd.DataFrame:
-    columns = [*SIGNAL_KEY_COLUMNS, *value_columns]
-    if not {"ts_code", "trade_date"}.issubset(frame.columns):
-        return pd.DataFrame(columns=columns)
-    result = frame.loc[:, ["ts_code", "trade_date"]].copy()
-    result["ts_code"] = result["ts_code"].astype("string").str.strip()
-    result["signal_date"] = pd.to_datetime(result.pop("trade_date"), errors="coerce").dt.date
-    for column in value_columns:
-        if column in frame.columns:
-            result[column] = pd.to_numeric(frame[column], errors="coerce").replace(
-                [np.inf, -np.inf], np.nan
-            )
-        else:
-            result[column] = np.nan
-    return result.dropna(subset=list(SIGNAL_KEY_COLUMNS)).drop_duplicates(list(SIGNAL_KEY_COLUMNS))
-
-
-def _drop_existing_keys(frame: pd.DataFrame, existing_keys: set[tuple[date, str]]) -> pd.DataFrame:
-    if frame.empty:
-        return frame
-    mask = [key not in existing_keys for key in _key_tuples(frame)]
-    return frame.loc[mask].copy()
-
-
-def _key_set(frame: pd.DataFrame) -> set[tuple[date, str]]:
-    return set(_key_tuples(frame))
-
-
-def _key_tuples(frame: pd.DataFrame) -> list[tuple[date, str]]:
-    dates = pd.to_datetime(frame["signal_date"], errors="coerce").dt.date
-    codes = frame["ts_code"].astype("string").astype(str)
-    return list(zip(dates, codes, strict=True))
-
-
-def _read_history_keys(path: Path) -> tuple[set[tuple[date, str]], tuple[date, str] | None]:
-    keys: set[tuple[date, str]] = set()
-    last: tuple[date, str] | None = None
-    for chunk in pd.read_csv(path, usecols=list(SIGNAL_KEY_COLUMNS), chunksize=100_000):
-        if chunk.empty:
+def _incremental_history(
+    result: DatasetBatchResult,
+    existing_statistics: Mapping[str, Mapping[str, object]],
+    latest_history_date: date | None,
+) -> tuple[pd.DataFrame, bool]:
+    new_dates: list[str] = []
+    for date_text, statistics in result.date_statistics.items():
+        previous = existing_statistics.get(date_text)
+        if previous is None:
+            new_dates.append(date_text)
             continue
-        chunk_keys = _key_tuples(chunk)
-        keys.update(chunk_keys)
-        last = chunk_keys[-1]
-    return keys, last
+        if previous == statistics:
+            continue
+        date_value = date.fromisoformat(date_text)
+        can_append = (
+            _stat_count(previous, "history_rows") == 0
+            and _stat_count(statistics, "history_rows") > 0
+            and (latest_history_date is None or date_value > latest_history_date)
+        )
+        if not can_append:
+            return pd.DataFrame(columns=list(HISTORY_COLUMNS)), True
+        new_dates.append(date_text)
+    selected = result.history.loc[
+        result.history["signal_date"].astype("string").isin(new_dates)
+    ].copy()
+    return selected, False
 
 
-def _first_csv_key(path: Path) -> tuple[date, str] | None:
-    for chunk in pd.read_csv(path, usecols=list(SIGNAL_KEY_COLUMNS), chunksize=100_000):
-        if not chunk.empty:
-            return _key_tuples(chunk)[0]
-    return None
+def _state_statistics(
+    state: Mapping[str, object],
+) -> dict[str, Mapping[str, object]]:
+    value = state.get("date_statistics")
+    if not isinstance(value, dict):
+        return {}
+    return {
+        str(name): statistics for name, statistics in value.items() if isinstance(statistics, dict)
+    }
+
+
+def _latest_history_date(statistics: Mapping[str, Mapping[str, object]]) -> date | None:
+    values = [
+        date.fromisoformat(name)
+        for name, value in statistics.items()
+        if _stat_count(value, "history_rows") > 0
+    ]
+    return max(values, default=None)
+
+
+def _latest_frame_date(frame: pd.DataFrame) -> date | None:
+    if frame.empty:
+        return None
+    value = pd.to_datetime(frame["signal_date"], errors="coerce").max()
+    return value.date() if isinstance(value, pd.Timestamp) else None
+
+
+def _stat_count(statistics: Mapping[str, object], name: str) -> int:
+    value = statistics.get(name)
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
 def _batch_dates(dates: Sequence[date], batch_size: int) -> tuple[tuple[date, ...], ...]:

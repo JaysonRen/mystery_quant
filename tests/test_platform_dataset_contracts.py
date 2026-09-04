@@ -179,3 +179,33 @@ def test_stock_pool_does_not_treat_calendar_start_as_an_old_listing_ipo() -> Non
     )
 
     assert tuple(result.itertuples(index=False, name=None)) == ((signal_date, "600001.SH"),)
+
+
+def test_stock_pool_falls_back_to_daily_pre_close_when_limit_snapshot_omits_it() -> None:
+    signal_date = date(2024, 1, 10)
+    daily = pd.DataFrame(
+        {
+            "ts_code": ["600001.SH"],
+            "trade_date": [signal_date],
+            "pre_close": [10.0],
+        }
+    )
+    stock_limit = pd.DataFrame(
+        {
+            "ts_code": ["600001.SH"],
+            "trade_date": [signal_date],
+            "pre_close": [None],
+            "up_limit": [11.0],
+            "down_limit": [9.0],
+        }
+    )
+
+    result = select_eligible_signals(
+        daily,
+        stock_limit,
+        pd.DataFrame(),
+        pd.DataFrame({"ts_code": ["600001.SH"], "list_date": [date(2020, 1, 1)]}),
+        [date(2024, 1, day) for day in range(1, 11)],
+    )
+
+    assert tuple(result.itertuples(index=False, name=None)) == ((signal_date, "600001.SH"),)

@@ -33,7 +33,7 @@
 
 ## 3. 同步合同
 
-默认历史范围为 `20160101` 至 `20260821`，命令支持 `--start-date` 和 `--end-date`。同步器按自然日遍历范围；接口若在 `20160101` 前没有可用数据，以首次取得非空响应的日期作为有效起点，不生成伪造行。
+默认历史范围为 `20160101` 至北京时间数据可用日，命令支持 `--start-date` 和 `--end-date`。未指定结束日时按 SSE 交易日历动态解析：交易日当天严格晚于 `20:00:00` 使用当天，交易日 20 点前使用上一交易日，周末或节假日使用最近交易日；同步器按自然日遍历范围；接口若在 `20160101` 前没有可用数据，以首次取得非空响应的日期作为有效起点，不生成伪造行。
 
 同步会读取 `meta.sync_checkpoint`：完整日期从下一日继续，分页中断从已提交页的 `last_success_cursor` 继续。每次供应商调用（包括空响应、异常和重试）均执行请求间隔；写入只持有短事务。`rebuild-raw` 默认从已校验备份复制活动库到临时库，按 checkpoint 跳过已完成历史分区；若最新 `sync_run` 范围不覆盖本次请求则拒绝复用并要求 `--fresh`，只有显式 `--fresh` 才从空库开始。CLI 可用 `--request-interval` 覆盖运行时节流，但 `stk_factor_pro` 的有效间隔不得低于 2 秒；`--preflight` 默认对 8 个接口各做一次无写入预检，`--no-preflight` 仅用于明确的离线或恢复场景。`rebuild-raw --validate-only` 只验收临时库而不替换活动库。
 
@@ -58,7 +58,7 @@
 
 ## 4. `stock_basic` 快照
 
-`stock_basic` 不支持历史状态回溯。全量回补只保存 `snapshot_date=20260821` 的快照，并按 `list_status=L/D/P` 分段请求后执行统一证券过滤。该快照能补充退市和暂停上市证券的静态清单，但不能被解释为 2016 年以来逐日变化的股票池。
+`stock_basic` 不支持历史状态回溯。全量回补只保存与日期型接口相同的数据可用日快照，并按 `list_status=L/D/P` 分段请求后执行统一证券过滤。该快照能补充退市和暂停上市证券的静态清单，但不能被解释为 2016 年以来逐日变化的股票池。
 
 ## 5. 审计与 readiness
 
@@ -72,8 +72,8 @@ readiness 按每个数据集最新的 `sync_run` 检查明确失败状态。最�
 2. 在临时 DuckDB 创建全新 raw-only schema，确认旧 core 表、旧业务行和旧派生字段没有迁移。
 3. 使用 fake SDK 和临时库验证空响应成功并推进 checkpoint、非键字段缺失、NULL 覆盖、目标证券过滤、ST/D/P 沪深 A 股保留、缺主键行丢弃且合法行仍写入、分页部分成功、接口异常在重试耗尽后记录失败、日期范围和末日快照。
 4. 校验新库的表清单、字段清单、可空性和主键定义。
-5. 离线门禁全绿后，在临时库执行 `20260820` 至 `20260821` 的真实验收，使用 `--validate-only`，不得替换旧活动库。
-6. 两日验收中 `stock_basic` 和七个日期接口均无明确失败，且 schema、主键、WAL、checkpoint、partition 审计完整后，才执行 `20160101` 至 `20260821` 的全量 raw 回补。
+5. 离线门禁全绿后，在临时库执行数据可用日前一个交易日至数据可用日的真实验收，使用显式 `--end-date` 和 `--validate-only`，不得替换旧活动库。
+6. 两日验收中 `stock_basic` 和七个日期接口均无明确失败，且 schema、主键、WAL、checkpoint、partition 审计完整后，才执行 `20160101` 至数据可用日的全量 raw 回补。
 7. 全量完成后核对表清单、字段清单、主键、最新运行状态、分区观测、checkpoint 和 WAL；任何失败均不替换旧活动库。
 8. 全部接口成功且验收证据完整后，执行 `CHECKPOINT`、关闭连接并校验 WAL，在活动库写锁下原子替换主文件和 sidecar；没有活动库时直接安装临时库。
 9. 配置、初始化、非法 schema 或无法安全 checkpoint 的重建失败清理临时数据库、WAL 和锁文件；历史分页或接口失败若临时库可安全 checkpoint，则保留主文件并输出 `resume_path`，旧活动库及其 sidecar 必须保持可恢复。显式 `--resume-path` 失败时不删除用户指定的临时主文件。
@@ -88,7 +88,7 @@ uv run --no-sync ruff format --check .
 uv run --no-sync mypy src
 uv run --no-sync pytest
 uv run --no-sync mystery-quant data check-readiness
-uv run --no-sync mystery-quant data rebuild-raw --start-date 20260820 --end-date 20260821 --validate-only
+uv run --no-sync mystery-quant data rebuild-raw --start-date <previous-trading-date> --end-date <data-available-date> --validate-only
 ```
 
 真实回补前的离线测试通过不等于供应商数据已成功；文档、日志和命令输出不得用 fake 结果替代真实运行证据。

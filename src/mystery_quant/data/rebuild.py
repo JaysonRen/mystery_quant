@@ -91,7 +91,7 @@ class RawDatabaseRebuilder:
                         ),
                         start_date,
                         end_date,
-                        self.settings.final_backfill_date,
+                        self.settings.final_backfill_date or end_date,
                         error_message=(
                             "activity database range is incompatible; use --fresh "
                             "for a new full-range rebuild"
@@ -205,7 +205,7 @@ class RawDatabaseRebuilder:
             temporary_storage,
             start_date,
             end_date,
-            self.settings.final_backfill_date,
+            self.settings.final_backfill_date or end_date,
         )
 
     def _validate_temporary(self, temporary_path: Path) -> None:

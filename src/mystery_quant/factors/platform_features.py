@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
 import numpy as np
 import pandas as pd
 
@@ -12,7 +10,7 @@ from mystery_quant.selection.dataset_contract import (
     FEATURE_COLUMNS,
     SIGNAL_KEY_COLUMNS,
     DatasetSourceFrames,
-    price_to_cents,
+    prices_to_cents,
 )
 
 _DAILY_COLUMNS = (
@@ -65,6 +63,8 @@ def build_signal_features(
     work = _merge_source_frame(daily, _prepare_daily_basic(source_frames.daily_basic))
     work = _merge_source_frame(work, _prepare_adjustment(source_frames.adj_factor))
     work = _merge_source_frame(work, _prepare_limit(source_frames.stock_limit))
+    # stock_limit 的昨收价是 daily 的重复字段，缺失时沿用同日 raw daily 值。
+    work["limit_pre_close"] = work["limit_pre_close"].combine_first(work["pre_close"])
     work = _merge_source_frame(work, _prepare_factor(source_frames.factor_pro))
     work = work.merge(
         eligible.assign(_is_eligible=True),
@@ -287,24 +287,16 @@ def _add_rolling_features(frame: pd.DataFrame) -> None:
             )
             - 1
         )
-        frame[f"volatility_{window}d"] = _rolling(
-            frame, "_adjusted_return_1d", window, lambda values: values.std(ddof=1)
-        )
-    frame["amplitude_mean_5d"] = _rolling(frame, "amplitude_1d", 5, lambda values: values.mean())
-    frame["amplitude_mean_20d"] = _rolling(frame, "amplitude_1d", 20, lambda values: values.mean())
-    frame["max_return_10d"] = _rolling(
-        frame, "_adjusted_return_1d", 10, lambda values: values.max()
-    )
-    frame["min_return_10d"] = _rolling(
-        frame, "_adjusted_return_1d", 10, lambda values: values.min()
-    )
-    rolling_high = _rolling(frame, "_adjusted_close", 20, lambda values: values.max())
+        frame[f"volatility_{window}d"] = _rolling(frame, "_adjusted_return_1d", window, "std")
+    frame["amplitude_mean_5d"] = _rolling(frame, "amplitude_1d", 5, "mean")
+    frame["amplitude_mean_20d"] = _rolling(frame, "amplitude_1d", 20, "mean")
+    frame["max_return_10d"] = _rolling(frame, "_adjusted_return_1d", 10, "max")
+    frame["min_return_10d"] = _rolling(frame, "_adjusted_return_1d", 10, "min")
+    rolling_high = _rolling(frame, "_adjusted_close", 20, "max")
     frame["drawdown_20d"] = _price_ratio(adjusted_close, rolling_high) - 1
-    frame["up_day_ratio_10d"] = _rolling(frame, "_up_day", 10, lambda values: values.mean())
+    frame["up_day_ratio_10d"] = _rolling(frame, "_up_day", 10, "mean")
     for window in (5, 10, 20, 60):
-        frame[f"limit_up_count_{window}d"] = _rolling(
-            frame, "is_close_sealed_1d", window, lambda values: values.sum()
-        )
+        frame[f"limit_up_count_{window}d"] = _rolling(frame, "is_close_sealed_1d", window, "sum")
 
     row_position = groups.cumcount()
     last_limit_position = row_position.where(sealed.eq(1))
@@ -349,7 +341,7 @@ def _numeric(series: pd.Series) -> pd.Series:
 
 
 def _price_cents(series: pd.Series) -> pd.Series:
-    return series.map(price_to_cents).astype("Int64")
+    return prices_to_cents(series)
 
 
 def _price_ratio(numerator: pd.Series, denominator: pd.Series) -> pd.Series:
@@ -419,7 +411,7 @@ def _rolling(
     frame: pd.DataFrame,
     column: str,
     window: int,
-    reducer: Callable[[pd.Series], float],
+    reducer: str,
 ) -> pd.Series:
     return frame.groupby("ts_code", sort=False)[column].transform(
         lambda values: values.rolling(window, min_periods=window).aggregate(reducer)

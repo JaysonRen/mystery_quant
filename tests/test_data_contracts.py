@@ -425,12 +425,13 @@ def test_platform_rejects_an_incompatible_database_without_replacing_it(
 def test_platform_calendar_failure_does_not_create_an_activity_database(
     platform_settings: Settings,
 ) -> None:
-    storage = DuckDBStorage.from_settings(platform_settings)
+    dynamic_settings = platform_settings.model_copy(update={"final_backfill_date": None})
+    storage = DuckDBStorage.from_settings(dynamic_settings)
     provider = FailingCalendarProvider(())
 
     with pytest.raises(SyncError, match="provider request failed"):
         DailyPlatformWorkflow(
-            platform_settings,
+            dynamic_settings,
             fetcher=TushareFetcher(provider),
             storage=storage,
             today=lambda: date(2024, 1, 5),

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import typer
 
@@ -22,6 +23,7 @@ from mystery_quant.cli.presentation import (
 from mystery_quant.config import Settings, get_settings, resolve_project_path
 from mystery_quant.data.backup import DuckDBBackupService
 from mystery_quant.data.exceptions import DataError
+from mystery_quant.data.fetcher import TushareFetcher
 from mystery_quant.data.governance import StockUniverseGovernor
 from mystery_quant.data.raw_sync import (
     RawHistorySynchronizer,
@@ -29,6 +31,7 @@ from mystery_quant.data.raw_sync import (
 from mystery_quant.data.readiness import ReadinessChecker
 from mystery_quant.data.rebuild import RawDatabaseRebuilder, RawRebuildError
 from mystery_quant.data.storage import DuckDBStorage
+from mystery_quant.utils.trading_calendar import latest_available_trading_date
 
 
 def register_data_workflow_commands(data_app: typer.Typer) -> None:
@@ -75,14 +78,15 @@ def register_data_workflow_commands(data_app: typer.Typer) -> None:
     ) -> None:
         """Build a raw-only database and atomically install it after validation."""
         settings = _with_request_interval(get_settings(), request_interval)
-        resolved_start, resolved_end = _resolve_range(
-            settings.initial_backfill_date, settings.final_backfill_date, start_date, end_date
-        )
         reporter = TqdmProgressReporter()
         try:
-            result = RawDatabaseRebuilder(settings).rebuild(
+            resolved_start, resolved_end, resolved_settings, fetcher = _resolve_rebuild_inputs(
+                settings, start_date, end_date
+            )
+            result = RawDatabaseRebuilder(resolved_settings).rebuild(
                 resolved_start,
                 resolved_end,
+                fetcher=fetcher,
                 resume_path=resolve_project_path(Path(resume_path)) if resume_path else None,
                 progress_callback=reporter,
                 install=not validate_only,
@@ -164,17 +168,29 @@ def _with_request_interval(settings: Settings, value: float | None) -> Settings:
     return settings.model_copy(update={"request_interval_seconds": value})
 
 
-def _resolve_range(
-    default_start: date,
-    default_end: date,
+def _resolve_rebuild_inputs(
+    settings: Settings,
     start_value: str | None,
     end_value: str | None,
-) -> tuple[date, date]:
-    start = _parse_date(start_value) if start_value else default_start
-    end = _parse_date(end_value) if end_value else default_end
+    *,
+    current_time: datetime | None = None,
+) -> tuple[date, date, Settings, TushareFetcher | None]:
+    start = _parse_date(start_value) if start_value else settings.initial_backfill_date
+    fetcher: TushareFetcher | None = None
+    if end_value:
+        end = _parse_date(end_value)
+    elif settings.final_backfill_date is not None:
+        end = settings.final_backfill_date
+    else:
+        fetcher = TushareFetcher.from_settings(settings)
+        resolved_time = current_time or datetime.now(ZoneInfo("Asia/Shanghai"))
+        as_of_date = resolved_time.astimezone(ZoneInfo("Asia/Shanghai")).date()
+        trading_dates = fetcher.fetch_open_trade_dates(settings.initial_backfill_date, as_of_date)
+        end = latest_available_trading_date(trading_dates, resolved_time)
     if start > end:
         raise typer.BadParameter("start date must not exceed end date")
-    return start, end
+    resolved_settings = settings.model_copy(update={"final_backfill_date": end})
+    return start, end, resolved_settings, fetcher
 
 
 def _parse_date(value: str) -> date:

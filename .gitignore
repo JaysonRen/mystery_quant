@@ -226,3 +226,4 @@ __marimo__/
 !/tests/test_platform_dataset_labels.py
 !/tests/test_platform_features.py
 !/tests/test_dataset_csv_lifecycle.py
+!/tests/test_model_workflows.py

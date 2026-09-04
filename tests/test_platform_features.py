@@ -205,6 +205,15 @@ def test_feature_calculation_does_not_change_when_future_rows_are_added() -> Non
     pd.testing.assert_frame_equal(short_result, full_result)
 
 
+def test_features_fall_back_to_daily_pre_close_for_limit_availability() -> None:
+    source, eligible, _ = _build_sources()
+    source.stock_limit.loc[:, "pre_close"] = np.nan
+
+    result = build_signal_features(source, eligible)
+
+    assert result["has_limit_price"].eq(1.0).all()
+
+
 def test_rolling_return_and_volatility_use_adjusted_close() -> None:
     source, eligible, signal_date = _build_sources()
     source.adj_factor.loc[

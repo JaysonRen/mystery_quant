@@ -6,7 +6,8 @@ dataset_batch_size: 20
 model_output_dir: outputs/models
 prediction_output_dir: outputs/predictions
 initial_backfill_date: 2016-01-01
-final_backfill_date: 2026-08-21
+# 留空时按北京时间 20 点数据可用规则解析 SSE 目标交易日
+final_backfill_date:
 request_timeout_seconds: 30
 max_retries: 3
 backoff_base_seconds: 1

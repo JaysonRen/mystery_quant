@@ -39,7 +39,7 @@ def test_platform_run_command_is_registered() -> None:
     assert "--preflight" in output
 
 
-def test_root_help_only_exposes_platform_and_data_commands() -> None:
+def test_root_help_exposes_independent_dataset_and_model_commands() -> None:
     result = CliRunner().invoke(app, ["--help"])
 
     assert result.exit_code == 0, result.stdout
@@ -47,7 +47,15 @@ def test_root_help_only_exposes_platform_and_data_commands() -> None:
     assert " run " in output
     assert " data " in output
     assert " dataset " in output
-    assert " model " not in output
+    assert " model " in output
+
+
+def test_model_commands_are_registered() -> None:
+    runner = CliRunner()
+
+    for command in ("train", "predict"):
+        result = runner.invoke(app, ["model", command, "--help"])
+        assert result.exit_code == 0, result.stdout
 
 
 def test_platform_run_renders_success_and_passes_public_options(

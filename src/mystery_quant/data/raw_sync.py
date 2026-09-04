@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from functools import partial
 from time import sleep
 from zoneinfo import ZoneInfo
@@ -69,6 +69,7 @@ from mystery_quant.data.storage import (
     write_checkpoint,
 )
 from mystery_quant.data.sync_audit import SyncRunAudit, SyncRunStats
+from mystery_quant.utils.trading_calendar import latest_available_trading_date
 
 STOCK_BASIC_LIST_STATUSES = ("L", "D", "P")
 
@@ -694,6 +695,7 @@ class RawHistorySynchronizer:
     ) -> RawHistoryResult:
         """Synchronize stock-basic and all date endpoints in fixed order."""
         _validate_range(start_date, end_date)
+        snapshot_date = self._snapshot_date(end_date)
         if progress_callback is not None:
             self.synchronizer.progress_callback = progress_callback
         if preflight:
@@ -701,6 +703,7 @@ class RawHistorySynchronizer:
                 start_date,
                 end_date,
                 resume=resume,
+                snapshot_date=snapshot_date,
                 callback=preflight_callback,
             )
             failed_datasets = tuple(probe.dataset for probe in probes if probe.status == "failed")
@@ -712,7 +715,7 @@ class RawHistorySynchronizer:
                 STOCK_BASIC_PAGE_SIZE,
                 self.fetcher.fetch_stock_basic,
             ),
-            self.synchronizer.settings.final_backfill_date,
+            snapshot_date,
             resume=resume,
             refresh=refresh_stock_basic,
         )
@@ -737,13 +740,20 @@ class RawHistorySynchronizer:
         preflight_callback: PreflightCallback | None = None,
         plan_callback: Callable[[RawLatestPlan], None] | None = None,
         as_of_date: date | None = None,
+        as_of_time: datetime | None = None,
     ) -> RawLatestResult:
-        """Synchronize only unconfirmed raw partitions through the latest SSE trading day."""
-        today = as_of_date or self.synchronizer._now().date()
+        """Synchronize unconfirmed partitions through the latest published trading day."""
+        current_time = self._resolve_current_time(as_of_date, as_of_time)
         trading_dates = self.fetcher.fetch_open_trade_dates(
-            self.synchronizer.settings.initial_backfill_date, today
+            self.synchronizer.settings.initial_backfill_date,
+            current_time.astimezone(ZoneInfo("Asia/Shanghai")).date(),
         )
-        plan = self._build_latest_plan(trading_dates)
+        configured_end = self.synchronizer.settings.final_backfill_date
+        target_date = configured_end or latest_available_trading_date(trading_dates, current_time)
+        target_dates = tuple(value for value in trading_dates if value <= target_date)
+        if not target_dates:
+            raise ValueError("no trading dates are available through the target date")
+        plan = self._build_latest_plan(target_dates, target_date)
         if plan_callback is not None:
             plan_callback(plan)
         if preflight:
@@ -751,6 +761,7 @@ class RawHistorySynchronizer:
                 self.synchronizer.settings.initial_backfill_date,
                 plan.target_date,
                 resume=resume,
+                snapshot_date=target_date,
                 callback=preflight_callback,
             )
             failed_datasets = tuple(probe.dataset for probe in probes if probe.status == "failed")
@@ -763,7 +774,7 @@ class RawHistorySynchronizer:
                 STOCK_BASIC_PAGE_SIZE,
                 self.fetcher.fetch_stock_basic,
             ),
-            self.synchronizer.settings.final_backfill_date,
+            target_date,
             resume=resume,
         )
         results = [snapshot]
@@ -784,12 +795,35 @@ class RawHistorySynchronizer:
         )
         return RawLatestResult(status, plan, tuple(results))
 
-    def _build_latest_plan(self, trading_dates: tuple[date, ...]) -> RawLatestPlan:
+    def _build_latest_plan(
+        self,
+        trading_dates: tuple[date, ...],
+        target_date: date | None = None,
+    ) -> RawLatestPlan:
         missing_partitions = tuple(
             (endpoint.dataset, self._missing_dates(endpoint.dataset, trading_dates))
             for endpoint in build_date_endpoints(self.fetcher)
         )
-        return RawLatestPlan(trading_dates[-1], missing_partitions)
+        return RawLatestPlan(target_date or trading_dates[-1], missing_partitions)
+
+    def _resolve_current_time(
+        self,
+        as_of_date: date | None,
+        as_of_time: datetime | None,
+    ) -> datetime:
+        if as_of_date is not None and as_of_time is not None:
+            raise ValueError("as_of_date and as_of_time cannot both be provided")
+        if as_of_time is not None:
+            if as_of_time.tzinfo is None or as_of_time.utcoffset() is None:
+                raise ValueError("current time must be timezone-aware")
+            return as_of_time
+        if as_of_date is not None:
+            return datetime.combine(
+                as_of_date,
+                time.max,
+                tzinfo=ZoneInfo("Asia/Shanghai"),
+            )
+        return self.synchronizer._now()
 
     def _missing_dates(self, dataset: str, trading_dates: tuple[date, ...]) -> tuple[date, ...]:
         self.synchronizer.storage.initialize()
@@ -808,6 +842,7 @@ class RawHistorySynchronizer:
         end_date: date,
         *,
         resume: bool = True,
+        snapshot_date: date | None = None,
         callback: PreflightCallback | None = None,
     ) -> tuple[RawPreflightResult, ...]:
         """Probe each raw interface once without writing storage state.
@@ -816,6 +851,8 @@ class RawHistorySynchronizer:
             start_date: First historical date used to choose a probe position.
             end_date: Last historical date used to choose a probe position.
             resume: Whether the existing checkpoint chooses the probe position.
+            snapshot_date: Resolved stock-basic snapshot date, if different from
+                the requested date range end.
             callback: Optional callback for redacted per-interface results.
 
         Returns:
@@ -825,6 +862,11 @@ class RawHistorySynchronizer:
             DataError: If the local checkpoint cannot be read.
         """
         _validate_range(start_date, end_date)
+        effective_snapshot_date = snapshot_date
+        if effective_snapshot_date is None:
+            effective_snapshot_date = self.synchronizer.settings.final_backfill_date
+        if effective_snapshot_date is None:
+            effective_snapshot_date = end_date
         snapshot = SnapshotEndpoint(
             STOCK_BASIC_DATASET,
             STOCK_BASIC_PAGE_SIZE,
@@ -837,7 +879,7 @@ class RawHistorySynchronizer:
             try:
                 frame = snapshot.fetch_page(
                     StockBasicRequest(
-                        self.synchronizer.settings.final_backfill_date,
+                        effective_snapshot_date,
                         list_status,
                         0,
                         snapshot.page_size,
@@ -895,6 +937,10 @@ class RawHistorySynchronizer:
             if callback is not None:
                 callback(result)
         return tuple(results)
+
+    def _snapshot_date(self, end_date: date) -> date:
+        configured = self.synchronizer.settings.final_backfill_date
+        return configured if configured is not None else end_date
 
     def _probe_position(
         self, dataset: str, start_date: date, end_date: date, resume: bool

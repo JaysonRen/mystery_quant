@@ -25,6 +25,7 @@ from mystery_quant.dataset.artifacts import DatasetArtifactStore
 from mystery_quant.dataset.workflow import DatasetBuildError, LimitUpDatasetWorkflow
 from mystery_quant.selection.dataset_contract import (
     DAILY_COLUMNS,
+    DATASET_CONTRACT_REVISION,
     HISTORY_COLUMNS,
     LABEL_COLUMNS,
 )
@@ -180,13 +181,18 @@ def _build_frames(dates: list[date]) -> dict[str, pd.DataFrame]:
     }
 
 
-def _workflow(tmp_path: Path, repository: FakeRepository) -> LimitUpDatasetWorkflow:
+def _workflow(
+    tmp_path: Path,
+    repository: FakeRepository,
+    *,
+    final_backfill_date: date | None = date(2025, 1, 1),
+) -> LimitUpDatasetWorkflow:
     settings = Settings(
         _env_file=None,
         dataset_output_dir=tmp_path / "datasets",
         dataset_batch_size=64,
         initial_backfill_date=repository.dates[0],
-        final_backfill_date=date(2025, 1, 1),
+        final_backfill_date=final_backfill_date,
     )
     return LimitUpDatasetWorkflow(repository, settings)
 
@@ -203,12 +209,20 @@ def test_full_build_writes_contract_and_state(tmp_path: Path) -> None:
     assert result.daily_rows == len(_CODES)
 
     state = json.loads(result.state_path.read_text(encoding="utf-8"))
+    assert state["contract_revision"] == DATASET_CONTRACT_REVISION == 2
     assert state["history_rows"] == result.history_rows
     assert state["daily_rows"] == result.daily_rows
     assert state["history_columns"] == list(HISTORY_COLUMNS)
     assert state["daily_columns"] == list(DAILY_COLUMNS)
     assert state["artifacts"]["history"]["size"] == result.history_path.stat().st_size
     assert state["artifacts"]["daily"]["size"] == result.daily_path.stat().st_size
+    assert len(state["complete_label_dates"]) == len(repository.dates) - 1
+    assert (
+        sum(item["history_rows"] for item in state["date_statistics"].values())
+        == result.history_rows
+    )
+    assert state["source_partition_fingerprints"]
+    assert len(state["dataset_fingerprint"]) == 64
     assert (
         DatasetArtifactStore(result.history_path.parent).validate().history_rows
         == result.history_rows
@@ -244,6 +258,35 @@ def test_missing_raw_fields_progresses_with_unknown_labels(tmp_path: Path) -> No
     assert result.history_rows == 0
     assert result.daily_rows == len(_CODES)
     assert pd.read_csv(result.daily_path)["close"].isna().all()
+
+
+def test_partially_labelled_date_is_excluded_from_complete_dates(tmp_path: Path) -> None:
+    repository = FakeRepository(days=64)
+    final_date = repository.dates[-1]
+    daily = repository.frames[STOCK_DAILY_DATASET]
+    mask = daily["trade_date"].eq(final_date) & daily["ts_code"].eq(_CODES[0])
+    repository.frames[STOCK_DAILY_DATASET] = daily.loc[~mask].copy()
+
+    result = _workflow(tmp_path, repository).build(fresh=True)
+
+    state = json.loads(result.state_path.read_text(encoding="utf-8"))
+    incomplete_signal = repository.dates[-2].isoformat()
+    assert incomplete_signal not in state["complete_label_dates"]
+    assert state["date_statistics"][incomplete_signal]["eligible_rows"] == len(_CODES)
+    assert state["date_statistics"][incomplete_signal]["complete_label_rows"] == 1
+    assert state["date_statistics"][incomplete_signal]["history_rows"] == 0
+    history = pd.read_csv(result.history_path)
+    assert incomplete_signal not in set(history["signal_date"])
+
+
+def test_default_signal_range_uses_latest_available_raw_trading_date(tmp_path: Path) -> None:
+    repository = FakeRepository()
+
+    result = _workflow(tmp_path, repository, final_backfill_date=None).build(fresh=True)
+
+    assert result.latest_daily_date == repository.dates[-1]
+    assert set(pd.read_csv(result.daily_path)["signal_date"]) == {repository.dates[-1].isoformat()}
+    assert result.history_rows == (len(repository.dates) - 1) * len(_CODES)
 
 
 @pytest.mark.parametrize("failure", ["append", "daily", "state"])
@@ -327,6 +370,49 @@ def test_internal_processed_date_gap_forces_full_rebuild(tmp_path: Path) -> None
         "processed_signal_dates"
     ]
     assert len(processed_dates) == len(repository.dates)
+
+
+def test_changed_historical_source_partition_set_forces_full_rebuild(tmp_path: Path) -> None:
+    repository = FakeRepository()
+    workflow = _workflow(tmp_path, repository)
+    workflow.build(fresh=True)
+    original = repository.get_partition_dates
+
+    def changed_partitions(
+        dataset: str,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> tuple[date, ...]:
+        values = original(dataset, start_date, end_date)
+        if dataset == STOCK_LIMIT_DATASET:
+            return values[1:]
+        return values
+
+    repository.get_partition_dates = changed_partitions  # type: ignore[method-assign]
+
+    result = workflow.build()
+
+    assert result.mode == "full"
+
+
+def test_incremental_startup_does_not_deep_scan_history(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository = FakeRepository()
+    workflow = _workflow(tmp_path, repository)
+    workflow.build(fresh=True)
+    repository.append_day()
+
+    def reject_deep_validation(*args: object, **kwargs: object) -> object:
+        del args, kwargs
+        raise AssertionError("incremental startup must not deep-scan history")
+
+    monkeypatch.setattr(DatasetArtifactStore, "validate", reject_deep_validation)
+
+    result = workflow.build()
+
+    assert result.mode == "incremental"
 
 
 def test_empty_raw_database_still_writes_valid_empty_artifacts(tmp_path: Path) -> None:

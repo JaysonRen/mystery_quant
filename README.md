@@ -1,6 +1,6 @@
 # mystery_quant
 
-面向 A 股量化研究的个人平台。目标日流程为：数据库拉取 -> CSV 数据集 -> 模型训练或预测 -> 交易策略 -> 回测。当前平台入口只接入数据库阶段；旧涨停数据集、模型和研究链路已经归档并清场，新链路尚未接入。
+面向 A 股量化研究的个人平台。目标日流程为：数据库拉取 -> CSV 数据集 -> 模型训练或预测 -> 交易策略 -> 回测。当前平台入口只接入数据库阶段；第二阶段数据集和模型已提供独立命令，但尚未接入根级 `run`。
 
 ## 平台入口
 
@@ -12,9 +12,9 @@ uv run --no-sync mystery-quant run --request-interval 0.75
 uv run --no-sync mystery-quant run --no-preflight
 ```
 
-活动库不存在，或 raw-only schema 合法但没有 raw 行、成功分区观测和可恢复 checkpoint 时，入口从配置起始日全量同步至运行日以前最近的 SSE 交易日，在临时 DuckDB 校验后原子安装。已有可复用状态时，只检查交易日历和分区观测并补缺失分区。schema 不兼容时非破坏性失败，不自动覆盖活动库。
+活动库不存在，或 raw-only schema 合法但没有 raw 行、成功分区观测和可恢复 checkpoint 时，入口从配置起始日全量同步至北京时间数据可用日，在临时 DuckDB 校验后原子安装。交易日当天严格晚于 `20:00:00` 才使用当天，20 点前使用上一交易日；周末或节假日使用最近交易日。已有可复用状态时，只检查该范围内的交易日历和分区观测并补缺失分区。schema 不兼容时非破坏性失败，不自动覆盖活动库。
 
-后续阶段按以下顺序开发，但本次尚未接入：CSV 数据集无文件时全量制作、有兼容文件时按新交易日追加；模型在交易日只用已有权重预测，在非交易日训练并保存权重，最新 60 个标签完整交易日固定作为唯一验证集，更早数据全部用于训练。交易日缺少权重时失败，不临时训练。交易策略和回测暂不做实现或详细设计。
+独立第二阶段按以下合同运行，但尚未接入根级入口：CSV 数据集无文件时全量制作、有兼容 revision 2 文件时按新交易日追加；模型训练固定使用最新 60 个全市场标签完整交易日验证，预测只加载已有权重。交易策略和回测暂不做实现或详细设计。
 
 ## 当前范围
 
@@ -22,7 +22,7 @@ uv run --no-sync mystery-quant run --no-preflight
 
 | 层 | 表 | 说明 |
 | --- | --- | --- |
-| raw | `stock_basic` | `snapshot_date=20260821` 的一次股票基础信息快照 |
+| raw | `stock_basic` | 北京时间数据可用日的一次股票基础信息快照 |
 | raw | `stock_daily` | 日线源数据 |
 | raw | `stock_daily_basic` | 每日基本指标源数据 |
 | raw | `stock_adj_factor` | 每日复权因子源数据 |
@@ -38,7 +38,7 @@ raw 表只保留接口显式请求的源字段和组成主键所需的键。股�
 
 ## 独立数据命令
 
-`sync-daily-all` 是保留兼容的 raw-only 增量同步入口，按 SSE 交易日补齐从配置起始日至运行日的缺失分区：
+`sync-daily-all` 是保留兼容的 raw-only 增量同步入口，按 SSE 交易日补齐从配置起始日至北京时间数据可用日的缺失分区：
 
 ```text
 uv run --no-sync mystery-quant data sync-daily-all
@@ -49,7 +49,7 @@ uv run --no-sync mystery-quant data sync-daily-all --request-interval 0.75
 
 同步器按自然日请求各接口。空响应、空字段和覆盖不完整只记录观测，推进 checkpoint，不阻断运行；接口没有数据的日期不生成伪造行，并记录该接口首次取得非空数据的日期。无法组成主键的行丢弃且不伪造键，其余合法行照常写入。接口明确失败且重试耗尽、响应类型错误或分页协议无法继续时，记录当前请求失败并保留已写入分页，然后继续后续日期或后续接口，避免在同一节点死循环。完整页继续请求，只有明确允许短页终止的端点才能结束；供应商忽略游标导致重复页时记录 `pagination_failure`。每次供应商调用（包括空响应、异常和重试）都执行请求间隔，HTTP 请求期间不持有 DuckDB 连接或写锁。
 
-`stock_basic` 不伪造历史状态，只在 `20260821` 请求一次并写入 `raw.stock_basic`。其他日期型接口从可请求的最早日期开始，直到结束日期。
+`stock_basic` 不伪造历史状态，只在解析后的数据可用日请求一次并写入 `raw.stock_basic`。其他日期型接口从可请求的最早日期开始，直到同一目标日；显式结束日期优先于自动时间判断。
 
 ## Readiness
 
@@ -69,7 +69,13 @@ readiness 只把 `meta.sync_run` 中明确失败的接口运行列为错误。�
 
 旧 `limit_up_v1/v2`、审计、研究、数据集、权重和预测产物已经永久删除，不再提供旧 CLI。实验过程、失败原因和关键指标固化在 `docs/archive/limit-up-experiment-history.md`。
 
-新链路计划使用固定 63 个 `t` 日特征、五级 LambdaRank 标签和单一 LightGBM 配方。收盘输出 Top50 候选，未来取得真实 `t+1` 开盘数据后再按 3% 上限、停牌和可成交性门控至最多 Top10；当前不实现实时开盘门控、交易策略或回测。完整开发合同见 `docs/platform-dataset-model-development-plan.md`。在离线验收和独立接入任务完成前，根级 `run` 仍只执行数据库阶段。
+新链路使用固定 63 个 `t` 日特征、五级 LambdaRank 标签和单一 LightGBM 配方。收盘输出 Top50 候选，未来取得真实 `t+1` 开盘数据后再按 3% 上限、停牌和可成交性门控至最多 Top10；当前不实现实时开盘门控、交易策略或回测。完整合同见 `docs/platform-dataset-model-development-plan.md`。根级 `run` 仍只执行数据库阶段。
+
+```text
+uv run --no-sync mystery-quant dataset build
+uv run --no-sync mystery-quant model train
+uv run --no-sync mystery-quant model predict
+```
 
 ## 配置与开发
 
@@ -77,8 +83,8 @@ readiness 只把 `meta.sync_run` 中明确失败的接口运行列为错误。�
 - 真实密钥：根目录 `.env`，不写入代码、配置、日志或测试
 - 密钥模板：`.env.example`
 - 项目外备份目录：`.env` 中的 `MQ_BACKUP_DIR`
-- 规划中的数据集输出目录：`config/settings.yaml` 中的 `dataset_output_dir`
-- 规划中的模型与预测输出目录：`config/settings.yaml` 中的 `model_output_dir`、`prediction_output_dir`
+- 数据集输出目录：`config/settings.yaml` 中的 `dataset_output_dir`
+- 模型与预测输出目录：`config/settings.yaml` 中的 `model_output_dir`、`prediction_output_dir`
 - 依赖管理：`uv`
 
 ```text

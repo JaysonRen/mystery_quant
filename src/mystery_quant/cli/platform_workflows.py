@@ -13,6 +13,7 @@ from mystery_quant.cli.presentation import (
     echo_platform_failure,
     echo_platform_result,
     echo_preflight,
+    echo_progress,
 )
 from mystery_quant.config import Settings, get_settings
 from mystery_quant.data.exceptions import DataError
@@ -35,6 +36,8 @@ def register_platform_workflow_command(root_app: typer.Typer) -> None:
             result = DailyPlatformWorkflow(
                 settings,
                 progress_callback=reporter,
+                model_progress_callback=echo_progress,
+                show_progress=True,
                 today=lambda: run_date,
             ).run(
                 preflight=preflight,

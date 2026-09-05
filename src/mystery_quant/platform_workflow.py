@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time
-from typing import Literal
+from typing import Literal, Protocol
 from zoneinfo import ZoneInfo
 
 from mystery_quant.config import Settings
 from mystery_quant.constants import STATUS_SUCCEEDED
+from mystery_quant.data.exceptions import DataError
 from mystery_quant.data.fetcher import TushareFetcher
 from mystery_quant.data.raw_sync import (
     PreflightCallback,
@@ -19,11 +20,37 @@ from mystery_quant.data.raw_sync import (
     RawSynchronizer,
 )
 from mystery_quant.data.rebuild import RawDatabaseRebuilder
+from mystery_quant.data.repository import DuckDBRepository
 from mystery_quant.data.storage import DuckDBStorage
+from mystery_quant.dataset.workflow import DatasetBuildResult, DatasetMode, LimitUpDatasetWorkflow
+from mystery_quant.model.contract import ModelMode, ModelPredictionResult, ModelTrainResult
+from mystery_quant.model.workflow import LimitUpModelPredictor, LimitUpModelTrainer
 from mystery_quant.utils.trading_calendar import latest_available_trading_date
 
 PlatformDataMode = Literal["initialized", "incremental"]
 PlanCallback = Callable[[RawLatestPlan], None]
+ModelProgressCallback = Callable[[str], None]
+
+
+class DatasetWorkflow(Protocol):
+    """Minimal dataset interface used by the platform orchestrator."""
+
+    def build(self, *, fresh: bool = False) -> DatasetBuildResult:
+        """Build or incrementally update the platform CSV artifacts."""
+
+
+class ModelTrainerWorkflow(Protocol):
+    """Minimal training interface used by the platform orchestrator."""
+
+    def train(self, *, show_progress: bool = True) -> ModelTrainResult:
+        """Train or reuse the current model without optimization."""
+
+
+class ModelPredictorWorkflow(Protocol):
+    """Minimal prediction interface used by the platform orchestrator."""
+
+    def predict(self) -> ModelPredictionResult:
+        """Generate the close-time candidate list."""
 
 
 @dataclass(frozen=True)
@@ -37,10 +64,29 @@ class PlatformRunResult:
     missing_partitions: int | None = None
     failed_datasets: tuple[str, ...] = ()
     error_type: str | None = None
+    dataset_mode: DatasetMode | None = None
+    model_mode: ModelMode | None = None
+    model_run_id: str | None = None
+    prediction_candidates: int | None = None
+    model_validation: Mapping[str, object] | None = None
+    failed_stage: Literal["data", "dataset", "model"] | None = None
+
+
+class PlatformWorkflowError(DataError):
+    """Identify the failed platform stage while keeping its details private."""
+
+    def __init__(
+        self,
+        stage: Literal["dataset", "model"],
+        result: PlatformRunResult,
+    ) -> None:
+        super().__init__(f"platform {stage} stage failed")
+        self.stage = stage
+        self.result = replace(result, failed_stage=stage)
 
 
 class DailyPlatformWorkflow:
-    """Run the data stage once, choosing safe initialization or incremental sync."""
+    """Run the implemented data, dataset, and model stages once in order."""
 
     def __init__(
         self,
@@ -49,6 +95,11 @@ class DailyPlatformWorkflow:
         fetcher: TushareFetcher | None = None,
         storage: DuckDBStorage | None = None,
         progress_callback: ProgressCallback | None = None,
+        dataset_workflow: DatasetWorkflow | None = None,
+        trainer: ModelTrainerWorkflow | None = None,
+        predictor: ModelPredictorWorkflow | None = None,
+        model_progress_callback: ModelProgressCallback | None = None,
+        show_progress: bool = True,
         today: Callable[[], date] | None = None,
         now: Callable[[], datetime] | None = None,
     ) -> None:
@@ -56,6 +107,11 @@ class DailyPlatformWorkflow:
         self.storage = storage or DuckDBStorage.from_settings(settings)
         self._fetcher = fetcher
         self.progress_callback = progress_callback
+        self._dataset_workflow = dataset_workflow
+        self._trainer = trainer
+        self._predictor = predictor
+        self.model_progress_callback = model_progress_callback
+        self.show_progress = show_progress
         if today is not None and now is not None:
             raise ValueError("today and now cannot both be provided")
         if now is not None:
@@ -76,7 +132,7 @@ class DailyPlatformWorkflow:
         preflight_callback: PreflightCallback | None = None,
         plan_callback: PlanCallback | None = None,
     ) -> PlatformRunResult:
-        """Execute only the platform data stage for the current local date.
+        """Execute the data, dataset, and model stages for the current local date.
 
         Args:
             preflight: Probe each raw interface before writing business data.
@@ -84,7 +140,7 @@ class DailyPlatformWorkflow:
             plan_callback: Optional renderer for an incremental synchronization plan.
 
         Returns:
-            Initialization or incremental synchronization outcome.
+            Aggregate outcome for every completed platform stage.
 
         Raises:
             DataError: If schema validation, supplier access, or synchronization fails.
@@ -95,19 +151,70 @@ class DailyPlatformWorkflow:
             raise ValueError("current time must be timezone-aware")
         run_date = current_time.astimezone(ZoneInfo("Asia/Shanghai")).date()
         if self.storage.has_raw_sync_state():
-            return self._run_incremental(
+            data_result = self._run_incremental(
                 run_date,
                 current_time,
                 preflight=preflight,
                 preflight_callback=preflight_callback,
                 plan_callback=plan_callback,
             )
-        return self._run_initialization(
-            run_date,
-            current_time,
-            preflight=preflight,
-            preflight_callback=preflight_callback,
+        else:
+            data_result = self._run_initialization(
+                run_date,
+                current_time,
+                preflight=preflight,
+                preflight_callback=preflight_callback,
+            )
+        if data_result.status != STATUS_SUCCEEDED:
+            return replace(data_result, failed_stage="data")
+        return self._run_downstream(data_result)
+
+    def _run_downstream(self, data_result: PlatformRunResult) -> PlatformRunResult:
+        try:
+            dataset = self._get_dataset_workflow().build()
+        except (DataError, OSError, ValueError) as exc:
+            raise PlatformWorkflowError("dataset", data_result) from exc
+        with_dataset = replace(data_result, dataset_mode=dataset.mode)
+        try:
+            if data_result.target_date == data_result.run_date:
+                prediction = self._get_predictor().predict()
+                return replace(
+                    with_dataset,
+                    model_mode=prediction.mode,
+                    model_run_id=prediction.run_id,
+                    prediction_candidates=prediction.candidates,
+                )
+            training = self._get_trainer().train(show_progress=self.show_progress)
+        except (DataError, OSError, ValueError) as exc:
+            raise PlatformWorkflowError("model", with_dataset) from exc
+        return replace(
+            with_dataset,
+            model_mode=training.mode,
+            model_run_id=training.run_id,
+            model_validation=training.validation,
         )
+
+    def _get_dataset_workflow(self) -> DatasetWorkflow:
+        if self._dataset_workflow is None:
+            self._dataset_workflow = LimitUpDatasetWorkflow(
+                DuckDBRepository(self.storage),
+                self.settings,
+                show_progress=self.show_progress,
+            )
+        return self._dataset_workflow
+
+    def _get_trainer(self) -> ModelTrainerWorkflow:
+        if self._trainer is None:
+            self._trainer = LimitUpModelTrainer(
+                self.settings,
+                progress_callback=self.model_progress_callback,
+            )
+        return self._trainer
+
+    def _get_predictor(self) -> ModelPredictorWorkflow:
+        if self._predictor is None:
+            self._predictor = LimitUpModelPredictor(self.settings)
+        return self._predictor
 
     def _run_initialization(
         self,

@@ -3,16 +3,28 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import Final
 
 import numpy as np
 import pandas as pd
 
-from mystery_quant.model.contract import RANDOM_BASELINE_SEED
+from mystery_quant.model.contract import (
+    BOOTSTRAP_SAMPLES,
+    BOOTSTRAP_SEED,
+    RANDOM_BASELINE_SEED,
+)
 from mystery_quant.selection.dataset_contract import LABEL_GAIN
 
+_NDCG_LIMITS: Final[tuple[int, ...]] = (1, 3, 10, 50)
 
-def evaluate_rankings(frame: pd.DataFrame, scores: Iterable[float]) -> dict[str, object]:
-    """Evaluate model scores and the fixed equal-size random baseline by signal date."""
+
+def evaluate_rankings(
+    frame: pd.DataFrame,
+    scores: Iterable[float],
+    *,
+    include_diagnostics: bool = True,
+) -> dict[str, object]:
+    """Evaluate scores, optionally adding final-report diagnostics."""
     evaluated = frame.copy()
     score_values = np.asarray(tuple(scores), dtype="float64")
     if len(evaluated.index) != len(score_values):
@@ -27,8 +39,23 @@ def evaluate_rankings(frame: pd.DataFrame, scores: Iterable[float]) -> dict[str,
         kind="mergesort",
     )
     model = _ranking_summary(ranked)
-    random = _random_summary(evaluated)
-    return {"model": model, "random_baseline": random, "random_seed": RANDOM_BASELINE_SEED}
+    daily = _daily_summaries(ranked)
+    report: dict[str, object] = {
+        "model": model,
+        "daily": daily,
+    }
+    if include_diagnostics:
+        report.update(
+            {
+                "random_baseline": _random_summary(evaluated),
+                "exact_random_baseline": _exact_random_summary(ranked),
+                "confidence_intervals": _confidence_intervals(daily),
+                "random_seed": RANDOM_BASELINE_SEED,
+                "bootstrap_seed": BOOTSTRAP_SEED,
+                "bootstrap_samples": BOOTSTRAP_SAMPLES,
+            }
+        )
+    return report
 
 
 def stable_top(frame: pd.DataFrame, limit: int) -> pd.DataFrame:
@@ -60,8 +87,20 @@ def _ranking_summary(ranked: pd.DataFrame) -> dict[str, object]:
     summary["top50_hits"] = top50_hits
     summary["positive_candidates"] = positives
     summary["ndcg"] = _mean_ndcg(ranked)
+    summary["ndcg_days"] = int(day_count)
+    summary["ndcg_candidates"] = len(ranked.index)
+    summary["ndcg_relevant_candidates"] = int(
+        pd.to_numeric(ranked["target_relevance"], errors="raise").gt(0).sum()
+    )
+    for limit in _NDCG_LIMITS:
+        summary[f"ndcg_at_{limit}"] = _mean_ndcg(ranked, limit)
 
     top10 = ranked.groupby("signal_date", sort=False).head(10)
+    top10_relevance = pd.to_numeric(top10["target_relevance"], errors="raise").astype(int)
+    top10_counts = top10_relevance.value_counts().reindex(range(len(LABEL_GAIN)), fill_value=0)
+    summary["top10_label_distribution"] = {
+        str(label): int(count) for label, count in top10_counts.items()
+    }
     hit_rows = top10.assign(_hit=_as_boolean(top10["target_effective_limit_up"]))
     hit_days = int(hit_rows.groupby("signal_date", sort=False)["_hit"].any().sum())
     summary["top10_hit_day_ratio"] = _ratio(hit_days, day_count)
@@ -87,17 +126,18 @@ def _random_summary(frame: pd.DataFrame) -> dict[str, object]:
     return _ranking_summary(ranked)
 
 
-def _mean_ndcg(frame: pd.DataFrame) -> float:
-    values = [_ndcg(group) for _, group in frame.groupby("signal_date", sort=False)]
+def _mean_ndcg(frame: pd.DataFrame, limit: int | None = None) -> float:
+    values = [_ndcg(group, limit) for _, group in frame.groupby("signal_date", sort=False)]
     return float(np.mean(values)) if values else 0.0
 
 
-def _ndcg(group: pd.DataFrame) -> float:
+def _ndcg(group: pd.DataFrame, limit: int | None = None) -> float:
     relevance = pd.to_numeric(group["target_relevance"], errors="raise").astype(int)
     gains = np.asarray([LABEL_GAIN[value] for value in relevance], dtype="float64")
-    discounts = 1.0 / np.log2(np.arange(len(gains), dtype="float64") + 2.0)
-    actual = float(np.sum(gains * discounts))
-    ideal = float(np.sum(np.sort(gains)[::-1] * discounts))
+    size = len(gains) if limit is None else min(limit, len(gains))
+    discounts = 1.0 / np.log2(np.arange(size, dtype="float64") + 2.0)
+    actual = float(np.sum(gains[:size] * discounts))
+    ideal = float(np.sum(np.sort(gains)[::-1][:size] * discounts))
     return actual / ideal if ideal > 0 else 0.0
 
 
@@ -125,8 +165,129 @@ def _opening_gate_summary(top50: pd.DataFrame, day_count: int) -> dict[str, obje
     }
 
 
+def _daily_summaries(ranked: pd.DataFrame) -> list[dict[str, object]]:
+    daily: list[dict[str, object]] = []
+    for signal_date, group in ranked.groupby("signal_date", sort=True):
+        positives = int(_as_boolean(group["target_effective_limit_up"]).sum())
+        top10 = group.head(10)
+        top50 = group.head(50)
+        gate = top50.loc[_as_boolean(top50["target_open_eligible"])].head(10)
+        top10_hits = int(_as_boolean(top10["target_effective_limit_up"]).sum())
+        top50_hits = int(_as_boolean(top50["target_effective_limit_up"]).sum())
+        gate_hits = int(_as_boolean(gate["target_close_sealed"]).sum())
+        item: dict[str, object] = {
+            "signal_date": str(signal_date),
+            "candidates": len(group.index),
+            "positive_candidates": positives,
+            "top50_recall": _ratio(top50_hits, positives),
+            "top50_hits": top50_hits,
+            "top10_hit_day": int(top10_hits > 0),
+            "opening_gate_precision_at_10": _ratio(gate_hits, len(gate.index)),
+            "opening_gate_hits": gate_hits,
+            "opening_gate_candidates": len(gate.index),
+            "opening_gate_zero_selection": int(gate.empty),
+        }
+        for limit in (1, 3, 10):
+            selected = group.head(limit)
+            hits = int(_as_boolean(selected["target_effective_limit_up"]).sum())
+            item[f"precision_at_{limit}"] = _ratio(hits, len(selected.index))
+            item[f"precision_at_{limit}_hits"] = hits
+        for limit in _NDCG_LIMITS:
+            item[f"ndcg_at_{limit}"] = _ndcg(group, limit)
+        daily.append(item)
+    return daily
+
+
+def _exact_random_summary(ranked: pd.DataFrame) -> dict[str, object]:
+    expected_hits = {limit: 0.0 for limit in (1, 3, 10, 50)}
+    selected = {limit: 0 for limit in (1, 3, 10, 50)}
+    positives = 0
+    for _, group in ranked.groupby("signal_date", sort=False):
+        rows = len(group.index)
+        daily_positives = int(_as_boolean(group["target_effective_limit_up"]).sum())
+        positives += daily_positives
+        for limit in expected_hits:
+            count = min(limit, rows)
+            expected_hits[limit] += count * _ratio(daily_positives, rows)
+            selected[limit] += count
+    return {
+        "precision_at_1": expected_hits[1] / selected[1] if selected[1] else 0.0,
+        "precision_at_3": expected_hits[3] / selected[3] if selected[3] else 0.0,
+        "precision_at_10": expected_hits[10] / selected[10] if selected[10] else 0.0,
+        "top50_recall": expected_hits[50] / positives if positives else 0.0,
+    }
+
+
+def _confidence_intervals(daily: list[dict[str, object]]) -> dict[str, list[float]]:
+    return {
+        name: list(
+            bootstrap_confidence_interval(
+                [_as_float(item[name], name) for item in daily],
+                confidence=0.95,
+            )
+        )
+        for name in (
+            "precision_at_10",
+            "top50_recall",
+            "opening_gate_precision_at_10",
+            "ndcg_at_10",
+            "ndcg_at_50",
+        )
+    }
+
+
+def bootstrap_confidence_interval(
+    values: Iterable[float],
+    *,
+    confidence: float,
+) -> tuple[float, float]:
+    """Return a deterministic day-clustered percentile interval for a mean."""
+    samples = np.asarray(tuple(values), dtype="float64")
+    if samples.size == 0 or not np.isfinite(samples).all():
+        raise ValueError("bootstrap values must be finite and non-empty")
+    if not 0.0 < confidence < 1.0:
+        raise ValueError("bootstrap confidence must be between zero and one")
+    generator = np.random.default_rng(BOOTSTRAP_SEED)
+    indices = generator.integers(0, samples.size, size=(BOOTSTRAP_SAMPLES, samples.size))
+    means = samples[indices].mean(axis=1)
+    tail = (1.0 - confidence) / 2.0
+    lower, upper = np.quantile(means, (tail, 1.0 - tail))
+    return float(lower), float(upper)
+
+
+def paired_bootstrap_lower_bound(
+    candidate_daily: Iterable[dict[str, object]],
+    baseline_daily: Iterable[dict[str, object]],
+    metric: str,
+    *,
+    quantile: float = 0.10,
+) -> float:
+    """Return a deterministic one-sided lower bound for paired daily deltas."""
+    candidate = {
+        str(item["signal_date"]): _as_float(item[metric], metric) for item in candidate_daily
+    }
+    baseline = {
+        str(item["signal_date"]): _as_float(item[metric], metric) for item in baseline_daily
+    }
+    if candidate.keys() != baseline.keys() or not candidate:
+        raise ValueError("paired bootstrap dates must match and be non-empty")
+    if not 0.0 < quantile < 1.0:
+        raise ValueError("paired bootstrap quantile must be between zero and one")
+    dates = sorted(candidate)
+    deltas = np.asarray([candidate[value] - baseline[value] for value in dates])
+    generator = np.random.default_rng(BOOTSTRAP_SEED)
+    indices = generator.integers(0, len(deltas), size=(BOOTSTRAP_SAMPLES, len(deltas)))
+    return float(np.quantile(deltas[indices].mean(axis=1), quantile))
+
+
 def _ratio(numerator: int, denominator: int) -> float:
     return float(numerator / denominator) if denominator else 0.0
+
+
+def _as_float(value: object, name: str) -> float:
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        raise ValueError(f"ranking metric is invalid: {name}")
+    return float(value)
 
 
 def _as_boolean(values: pd.Series) -> pd.Series:

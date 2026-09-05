@@ -2,9 +2,9 @@
 
 ## 1. 项目边界
 
-本项目是非商用个人 A 股量化研究平台。目标主流程按固定顺序执行：数据库拉取 -> CSV 数据集 -> 模型训练或预测 -> 交易策略 -> 回测。根级 `mystery-quant run` 是每日一次性入口，由外部任务计划触发；当前只接入数据库阶段，后续阶段不得用占位调用伪装完成。
+本项目是非商用个人 A 股量化研究平台。目标主流程按固定顺序执行：数据库拉取 -> CSV 数据集 -> 模型训练或预测 -> 交易策略 -> 回测。根级 `mystery-quant run` 是每日一次性入口，由外部任务计划触发；数据库、数据集和模型阶段已经接入，策略与回测暂缓。
 
-旧 `limit_up_v1`、`limit_up_v2` 和审计研究链路已经归档并清场。历史结论保存在 `docs/archive/limit-up-experiment-history.md`；旧代码、CLI、专用文档和忽略产物不再属于架构。新 CSV 数据集和模型按 `docs/platform-dataset-model-development-plan.md` 独立提供，未接入平台主线。
+旧 `limit_up_v1`、`limit_up_v2` 和审计研究链路已经归档并清场。历史结论保存在 `docs/archive/limit-up-experiment-history.md`；旧代码、CLI、专用文档和忽略产物不再属于架构。新 CSV 数据集和模型按 `docs/platform-dataset-model-development-plan.md` 提供并接入平台主线。
 
 数据库不保存 core 业务表、申万分类、指数权重、公共备用源、字段修复结果或过滤证据。raw 数据允许空行、空字段和空分区；数据层不以业务完整性推断供应商成功，也不因空数据让同步停在一个日期或接口上循环。
 
@@ -125,7 +125,7 @@ data.pagination（原始页游标/摘要、统一证券过滤和短写提交）
 
 实现职责按边界拆分：`provider_client` 只处理供应商客户端，`source_frames` 只归一化 raw 响应；`repository_queries` 只生成参数化查询，`pagination_core` 只计算原始页游标/摘要，`sync_audit` 只负责同步审计写入。备份清单、数据库文件、锁和临时替换分别由 `backup_artifacts`、`database_files` 和 `lock_process` 承载，工作流模块不重复实现这些规则。
 
-平台数据阶段的编排为：
+平台前三阶段的编排为：
 
 ```text
 mystery-quant run
@@ -133,7 +133,10 @@ mystery-quant run
    ▼
 DailyPlatformWorkflow
    ├── 无活动库或合法空库 ──► RawDatabaseRebuilder（临时库全量构建、校验、原子安装）
-   └── 已有可复用状态 ──────► RawHistorySynchronizer.sync_latest（只补缺失分区）
+   ├── 已有可复用状态 ──────► RawHistorySynchronizer.sync_latest（只补缺失分区）
+   └── 数据成功 ────────────► LimitUpDatasetWorkflow
+                                  ├── 目标日 = 运行日 ──► LimitUpModelPredictor
+                                  └── 目标日 != 运行日 ─► LimitUpModelTrainer
 ```
 
 “可复用状态”是任一 raw 表已有业务行、存在 `rows_observed` / `empty_confirmed` 分区观测，或 checkpoint 具有成功日期/游标。判断使用 `EXISTS` 查询，不扫描完整业务表。活动库存在但 schema 不兼容时直接失败，不自动覆盖。
@@ -159,20 +162,20 @@ DailyPlatformWorkflow
 
 1. **数据库（本阶段）**：完成自动全量初始化、增量补缺和根级运行入口。
 2. **CSV 数据集（独立能力已实现）**：固定 63 特征和五级标签；无兼容数据集时流式全量制作，已有数据集时只增加新取得标签的交易日。大 CSV 使用校验后追加，内部缺口、源分区变化或契约变化使用同目录临时文件原子替换。
-3. **模型（独立能力已实现）**：使用单一固定 LightGBM LambdaRank 配方。交易日只用已有权重预测 Top50，非交易日训练并保存权重；最新 60 个全市场标签完整交易日为唯一验证集，更早数据全部训练。没有独立测试集会增加调参过拟合风险，这是已接受的个人研究约束。交易日缺少权重时明确失败，不回退到临时训练。
+3. **模型（独立能力已实现）**：普通训练沿用当前已晋级 LightGBM LambdaRank 配方；显式 `--optimize` 在外层 60 日之前用三个扩展时间折顺序比较 12 个注册配方，只允许一个内层优胜者进入外层验证。交易日只用已有权重预测 Top50，非交易日训练并保存权重。外层仍没有独立测试集，优化结果仅属研究验证。交易日缺少权重时明确失败，不回退到临时训练。
 4. **交易策略（暂缓）**：只保留流程位置，不做实现或详细设计。
 5. **回测（暂缓）**：只保留流程位置，不做实现或详细设计。
 
-当前 CLI 注册以下命令；根级 `run` 仍只编排数据库阶段：
+当前 CLI 注册以下命令；根级 `run` 编排数据库、数据集和模型阶段：
 
-- `run`：平台每日一次性入口，当前只接入数据库阶段。
+- `run`：平台每日一次性入口，上游失败停止下游；自动运行不触发受控模型优化。
 - `data sync-daily-all`：独立 raw-only 增量同步，根据 SSE 交易日历补齐从配置起点到北京时间数据可用日的缺失分区，运行前默认对 8 个 raw 接口各做一次无写入预检。
 - `data rebuild-raw`：默认从已校验备份复制活动库到临时 DuckDB，预检通过后按 checkpoint 回补；完成同步、`CHECKPOINT`、连接关闭、schema 和 WAL 校验后原子替换活动库；没有活动库时直接安装临时库。`--validate-only` 不替换活动库。
 - `data govern-stock-universe`：不访问供应商；从项目外备份复制临时库，逐表删除目标沪深 A 股之外的 raw 行，校验后原子替换。`--validate-only` 只保留候选库。
 - `data check-readiness`：只读检查显式失败运行；空数据、空库和覆盖不完整只输出提示并返回成功。
 - `data backup` / `data restore`：使用单写锁、manifest、临时文件和原子替换；备份目录默认位于用户目录，可由 `MQ_BACKUP_DIR` 指向项目外绝对路径。
 - `dataset build`：独立全量或增量生成 revision 2 CSV 数据集。
-- `model train` / `model predict`：独立训练固定 LambdaRank 模型或生成收盘 Top50；不实现实时开盘 Top10。
+- `model train` / `model predict`：独立训练当前 LambdaRank 配方或生成收盘 Top50；`model train --optimize` 执行受控时间序列调参和原子晋级，不实现实时开盘 Top10。
 
 旧数据集、模型、审计和研究命令已经删除，不保留兼容入口。第二阶段产物、训练日历和 Top50/Top10 门控合同只见 `docs/platform-dataset-model-development-plan.md`；旧实验指标只见归档，不作为新模型晋级标准。
 

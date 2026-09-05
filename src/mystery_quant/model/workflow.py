@@ -1,7 +1,8 @@
-"""Fixed model training, close-time prediction, and calendar routing."""
+"""Model training, bounded optimization, prediction, and calendar routing."""
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import tempfile
@@ -17,7 +18,11 @@ import pandas as pd
 
 from mystery_quant.config import Settings, resolve_project_path
 from mystery_quant.data.exceptions import DataError
-from mystery_quant.dataset.artifacts import DatasetArtifactPaths, DatasetArtifactStore
+from mystery_quant.dataset.artifacts import (
+    DatasetArtifactPaths,
+    DatasetArtifactStore,
+    mapping_fingerprint,
+)
 from mystery_quant.model.artifacts import (
     CurrentModel,
     ModelArtifactError,
@@ -25,21 +30,40 @@ from mystery_quant.model.artifacts import (
     ModelArtifactStore,
     write_model_json,
 )
-from mystery_quant.model.backend import LightGBMBackend, RankingBackend, RankingModel
+from mystery_quant.model.backend import (
+    LightGBMBackend,
+    RankingBackend,
+    RankingBackendError,
+    RankingModel,
+    RankingTrainingResult,
+)
 from mystery_quant.model.contract import (
+    DEFAULT_RECIPE,
     MODEL_CONTRACT_REVISION,
-    MODEL_PARAMETERS,
+    TRAINING_LOG_PERIOD,
     ModelPredictionResult,
+    ModelRecipe,
     ModelTrainResult,
     feature_contract_fingerprint,
     label_contract_fingerprint,
     parameter_fingerprint,
+    recipe_from_metadata,
 )
-from mystery_quant.model.data import PreparedModelData, prepare_model_data
-from mystery_quant.model.evaluation import evaluate_rankings, stable_top
+from mystery_quant.model.data import (
+    PreparedModelData,
+    prepare_model_data,
+    prepare_temporal_folds,
+)
+from mystery_quant.model.evaluation import (
+    evaluate_rankings,
+    paired_bootstrap_lower_bound,
+    stable_top,
+)
+from mystery_quant.model.optimization import TemporalModelOptimizer
 from mystery_quant.selection.dataset_contract import (
     DAILY_DISPLAY_COLUMNS,
     FEATURE_COLUMNS,
+    LABEL_GAIN,
 )
 
 _PREDICTION_COLUMNS = (
@@ -49,6 +73,7 @@ _PREDICTION_COLUMNS = (
     "score",
     *DAILY_DISPLAY_COLUMNS,
 )
+_PRIMARY_PROMOTION_METRIC = "opening_gate_precision_at_10"
 
 
 class ModelWorkflowError(DataError):
@@ -70,7 +95,7 @@ class PredictWorkflow(Protocol):
 
 
 class LimitUpModelTrainer:
-    """Train the fixed LambdaRank recipe from compatible dataset artifacts."""
+    """Train the active recipe or run bounded temporal optimization."""
 
     def __init__(
         self,
@@ -79,40 +104,55 @@ class LimitUpModelTrainer:
         backend: RankingBackend | None = None,
         dataset_paths: DatasetArtifactPaths | Path | None = None,
         model_paths: ModelArtifactPaths | Path | None = None,
+        progress_callback: Callable[[str], None] | None = None,
     ) -> None:
         self.settings = settings
         self.backend = backend or LightGBMBackend()
         self.dataset_paths = _dataset_paths(settings, dataset_paths)
         self.model_paths = _model_paths(settings, model_paths)
         self.store = ModelArtifactStore(self.model_paths)
+        self.progress_callback = progress_callback or (lambda message: None)
 
-    def train(self) -> ModelTrainResult:
-        """Train, validate, install, and point to one immutable model run."""
+    def train(
+        self,
+        *,
+        optimize: bool = False,
+        show_progress: bool = True,
+    ) -> ModelTrainResult:
+        """Train, validate, and optionally optimize without touching raw data."""
         snapshot = DatasetArtifactStore(self.dataset_paths).validate_fast()
         state = dict(snapshot.state)
-        fingerprints = _fingerprints(state)
-        current = self._compatible_current(fingerprints)
-        if current is not None:
-            training_dates = _metadata_dates(current.metadata, "training_dates")
-            validation_dates = _metadata_dates(current.metadata, "validation_dates")
-            return ModelTrainResult(
-                "skipped_unchanged",
-                current.run_id,
-                current.model_path,
-                current.metadata_path,
-                current.validation_path,
-                training_dates,
-                validation_dates,
-            )
+        current = self._load_current()
+        if optimize:
+            return self._optimize(state, current, show_progress=show_progress)
+
+        recipe = _current_recipe(current) if current is not None else DEFAULT_RECIPE
+        fingerprints = _fingerprints(state, recipe)
+        compatible = self._compatible_current(current, fingerprints)
+        if compatible is not None:
+            return _existing_result(compatible, recipe)
 
         prepared = prepare_model_data(self.dataset_paths, state, self.model_paths.cache)
-        model, best_iteration = self.backend.train(prepared)
+        self._report_training_start(
+            prepared,
+            recipe,
+            dataset_fingerprint=fingerprints["dataset_fingerprint"],
+        )
+        try:
+            trained = self.backend.train(prepared, recipe, show_progress=show_progress)
+        except RankingBackendError as exc:
+            raise ModelWorkflowError("model training failed") from exc
         validation_rows = prepared.read_validation_rows()
-        scores = _predict(model, validation_rows.loc[:, list(FEATURE_COLUMNS)])
-        validation_report = evaluate_rankings(validation_rows, scores)
+        validation_report = _validation_report(trained, validation_rows)
         run_id = _run_id(fingerprints["dataset_fingerprint"])
-        metadata = self._metadata(run_id, fingerprints, prepared, best_iteration)
-        run_path = self._install_run(run_id, model, metadata, validation_report)
+        metadata = self._metadata(run_id, fingerprints, prepared, trained, recipe)
+        run_path = self._install_run(
+            run_id,
+            trained,
+            metadata,
+            validation_report,
+            update_current=True,
+        )
         return ModelTrainResult(
             "trained",
             run_id,
@@ -121,37 +161,188 @@ class LimitUpModelTrainer:
             run_path / "validation.json",
             prepared.training_dates,
             prepared.validation_dates,
+            validation_report,
+            recipe.recipe_id,
+            run_id,
         )
 
-    def _compatible_current(self, fingerprints: Mapping[str, str]) -> CurrentModel | None:
+    def _optimize(
+        self,
+        state: Mapping[str, object],
+        current: CurrentModel | None,
+        *,
+        show_progress: bool,
+    ) -> ModelTrainResult:
+        if current is None:
+            raise ModelWorkflowError("optimization requires a current baseline model")
+        _validate_model_contract(current.metadata)
+        session_factory = getattr(self.backend, "tuning_session", None)
+        if not callable(session_factory):
+            raise ModelWorkflowError("model backend does not support optimization")
+
+        prepared = prepare_model_data(self.dataset_paths, dict(state), self.model_paths.cache)
+        folds = prepare_temporal_folds(self.dataset_paths, prepared)
+        self.progress_callback(
+            f"model-optimize status=started dataset={str(state['dataset_fingerprint'])[:12]} "
+            f"training_dates={len(prepared.training_dates)} "
+            f"validation_dates={len(prepared.validation_dates)} "
+            f"training_rows={sum(prepared.train_groups)} "
+            f"validation_rows={sum(prepared.validation_groups)}"
+        )
+        session = session_factory(prepared)
+        outcome = TemporalModelOptimizer(
+            session,
+            folds,
+            progress_callback=self.progress_callback,
+            show_progress=show_progress,
+        ).run()
+        optimization_id = _run_id(str(state["dataset_fingerprint"]))
+        report: dict[str, object] = {
+            "optimization_id": optimization_id,
+            "dataset_fingerprint": state["dataset_fingerprint"],
+            "outer_validation_dates": [value.isoformat() for value in prepared.validation_dates],
+            "inner": outcome.as_dict(),
+        }
+        current_validation = self._evaluate_current(current, prepared)
+
+        if not outcome.has_improving_candidate:
+            report["promotion"] = {
+                "accepted": False,
+                "reasons": ["no_inner_candidate_passed"],
+            }
+            report_path = self._write_optimization_report(optimization_id, report)
+            return ModelTrainResult(
+                "optimized_rejected",
+                current.run_id,
+                current.model_path,
+                current.metadata_path,
+                current.validation_path,
+                prepared.training_dates,
+                prepared.validation_dates,
+                current_validation,
+                _current_recipe(current).recipe_id,
+                current.run_id,
+                report_path,
+                report,
+            )
+
+        selected = outcome.selected_recipe
+        self._report_training_start(
+            prepared,
+            selected,
+            dataset_fingerprint=str(state["dataset_fingerprint"]),
+            prefix="model-optimize-outer",
+        )
+        try:
+            trained = session.train_outer(selected, show_progress=show_progress)
+        except RankingBackendError as exc:
+            raise ModelWorkflowError("optimized outer training failed") from exc
+        validation_rows = prepared.read_validation_rows()
+        candidate_validation = _validation_report(trained, validation_rows)
+        promotion = _promotion_decision(candidate_validation, current_validation)
+        fingerprints = _fingerprints(state, selected)
+        run_id = _run_id(fingerprints["dataset_fingerprint"])
+        metadata = self._metadata(run_id, fingerprints, prepared, trained, selected)
+        run_path = self._install_run(
+            run_id,
+            trained,
+            metadata,
+            candidate_validation,
+            update_current=False,
+        )
+        report["outer"] = {
+            "current_run_id": current.run_id,
+            "candidate_run_id": run_id,
+            "current_validation": current_validation,
+            "candidate_validation": candidate_validation,
+        }
+        report["promotion"] = promotion
+        report_path = self._write_optimization_report(optimization_id, report)
+        accepted = bool(promotion["accepted"])
+        if accepted:
+            self.store.update_current(_pointer_payload(metadata))
+        return ModelTrainResult(
+            "optimized_promoted" if accepted else "optimized_rejected",
+            run_id,
+            run_path / "model.txt",
+            run_path / "metadata.json",
+            run_path / "validation.json",
+            prepared.training_dates,
+            prepared.validation_dates,
+            candidate_validation,
+            selected.recipe_id,
+            run_id if accepted else current.run_id,
+            report_path,
+            report,
+        )
+
+    def _load_current(self) -> CurrentModel | None:
         try:
             current = self.store.load_current()
-            if any(current.pointer.get(name) != value for name, value in fingerprints.items()):
-                return None
             model = self.backend.load(current.model_path)
             _minimal_prediction(model)
+            _current_recipe(current)
         except (ModelArtifactError, OSError, ValueError):
             return None
         return current
+
+    def _compatible_current(
+        self,
+        current: CurrentModel | None,
+        fingerprints: Mapping[str, str],
+    ) -> CurrentModel | None:
+        if current is None:
+            return None
+        if any(current.pointer.get(name) != value for name, value in fingerprints.items()):
+            return None
+        return current
+
+    def _evaluate_current(
+        self,
+        current: CurrentModel,
+        prepared: PreparedModelData,
+    ) -> dict[str, object]:
+        rows = prepared.read_validation_rows()
+        model = self.backend.load(current.model_path)
+        scores = _predict(model, rows.loc[:, list(FEATURE_COLUMNS)])
+        return evaluate_rankings(rows, scores)
+
+    def _report_training_start(
+        self,
+        prepared: PreparedModelData,
+        recipe: ModelRecipe,
+        *,
+        dataset_fingerprint: str,
+        prefix: str = "model-train",
+    ) -> None:
+        self.progress_callback(
+            f"{prefix} dataset={dataset_fingerprint[:12]} recipe_id={recipe.recipe_id} "
+            f"train={prepared.training_dates[0]}:{prepared.training_dates[-1]} "
+            f"validation={prepared.validation_dates[0]}:{prepared.validation_dates[-1]} "
+            f"training_rows={sum(prepared.train_groups)} "
+            f"validation_rows={sum(prepared.validation_groups)}"
+        )
 
     def _metadata(
         self,
         run_id: str,
         fingerprints: Mapping[str, str],
         prepared: PreparedModelData,
-        best_iteration: int,
+        trained: RankingTrainingResult,
+        recipe: ModelRecipe,
     ) -> dict[str, object]:
         return {
             "model_contract_revision": MODEL_CONTRACT_REVISION,
             "run_id": run_id,
             **fingerprints,
             "features": list(FEATURE_COLUMNS),
-            "parameters": MODEL_PARAMETERS,
+            "parameters": dict(recipe.parameters),
+            "recipe": recipe.as_dict(),
             "training_dates": [value.isoformat() for value in prepared.training_dates],
             "validation_dates": [value.isoformat() for value in prepared.validation_dates],
             "train_groups": list(prepared.train_groups),
             "validation_groups": list(prepared.validation_groups),
-            "best_iteration": best_iteration,
+            "best_iteration": trained.best_iteration,
             "lightgbm_version": self.backend.version,
             "generated_at": datetime.now(UTC).isoformat(),
         }
@@ -159,9 +350,11 @@ class LimitUpModelTrainer:
     def _install_run(
         self,
         run_id: str,
-        model: RankingModel,
+        trained: RankingTrainingResult,
         metadata: Mapping[str, object],
         validation_report: Mapping[str, object],
+        *,
+        update_current: bool,
     ) -> Path:
         self.model_paths.runs.mkdir(parents=True, exist_ok=True)
         run_path = self.model_paths.run(run_id)
@@ -169,28 +362,48 @@ class LimitUpModelTrainer:
             raise ModelWorkflowError("immutable model run already exists")
         build_path = Path(tempfile.mkdtemp(prefix=".model-run-", dir=self.model_paths.runs))
         try:
-            model.save_model(str(build_path / "model.txt"))
+            trained.model.save_model(str(build_path / "model.txt"))
             write_model_json(build_path / "metadata.json", metadata)
             write_model_json(build_path / "validation.json", validation_report)
+            write_model_json(
+                build_path / "training_history.json",
+                {
+                    "best_iteration": trained.best_iteration,
+                    "log_period": TRAINING_LOG_PERIOD,
+                    "evaluation": {
+                        dataset: {metric: list(values) for metric, values in metrics.items()}
+                        for dataset, metrics in trained.evaluation_history.items()
+                    },
+                },
+            )
             loaded = self.backend.load(build_path / "model.txt")
             _minimal_prediction(loaded)
             os.replace(build_path, run_path)
-            pointer = {
-                name: metadata[name]
-                for name in (
-                    "run_id",
-                    "dataset_fingerprint",
-                    "dataset_schema_fingerprint",
-                    "feature_contract_fingerprint",
-                    "label_contract_fingerprint",
-                    "parameter_fingerprint",
-                )
-            }
-            self.store.update_current(pointer)
+            if update_current:
+                self.store.update_current(_pointer_payload(metadata))
         except Exception as exc:
             shutil.rmtree(build_path, ignore_errors=True)
             raise ModelWorkflowError("model run installation failed") from exc
         return run_path
+
+    def _write_optimization_report(
+        self,
+        optimization_id: str,
+        report: Mapping[str, object],
+    ) -> Path:
+        root = self.model_paths.optimizations
+        root.mkdir(parents=True, exist_ok=True)
+        output = root / optimization_id
+        if output.exists():
+            raise ModelWorkflowError("immutable optimization report already exists")
+        build = Path(tempfile.mkdtemp(prefix=".model-optimization-", dir=root))
+        try:
+            write_model_json(build / "report.json", report)
+            os.replace(build, output)
+        except Exception as exc:
+            shutil.rmtree(build, ignore_errors=True)
+            raise ModelWorkflowError("optimization report installation failed") from exc
+        return output / "report.json"
 
 
 class LimitUpModelPredictor:
@@ -275,7 +488,10 @@ def _model_paths(
     return ModelArtifactPaths(root)
 
 
-def _fingerprints(state: Mapping[str, object]) -> dict[str, str]:
+def _fingerprints(
+    state: Mapping[str, object],
+    recipe: ModelRecipe,
+) -> dict[str, str]:
     dataset_fingerprint = state.get("dataset_fingerprint")
     schema_fingerprint = state.get("schema_fingerprint")
     if not isinstance(dataset_fingerprint, str) or not isinstance(schema_fingerprint, str):
@@ -285,7 +501,7 @@ def _fingerprints(state: Mapping[str, object]) -> dict[str, str]:
         "dataset_schema_fingerprint": schema_fingerprint,
         "feature_contract_fingerprint": feature_contract_fingerprint(),
         "label_contract_fingerprint": label_contract_fingerprint(),
-        "parameter_fingerprint": parameter_fingerprint(),
+        "parameter_fingerprint": parameter_fingerprint(recipe),
     }
 
 
@@ -293,17 +509,179 @@ def _validate_prediction_contract(
     metadata: Mapping[str, object],
     state: Mapping[str, object],
 ) -> None:
-    expected = _fingerprints(state)
+    _validate_model_contract(metadata)
+    expected = _fingerprints(state, recipe_from_metadata(metadata))
     for name in (
         "dataset_schema_fingerprint",
         "feature_contract_fingerprint",
         "label_contract_fingerprint",
-        "parameter_fingerprint",
     ):
         if metadata.get(name) != expected[name]:
             raise ModelWorkflowError(f"current model contract mismatch: {name}")
+    if metadata.get("dataset_fingerprint") == expected["dataset_fingerprint"]:
+        return
+    if metadata.get("dataset_fingerprint") != _historical_prefix_fingerprint(metadata, state):
+        raise ModelWorkflowError("current model contract mismatch: dataset_fingerprint")
+
+
+def _historical_prefix_fingerprint(
+    metadata: Mapping[str, object],
+    state: Mapping[str, object],
+) -> str:
+    validation_dates = _metadata_dates(metadata, "validation_dates")
+    if not validation_dates:
+        raise ModelWorkflowError("model metadata has no validation dates")
+    statistics = state.get("date_statistics")
+    schema = state.get("schema_fingerprint")
+    if not isinstance(statistics, dict) or not isinstance(schema, str):
+        raise ModelWorkflowError("dataset history fingerprints are missing")
+    cutoff = validation_dates[-1].isoformat()
+    dates: dict[str, object] = {}
+    for name, value in sorted(statistics.items()):
+        if not isinstance(name, str) or not isinstance(value, dict):
+            raise ModelWorkflowError("dataset history fingerprints are invalid")
+        if name <= cutoff and value.get("history_rows", 0) > 0:
+            dates[name] = value.get("content_fingerprint")
+    return mapping_fingerprint({"schema": schema, "dates": dates})
+
+
+def _validate_model_contract(metadata: Mapping[str, object]) -> None:
+    if metadata.get("model_contract_revision") != MODEL_CONTRACT_REVISION:
+        raise ModelWorkflowError("current model contract revision mismatch")
     if metadata.get("features") != list(FEATURE_COLUMNS):
         raise ModelWorkflowError("current model feature order mismatch")
+    try:
+        recipe_from_metadata(metadata)
+    except ValueError as exc:
+        raise ModelWorkflowError("current model recipe is invalid") from exc
+
+
+def _current_recipe(current: CurrentModel) -> ModelRecipe:
+    try:
+        return recipe_from_metadata(current.metadata)
+    except ValueError as exc:
+        raise ModelArtifactError("current model recipe is invalid") from exc
+
+
+def _existing_result(current: CurrentModel, recipe: ModelRecipe) -> ModelTrainResult:
+    return ModelTrainResult(
+        "skipped_unchanged",
+        current.run_id,
+        current.model_path,
+        current.metadata_path,
+        current.validation_path,
+        _metadata_dates(current.metadata, "training_dates"),
+        _metadata_dates(current.metadata, "validation_dates"),
+        _read_json(current.validation_path, "model validation"),
+        recipe.recipe_id,
+        current.run_id,
+    )
+
+
+def _validation_report(
+    trained: RankingTrainingResult,
+    validation_rows: pd.DataFrame,
+) -> dict[str, object]:
+    scores = _predict(trained.model, validation_rows.loc[:, list(FEATURE_COLUMNS)])
+    report = evaluate_rankings(validation_rows, scores)
+    relevance = pd.to_numeric(validation_rows["target_relevance"], errors="raise").astype(int)
+    relevance_counts = relevance.value_counts().reindex(range(len(LABEL_GAIN)), fill_value=0)
+    report["label_distribution"] = {
+        str(label): int(count) for label, count in relevance_counts.items()
+    }
+    ordered = sorted(
+        trained.feature_importance,
+        key=lambda item: (-_as_float(item["gain"]), str(item["feature"])),
+    )
+    ordered_by_split = sorted(
+        trained.feature_importance,
+        key=lambda item: (-_as_float(item["split"]), str(item["feature"])),
+    )
+    total_gain = sum(_as_float(item["gain"]) for item in ordered)
+    report["feature_importance"] = list(ordered)
+    report["feature_importance_by_split"] = list(ordered_by_split)
+    report["feature_gain_concentration"] = {
+        f"top_{limit}": (
+            sum(_as_float(item["gain"]) for item in ordered[:limit]) / total_gain
+            if total_gain > 0.0
+            else 0.0
+        )
+        for limit in (1, 3, 5, 10, 20)
+    }
+    return report
+
+
+def _promotion_decision(
+    candidate: Mapping[str, object],
+    current: Mapping[str, object],
+) -> dict[str, object]:
+    candidate_model = _report_model(candidate)
+    current_model = _report_model(current)
+    candidate_daily = _report_daily(candidate)
+    current_daily = _report_daily(current)
+    lower_bound = paired_bootstrap_lower_bound(
+        candidate_daily,
+        current_daily,
+        _PRIMARY_PROMOTION_METRIC,
+    )
+    deltas = {
+        name: _as_float(candidate_model[name]) - _as_float(current_model[name])
+        for name in (
+            _PRIMARY_PROMOTION_METRIC,
+            "precision_at_10",
+            "top50_recall",
+            "ndcg_at_50",
+        )
+    }
+    checks = {
+        "opening_gate_bootstrap_lower_bound_positive": lower_bound > 0.0,
+        "precision_at_10_noninferior": deltas["precision_at_10"] >= -0.005,
+        "top50_recall_noninferior": deltas["top50_recall"] >= -0.005,
+        "ndcg_at_50_noninferior": deltas["ndcg_at_50"] >= -0.01,
+    }
+    return {
+        "accepted": all(checks.values()),
+        "primary_metric": _PRIMARY_PROMOTION_METRIC,
+        "bootstrap_quantile": 0.10,
+        "bootstrap_lower_bound": lower_bound,
+        "deltas": deltas,
+        "checks": checks,
+        "reasons": [name for name, passed in checks.items() if not passed],
+    }
+
+
+def _report_model(report: Mapping[str, object]) -> Mapping[str, object]:
+    value = report.get("model")
+    if not isinstance(value, dict):
+        raise ModelWorkflowError("validation model metrics are invalid")
+    return value
+
+
+def _report_daily(report: Mapping[str, object]) -> list[dict[str, object]]:
+    value = report.get("daily")
+    if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
+        raise ModelWorkflowError("validation daily metrics are invalid")
+    return value
+
+
+def _as_float(value: object) -> float:
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        raise ModelWorkflowError("validation metric is invalid")
+    return float(value)
+
+
+def _pointer_payload(metadata: Mapping[str, object]) -> dict[str, object]:
+    return {
+        name: metadata[name]
+        for name in (
+            "run_id",
+            "dataset_fingerprint",
+            "dataset_schema_fingerprint",
+            "feature_contract_fingerprint",
+            "label_contract_fingerprint",
+            "parameter_fingerprint",
+        )
+    }
 
 
 def _predict(model: RankingModel, features: pd.DataFrame) -> npt.NDArray[np.float64]:
@@ -323,6 +701,16 @@ def _metadata_dates(metadata: Mapping[str, object], name: str) -> tuple[date, ..
     if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
         raise ModelArtifactError(f"model metadata dates are invalid: {name}")
     return tuple(date.fromisoformat(value) for value in values)
+
+
+def _read_json(path: Path, kind: str) -> dict[str, object]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        raise ModelArtifactError(f"{kind} cannot be read") from exc
+    if not isinstance(value, dict):
+        raise ModelArtifactError(f"{kind} must be an object")
+    return value
 
 
 def _run_id(dataset_fingerprint: str) -> str:

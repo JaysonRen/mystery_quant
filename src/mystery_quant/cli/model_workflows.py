@@ -8,6 +8,7 @@ from mystery_quant.cli.presentation import (
     echo_model_failure,
     echo_model_prediction_result,
     echo_model_train_result,
+    echo_progress,
 )
 from mystery_quant.config import get_settings
 from mystery_quant.data.exceptions import DataError
@@ -18,10 +19,17 @@ def register_model_workflow_commands(model_app: typer.Typer) -> None:
     """Register explicit model commands without changing root ``run``."""
 
     @model_app.command("train")
-    def train_model_command() -> None:
-        """Train or reuse the fixed platform ranking model."""
+    def train_model_command(
+        optimize: bool = typer.Option(False, "--optimize"),
+        progress: bool = typer.Option(True, "--progress/--no-progress"),
+    ) -> None:
+        """Train, reuse, or optimize the platform ranking model."""
         try:
-            result = LimitUpModelTrainer(get_settings()).train()
+            trainer = LimitUpModelTrainer(
+                get_settings(),
+                progress_callback=echo_progress if progress else None,
+            )
+            result = trainer.train(optimize=optimize, show_progress=progress)
         except (DataError, OSError, ValueError) as exc:
             echo_model_failure("train", exc)
             raise typer.Exit(code=1) from exc

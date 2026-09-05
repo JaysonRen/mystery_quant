@@ -14,6 +14,7 @@ from typing import Final, cast
 import pandas as pd
 
 from mystery_quant.dataset.artifacts import DatasetArtifactPaths
+from mystery_quant.model.contract import INNER_FOLDS, INNER_VALIDATION_DAYS
 from mystery_quant.selection.dataset_contract import FEATURE_COLUMNS, LABEL_COLUMNS
 
 _CHUNK_SIZE: Final[int] = 100_000
@@ -45,6 +46,22 @@ class PreparedModelData:
     def read_validation_rows(self) -> pd.DataFrame:
         """Read the bounded 60-day validation frame."""
         return pd.read_csv(self.validation_rows_path)
+
+
+@dataclass(frozen=True)
+class TemporalFold:
+    """One expanding temporal fold over the pre-outer training dates."""
+
+    fold_id: str
+    train_group_start: int
+    train_group_end: int
+    validation_group_start: int
+    validation_group_end: int
+    training_dates: tuple[date, ...]
+    validation_dates: tuple[date, ...]
+    train_groups: tuple[int, ...]
+    validation_groups: tuple[int, ...]
+    validation_rows_path: Path
 
 
 def prepare_model_data(
@@ -85,6 +102,131 @@ def prepare_model_data(
         shutil.rmtree(build_dir, ignore_errors=True)
         raise
     return _prepared_from_metadata(cache_dir, json.loads(metadata_path.read_text(encoding="utf-8")))
+
+
+def prepare_temporal_folds(
+    dataset_paths: DatasetArtifactPaths,
+    prepared: PreparedModelData,
+) -> tuple[TemporalFold, ...]:
+    """Create three expanding inner folds and their bounded evaluation rows."""
+    required_validation_dates = INNER_FOLDS * INNER_VALIDATION_DAYS
+    if len(prepared.training_dates) <= required_validation_dates:
+        raise ModelDataError(
+            f"optimization requires more than {required_validation_dates} pre-outer dates"
+        )
+
+    first_validation = len(prepared.training_dates) - required_validation_dates
+    specifications: list[tuple[str, int, int]] = []
+    for index in range(INNER_FOLDS):
+        validation_start = first_validation + index * INNER_VALIDATION_DAYS
+        validation_end = validation_start + INNER_VALIDATION_DAYS
+        specifications.append((f"fold_{index + 1}", validation_start, validation_end))
+
+    cache_root = prepared.train_path.parent / "optimization"
+    validation_paths = _prepare_fold_validation_rows(
+        dataset_paths.history,
+        cache_root,
+        prepared,
+        specifications,
+    )
+    folds: list[TemporalFold] = []
+    for fold_id, validation_start, validation_end in specifications:
+        folds.append(
+            TemporalFold(
+                fold_id=fold_id,
+                train_group_start=0,
+                train_group_end=validation_start,
+                validation_group_start=validation_start,
+                validation_group_end=validation_end,
+                training_dates=prepared.training_dates[:validation_start],
+                validation_dates=prepared.training_dates[validation_start:validation_end],
+                train_groups=prepared.train_groups[:validation_start],
+                validation_groups=prepared.train_groups[validation_start:validation_end],
+                validation_rows_path=validation_paths[fold_id],
+            )
+        )
+    return tuple(folds)
+
+
+def _prepare_fold_validation_rows(
+    history_path: Path,
+    cache_root: Path,
+    prepared: PreparedModelData,
+    specifications: list[tuple[str, int, int]],
+) -> dict[str, Path]:
+    expected = {
+        fold_id: {
+            "dates": [
+                value.isoformat()
+                for value in prepared.training_dates[validation_start:validation_end]
+            ],
+            "rows": sum(prepared.train_groups[validation_start:validation_end]),
+        }
+        for fold_id, validation_start, validation_end in specifications
+    }
+    metadata_path = cache_root / "metadata.json"
+    paths = {fold_id: cache_root / f"{fold_id}_validation_rows.csv" for fold_id in expected}
+    if _optimization_cache_matches(metadata_path, paths, expected):
+        return paths
+
+    cache_root.parent.mkdir(parents=True, exist_ok=True)
+    build_root = Path(tempfile.mkdtemp(prefix=".optimization-data-", dir=cache_root.parent))
+    build_paths = {fold_id: build_root / f"{fold_id}_validation_rows.csv" for fold_id in expected}
+    date_to_fold = {
+        value: fold_id
+        for fold_id, payload in expected.items()
+        for value in cast(list[str], payload["dates"])
+    }
+    wrote_header = dict.fromkeys(expected, False)
+    row_counts = dict.fromkeys(expected, 0)
+    try:
+        for chunk in pd.read_csv(
+            history_path,
+            usecols=list(_VALIDATION_COLUMNS),
+            chunksize=_CHUNK_SIZE,
+        ):
+            date_text = chunk["signal_date"].astype("string")
+            for fold_id in expected:
+                selected = chunk.loc[date_text.map(date_to_fold).eq(fold_id)]
+                if selected.empty:
+                    continue
+                selected.loc[:, list(_VALIDATION_COLUMNS)].to_csv(
+                    build_paths[fold_id],
+                    mode="a",
+                    header=not wrote_header[fold_id],
+                    index=False,
+                    lineterminator="\n",
+                )
+                wrote_header[fold_id] = True
+                row_counts[fold_id] += len(selected.index)
+        for fold_id, payload in expected.items():
+            if row_counts[fold_id] != payload["rows"] or not build_paths[fold_id].is_file():
+                raise ModelDataError(f"optimization fold rows are invalid: {fold_id}")
+        (build_root / "metadata.json").write_text(
+            json.dumps(expected, ensure_ascii=True, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        if cache_root.exists():
+            shutil.rmtree(cache_root)
+        os.replace(build_root, cache_root)
+    except Exception:
+        shutil.rmtree(build_root, ignore_errors=True)
+        raise
+    return paths
+
+
+def _optimization_cache_matches(
+    metadata_path: Path,
+    paths: dict[str, Path],
+    expected: dict[str, dict[str, object]],
+) -> bool:
+    if not metadata_path.is_file() or not all(path.is_file() for path in paths.values()):
+        return False
+    try:
+        payload = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return False
+    return bool(payload == expected)
 
 
 def _write_cache(

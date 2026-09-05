@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Mapping
 from datetime import date
 from typing import TextIO
 
@@ -22,7 +23,7 @@ from mystery_quant.data.readiness import ReadinessReport
 from mystery_quant.data.rebuild import RawRebuildError, RawRebuildResult
 from mystery_quant.dataset.workflow import DatasetBuildResult
 from mystery_quant.model.contract import ModelPredictionResult, ModelTrainResult
-from mystery_quant.platform_workflow import PlatformRunResult
+from mystery_quant.platform_workflow import PlatformRunResult, PlatformWorkflowError
 
 
 def echo_progress(message: str) -> None:
@@ -129,20 +130,44 @@ def echo_platform_result(result: PlatformRunResult) -> None:
     """Print the aggregate one-shot platform outcome."""
     missing = "none" if result.missing_partitions is None else str(result.missing_partitions)
     error_type = result.error_type or "none"
+    dataset_mode = result.dataset_mode or "not_run"
+    model_mode = result.model_mode or "not_run"
+    model_run_id = result.model_run_id or "none"
+    candidates = (
+        "none" if result.prediction_candidates is None else str(result.prediction_candidates)
+    )
+    failed_stage = result.failed_stage or "none"
     typer.echo(
         f"platform-run status={result.status} run_date={result.run_date} "
         f"data_mode={result.data_mode} target_date={result.target_date} "
+        f"dataset_mode={dataset_mode} model_mode={model_mode} "
+        f"model_run_id={model_run_id} prediction_candidates={candidates} "
         f"missing_partitions={missing} failed_datasets={len(result.failed_datasets)} "
-        f"error_type={error_type}",
+        f"failed_stage={failed_stage} error_type={error_type}",
         err=result.status != "succeeded",
     )
+    if result.model_validation is not None:
+        _echo_model_validation(result.model_validation)
 
 
 def echo_platform_failure(run_date: date, error: Exception) -> None:
     """Print a stable platform failure without exposing supplier details."""
+    if isinstance(error, PlatformWorkflowError):
+        result = error.result
+        typer.echo(
+            f"platform-run status=failed run_date={result.run_date} "
+            f"data_mode={result.data_mode} target_date={result.target_date} "
+            f"dataset_mode={result.dataset_mode or 'not_run'} model_mode=not_run "
+            f"model_run_id=none prediction_candidates=none "
+            f"failed_stage={error.stage} error_type={type(error.__cause__).__name__}",
+            err=True,
+        )
+        return
     message = (
         f"platform-run status=failed run_date={run_date} data_mode=unknown "
-        f"target_date=none error_type={type(error).__name__}"
+        f"target_date=none dataset_mode=not_run model_mode=not_run "
+        f"model_run_id=none prediction_candidates=none failed_stage=data "
+        f"error_type={type(error).__name__}"
     )
     if isinstance(error, RawRebuildError) and error.resume_path is not None:
         message += f" resume_path={error.resume_path}"
@@ -177,11 +202,19 @@ def echo_dataset_failure(error: Exception) -> None:
 
 def echo_model_train_result(result: ModelTrainResult) -> None:
     """Print a stable model training summary."""
+    current_run_id = result.current_run_id or result.run_id
     typer.echo(
         f"model-train status=succeeded model_mode={result.mode} run_id={result.run_id} "
+        f"current_run_id={current_run_id} recipe_id={result.recipe_id} "
         f"training_dates={len(result.training_dates)} "
         f"validation_dates={len(result.validation_dates)}"
     )
+    if result.validation is not None:
+        _echo_model_validation(result.validation)
+    if result.optimization_report_path is not None:
+        typer.echo(f"model-optimization report={result.optimization_report_path}")
+    if result.optimization is not None:
+        _echo_model_optimization(result.optimization)
 
 
 def echo_model_prediction_result(result: ModelPredictionResult) -> None:
@@ -197,6 +230,23 @@ def echo_model_failure(action: str, error: Exception) -> None:
     typer.echo(
         f"model-{action} status=failed error_type={type(error).__name__}",
         err=True,
+    )
+
+
+def _echo_model_validation(validation: Mapping[str, object]) -> None:
+    model = validation.get("model")
+    if not isinstance(model, dict):
+        return
+    typer.echo(
+        "model-validation "
+        f"trading_days={model.get('trading_days', 0)} "
+        f"p1={_metric(model, 'precision_at_1')} "
+        f"p3={_metric(model, 'precision_at_3')} "
+        f"p10={_metric(model, 'precision_at_10')} "
+        f"top50_recall={_metric(model, 'top50_recall')} "
+        f"ndcg10={_metric(model, 'ndcg_at_10')} "
+        f"ndcg50={_metric(model, 'ndcg_at_50')} "
+        f"opening_gate_p10={_metric(model, 'opening_gate_precision_at_10')}"
     )
 
 
@@ -258,3 +308,56 @@ def _format_checkpoint(progress: SyncProgress) -> str:
     if progress.checkpoint_date is None:
         return "-"
     return f"{progress.checkpoint_date.isoformat()}:{progress.checkpoint_cursor or '-'}"
+
+
+def _metric(values: dict[str, object], name: str) -> str:
+    value = values.get(name)
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return "unavailable"
+    return f"{float(value):.6f}"
+
+
+def _echo_model_optimization(report: Mapping[str, object]) -> None:
+    promotion = report.get("promotion")
+    if not isinstance(promotion, dict):
+        return
+    accepted = str(bool(promotion.get("accepted"))).lower()
+    reasons = promotion.get("reasons")
+    reason_text = ",".join(str(value) for value in reasons) if isinstance(reasons, list) else "none"
+    outer = report.get("outer")
+    if not isinstance(outer, dict):
+        typer.echo(
+            f"model-optimization-result accepted={accepted} candidate_run_id=none "
+            f"reasons={reason_text or 'none'}"
+        )
+        return
+    current = _nested_model(outer.get("current_validation"))
+    candidate = _nested_model(outer.get("candidate_validation"))
+    deltas = promotion.get("deltas")
+    delta_values = deltas if isinstance(deltas, dict) else {}
+    typer.echo(
+        "model-optimization-result "
+        f"accepted={accepted} current_run_id={outer.get('current_run_id')} "
+        f"candidate_run_id={outer.get('candidate_run_id')} "
+        f"current_opening_gate_p10={_metric(current, 'opening_gate_precision_at_10')} "
+        f"candidate_opening_gate_p10={_metric(candidate, 'opening_gate_precision_at_10')} "
+        f"delta_opening_gate_p10={_metric(delta_values, 'opening_gate_precision_at_10')} "
+        f"current_p10={_metric(current, 'precision_at_10')} "
+        f"candidate_p10={_metric(candidate, 'precision_at_10')} "
+        f"delta_p10={_metric(delta_values, 'precision_at_10')} "
+        f"current_top50_recall={_metric(current, 'top50_recall')} "
+        f"candidate_top50_recall={_metric(candidate, 'top50_recall')} "
+        f"delta_top50_recall={_metric(delta_values, 'top50_recall')} "
+        f"current_ndcg50={_metric(current, 'ndcg_at_50')} "
+        f"candidate_ndcg50={_metric(candidate, 'ndcg_at_50')} "
+        f"delta_ndcg50={_metric(delta_values, 'ndcg_at_50')} "
+        f"bootstrap_lower_bound={_metric(promotion, 'bootstrap_lower_bound')} "
+        f"reasons={reason_text or 'none'}"
+    )
+
+
+def _nested_model(value: object) -> dict[str, object]:
+    if not isinstance(value, dict):
+        return {}
+    model = value.get("model")
+    return model if isinstance(model, dict) else {}

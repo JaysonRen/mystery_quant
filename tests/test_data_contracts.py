@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -32,7 +33,34 @@ from mystery_quant.data.schemas import get_table_schema
 from mystery_quant.data.stock_universe import filter_target_stock_rows
 from mystery_quant.data.storage import DuckDBStorage, transaction
 from mystery_quant.data.sync_audit import SyncRunAudit, SyncRunStats
-from mystery_quant.platform_workflow import DailyPlatformWorkflow
+from mystery_quant.platform_workflow import (
+    DailyPlatformWorkflow,
+    PlatformRunResult,
+    PlatformWorkflowError,
+)
+
+
+def _platform_dependencies() -> dict[str, object]:
+    return {
+        "dataset_workflow": SimpleNamespace(
+            build=lambda **kwargs: SimpleNamespace(mode="incremental")
+        ),
+        "trainer": SimpleNamespace(
+            train=lambda **kwargs: SimpleNamespace(
+                mode="skipped_unchanged",
+                run_id="model-run",
+                validation={"model": {"trading_days": 60}},
+            )
+        ),
+        "predictor": SimpleNamespace(
+            predict=lambda: SimpleNamespace(
+                mode="predicted",
+                run_id="model-run",
+                candidates=50,
+            )
+        ),
+        "show_progress": False,
+    }
 
 
 class FakeProvider:
@@ -345,6 +373,7 @@ def test_platform_initializes_then_only_fills_a_historical_gap(
         fetcher=TushareFetcher(provider),
         storage=storage,
         today=lambda: date(2024, 1, 7),
+        **_platform_dependencies(),
     )
 
     initialized = workflow.run(preflight=False)
@@ -354,6 +383,8 @@ def test_platform_initializes_then_only_fills_a_historical_gap(
     assert initialized.run_date == date(2024, 1, 7)
     assert initialized.target_date == friday
     assert initialized.missing_partitions is None
+    assert initialized.dataset_mode == "incremental"
+    assert initialized.model_mode == "skipped_unchanged"
     assert storage.has_raw_sync_state()
 
     provider.calls.clear()
@@ -393,9 +424,12 @@ def test_platform_treats_a_valid_empty_database_as_initialization(
         fetcher=TushareFetcher(provider),
         storage=storage,
         today=lambda: date(2024, 1, 5),
+        **_platform_dependencies(),
     ).run(preflight=False)
 
     assert result.data_mode == "initialized"
+    assert result.model_mode == "predicted"
+    assert result.prediction_candidates == 50
     assert storage.has_raw_sync_state()
     assert any(Path(platform_settings.backup_dir).glob("daily-*/manifest.json"))
 
@@ -415,6 +449,7 @@ def test_platform_rejects_an_incompatible_database_without_replacing_it(
             fetcher=TushareFetcher(provider),
             storage=storage,
             today=lambda: date(2024, 1, 5),
+            **_platform_dependencies(),
         ).run(preflight=False)
 
     assert provider.calls == []
@@ -435,6 +470,80 @@ def test_platform_calendar_failure_does_not_create_an_activity_database(
             fetcher=TushareFetcher(provider),
             storage=storage,
             today=lambda: date(2024, 1, 5),
+            **_platform_dependencies(),
         ).run(preflight=False)
 
     assert not storage.exists
+
+
+def test_platform_failed_data_stage_skips_dataset_and_model(
+    platform_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    workflow = DailyPlatformWorkflow(
+        platform_settings,
+        dataset_workflow=SimpleNamespace(build=lambda **kwargs: calls.append("dataset")),
+        trainer=SimpleNamespace(train=lambda **kwargs: calls.append("train")),
+        predictor=SimpleNamespace(predict=lambda: calls.append("predict")),
+        today=lambda: date(2024, 1, 5),
+        show_progress=False,
+    )
+    monkeypatch.setattr(workflow.storage, "has_raw_sync_state", lambda: False)
+    monkeypatch.setattr(
+        workflow,
+        "_run_initialization",
+        lambda *args, **kwargs: PlatformRunResult(
+            "failed",
+            date(2024, 1, 5),
+            "initialized",
+            date(2024, 1, 5),
+        ),
+    )
+
+    result = workflow.run(preflight=False)
+
+    assert result.failed_stage == "data"
+    assert calls == []
+
+
+def test_platform_dataset_and_model_failures_are_attributed(
+    platform_settings: Settings,
+) -> None:
+    data_result = PlatformRunResult(
+        "succeeded",
+        date(2024, 1, 6),
+        "incremental",
+        date(2024, 1, 5),
+    )
+
+    def fail_dataset(**kwargs: object) -> object:
+        del kwargs
+        raise DataError("sensitive dataset detail")
+
+    dataset_failure = DailyPlatformWorkflow(
+        platform_settings,
+        dataset_workflow=SimpleNamespace(build=fail_dataset),
+        show_progress=False,
+    )
+    with pytest.raises(PlatformWorkflowError) as dataset_error:
+        dataset_failure._run_downstream(data_result)
+    assert dataset_error.value.stage == "dataset"
+    assert dataset_error.value.result.dataset_mode is None
+
+    def fail_model(**kwargs: object) -> object:
+        del kwargs
+        raise DataError("sensitive model detail")
+
+    model_failure = DailyPlatformWorkflow(
+        platform_settings,
+        dataset_workflow=SimpleNamespace(
+            build=lambda **kwargs: SimpleNamespace(mode="incremental")
+        ),
+        trainer=SimpleNamespace(train=fail_model),
+        show_progress=False,
+    )
+    with pytest.raises(PlatformWorkflowError) as model_error:
+        model_failure._run_downstream(data_result)
+    assert model_error.value.stage == "model"
+    assert model_error.value.result.dataset_mode == "incremental"

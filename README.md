@@ -1,6 +1,6 @@
 # mystery_quant
 
-面向 A 股量化研究的个人平台。目标日流程为：数据库拉取 -> CSV 数据集 -> 模型训练或预测 -> 交易策略 -> 回测。当前平台入口只接入数据库阶段；第二阶段数据集和模型已提供独立命令，但尚未接入根级 `run`。
+面向 A 股量化研究的个人平台。目标日流程为：数据库拉取 -> CSV 数据集 -> 模型训练或预测 -> 交易策略 -> 回测。根级 `run` 已接入数据库、数据集和模型阶段；交易策略与回测暂缓。
 
 ## 平台入口
 
@@ -14,7 +14,7 @@ uv run --no-sync mystery-quant run --no-preflight
 
 活动库不存在，或 raw-only schema 合法但没有 raw 行、成功分区观测和可恢复 checkpoint 时，入口从配置起始日全量同步至北京时间数据可用日，在临时 DuckDB 校验后原子安装。交易日当天严格晚于 `20:00:00` 才使用当天，20 点前使用上一交易日；周末或节假日使用最近交易日。已有可复用状态时，只检查该范围内的交易日历和分区观测并补缺失分区。schema 不兼容时非破坏性失败，不自动覆盖活动库。
 
-独立第二阶段按以下合同运行，但尚未接入根级入口：CSV 数据集无文件时全量制作、有兼容 revision 2 文件时按新交易日追加；模型训练固定使用最新 60 个全市场标签完整交易日验证，预测只加载已有权重。交易策略和回测暂不做实现或详细设计。
+数据库阶段成功后，平台增量构建 revision 2 CSV；目标日等于运行日时只加载已有权重预测，否则执行普通训练或按相同指纹跳过。平台不会自动运行受控优化。任一阶段失败都会停止后续阶段并保留已有正式产物。
 
 ## 当前范围
 
@@ -69,11 +69,12 @@ readiness 只把 `meta.sync_run` 中明确失败的接口运行列为错误。�
 
 旧 `limit_up_v1/v2`、审计、研究、数据集、权重和预测产物已经永久删除，不再提供旧 CLI。实验过程、失败原因和关键指标固化在 `docs/archive/limit-up-experiment-history.md`。
 
-新链路使用固定 63 个 `t` 日特征、五级 LambdaRank 标签和单一 LightGBM 配方。收盘输出 Top50 候选，未来取得真实 `t+1` 开盘数据后再按 3% 上限、停牌和可成交性门控至最多 Top10；当前不实现实时开盘门控、交易策略或回测。完整合同见 `docs/platform-dataset-model-development-plan.md`。根级 `run` 仍只执行数据库阶段。
+新链路使用固定 63 个 `t` 日特征、五级 LambdaRank 标签和受控 LightGBM 配方注册表。当前默认配方为已晋级的 `recent_weighted`；`model train --optimize` 顺序比较 12 个配方，只有同时满足时间折、配对 bootstrap 和非劣门槛才原子晋级。收盘输出 Top50 候选，未来取得真实 `t+1` 开盘数据后再按 3% 上限、停牌和可成交性门控至最多 Top10；当前不实现实时开盘门控、交易策略或回测。完整合同见 `docs/platform-dataset-model-development-plan.md`。
 
 ```text
 uv run --no-sync mystery-quant dataset build
 uv run --no-sync mystery-quant model train
+uv run --no-sync mystery-quant model train --optimize --progress
 uv run --no-sync mystery-quant model predict
 ```
 

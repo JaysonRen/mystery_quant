@@ -9,6 +9,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from mystery_quant.model.contract import MODEL_CONTRACT_REVISION
+from mystery_quant.selection.dataset_contract import FEATURE_COLUMNS
+
 
 class ModelArtifactError(ValueError):
     """Raised when model artifacts are missing or contract-incompatible."""
@@ -29,6 +32,11 @@ class ModelArtifactPaths:
     def cache(self) -> Path:
         """Return the file-backed training cache directory."""
         return self.root / "cache"
+
+    @property
+    def optimizations(self) -> Path:
+        """Return the immutable optimization-report directory."""
+        return self.root / "optimizations"
 
     @property
     def current(self) -> Path:
@@ -74,6 +82,11 @@ class ModelArtifactStore:
         if not all(path.is_file() for path in (model_path, metadata_path, validation_path)):
             raise ModelArtifactError("current model run is incomplete")
         metadata = _read_json(metadata_path, "model metadata")
+        _read_json(validation_path, "model validation")
+        if metadata.get("model_contract_revision") != MODEL_CONTRACT_REVISION:
+            raise ModelArtifactError("model contract revision mismatch")
+        if metadata.get("features") != list(FEATURE_COLUMNS):
+            raise ModelArtifactError("model feature order mismatch")
         for name in (
             "dataset_fingerprint",
             "dataset_schema_fingerprint",

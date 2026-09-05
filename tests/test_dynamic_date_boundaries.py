@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -23,6 +24,29 @@ from mystery_quant.utils.trading_calendar import (
 )
 
 _OPEN_DATES = (date(2024, 1, 4), date(2024, 1, 5), date(2024, 1, 8))
+
+
+def _platform_dependencies() -> dict[str, object]:
+    return {
+        "dataset_workflow": SimpleNamespace(
+            build=lambda **kwargs: SimpleNamespace(mode="incremental")
+        ),
+        "trainer": SimpleNamespace(
+            train=lambda **kwargs: SimpleNamespace(
+                mode="skipped_unchanged",
+                run_id="model-run",
+                validation=None,
+            )
+        ),
+        "predictor": SimpleNamespace(
+            predict=lambda: SimpleNamespace(
+                mode="predicted",
+                run_id="model-run",
+                candidates=50,
+            )
+        ),
+        "show_progress": False,
+    }
 
 
 class CalendarProvider:
@@ -294,6 +318,7 @@ def test_platform_legacy_today_uses_end_of_day_for_all_raw_data(
         fetcher=fetcher,
         storage=storage,
         today=lambda: _OPEN_DATES[-1],
+        **_platform_dependencies(),
     ).run(preflight=False)
 
     assert result.target_date == _OPEN_DATES[-1]
@@ -319,6 +344,7 @@ def test_platform_initialization_before_cutoff_uses_previous_date_for_all_raw_da
         fetcher=fetcher,
         storage=storage,
         now=lambda: datetime(2024, 1, 8, 20, 0, tzinfo=ZoneInfo("Asia/Shanghai")),
+        **_platform_dependencies(),
     ).run(preflight=False)
 
     assert result.target_date == _OPEN_DATES[-2]
@@ -348,6 +374,7 @@ def test_platform_configured_end_skips_calendar_cutoff(
         fetcher=fetcher,
         storage=storage,
         now=lambda: datetime(2024, 1, 8, 19, 0, tzinfo=ZoneInfo("Asia/Shanghai")),
+        **_platform_dependencies(),
     ).run(preflight=False)
 
     assert result.target_date == _OPEN_DATES[-2]

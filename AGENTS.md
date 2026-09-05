@@ -39,12 +39,12 @@
 项目按固定顺序演进和每日执行：数据库拉取 -> CSV 数据集 -> 模型训练或预测 -> 交易策略 -> 回测。统一入口是一次性命令 `mystery-quant run`，由 Windows 任务计划或 cron 在供应商当日数据发布后每日触发；仓库不实现常驻调度器。
 
 1. **数据库阶段（已接入平台）**：活动库不存在，或 raw-only schema 合法但没有 raw 行、成功分区观测和可恢复 checkpoint 时，从 `initial_backfill_date` 全量同步至北京时间数据可用日，并通过临时 DuckDB 校验后原子安装；已有可复用状态时只补该范围内的交易日缺失分区。非法 schema 必须非破坏性失败。
-2. **数据集阶段（已提供独立能力，未接入平台）**：初始格式为 CSV。没有兼容数据集时全量制作；已有数据集时只增加新交易日。追加前必须校验，失败时恢复旧文件；内部缺口、源分区集合变化或契约变化使用同目录临时文件原子替换。
-3. **模型阶段（已提供独立能力，未接入平台）**：交易日只加载已保存权重预测，禁止临时训练；非交易日训练并保存权重。最新 60 个全市场标签完整交易日固定作为唯一验证集，更早数据全部用于训练，不另设测试集。该口径存在调参过拟合风险，属于个人研究约束。交易日缺少权重时明确失败。
+2. **数据集阶段（已接入平台）**：初始格式为 CSV。没有兼容数据集时全量制作；已有数据集时只增加新交易日。追加前必须校验，失败时恢复旧文件；内部缺口、源分区集合变化或契约变化使用同目录临时文件原子替换。
+3. **模型阶段（已接入平台）**：目标数据日等于运行日时只加载已保存权重预测，禁止临时训练；否则普通训练沿用当前已晋级配方，显式 `model train --optimize` 才运行 12 个注册配方。最新 60 个全市场标签完整交易日固定作为外层研究验证集，不参与内层候选选择；此前最后 180 日组成三个扩展时间折。没有独立测试集，外层结果不能称为无偏样本外成绩。预测时缺少权重必须明确失败。
 4. **交易策略阶段（暂缓）**：只保留执行顺序，不做实现和详细技术设计。
 5. **回测阶段（暂缓）**：只保留执行顺序，不做实现和详细技术设计。
 
-当前 `mystery-quant run` 只执行数据库阶段，不得调用或伪造后续阶段。旧 `limit_up_v1`、`limit_up_v2`、`model audit-capture` 及其数据集、权重和命令已经归档并清场；历史结论只查阅 `docs/archive/limit-up-experiment-history.md`，不得恢复旧合同。新数据集和模型按 `docs/platform-dataset-model-development-plan.md` 分批实现并独立验收，通过前不得接入根级 `run`。
+当前 `mystery-quant run` 按数据库 -> 数据集 -> 模型顺序执行；上游失败必须停止下游，平台运行不得自动触发模型优化。旧 `limit_up_v1`、`limit_up_v2`、`model audit-capture` 及其数据集、权重和命令已经归档并清场；历史结论只查阅 `docs/archive/limit-up-experiment-history.md`，不得恢复旧合同。
 
 ## 编码要求（Clean Code）
 
@@ -90,10 +90,10 @@ raw / meta 表清单、主键和同步范围见 `docs/architecture.md`。自动�
 
 - `data.provider_client` 负责供应商客户端调用，`data.source_frames` 负责 raw 响应归一化，`data.repository_queries` 只构造参数化只读 SQL。
 - `data.pagination_core`、`data.sync_audit`、`data.database_files`、`data.backup_artifacts` 和 `data.lock_process` 分别承载分页纯逻辑、审计写入、文件生命周期、备份清单和锁进程边界；`pagination`、`raw_sync`、`rebuild` 保留工作流编排。
-- `platform_workflow.DailyPlatformWorkflow` 只按数据库状态选择全量初始化或增量同步；不直接访问 Tushare/DuckDB，也不复制数据层算法。`cli.platform_workflows` 只注册根级 `run` 命令。
+- `platform_workflow.DailyPlatformWorkflow` 顺序编排已实现的数据、数据集和模型工作流；各阶段仍通过既有公共边界工作，不复制供应商、DuckDB、特征或模型算法。`cli.platform_workflows` 只注册和展示根级 `run` 命令。
 - `cli.presentation` 只负责结果展示和脱敏错误文本，命令模块负责参数、配置和工作流装配，不复制数据或模型算法。
 
-根 CLI 当前注册 `run`、`data`、`dataset` 和 `model`；`dataset build`、`model train`、`model predict` 只用于独立验收，尚未接入根级 `run`。策略、回测、通知和工具空壳仍不实现新业务；第二阶段不得改变 raw schema、checkpoint 或数据库平台合同。
+根 CLI 当前注册 `run`、`data`、`dataset` 和 `model`；`dataset build`、`model train`、`model train --optimize`、`model predict` 继续作为独立操作入口，前三阶段同时已接入根级 `run`。默认模型配方是已晋级的 `recent_weighted`；优化候选未同时通过内层时间折、外层配对 bootstrap 和非劣门槛时不得更新 `current.json`。策略、回测、通知和工具空壳仍不实现新业务；第二阶段不得改变 raw schema、checkpoint 或数据库平台合同。
 
 ## Git：中文提交，按需推送
 

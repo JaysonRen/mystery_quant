@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from pathlib import Path
+from typing import Any
 
+import lightgbm
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
 import pytest
 
+import mystery_quant.model.workflow as model_workflow
 from mystery_quant.config import Settings
 from mystery_quant.dataset.artifacts import (
     DatasetArtifactPaths,
@@ -20,16 +23,47 @@ from mystery_quant.dataset.artifacts import (
     write_frame,
     write_json,
 )
-from mystery_quant.model.artifacts import ModelArtifactPaths
-from mystery_quant.model.backend import RankingModel
+from mystery_quant.model.artifacts import ModelArtifactError, ModelArtifactPaths, ModelArtifactStore
+from mystery_quant.model.backend import (
+    LightGBMBackend,
+    RankingBackendError,
+    RankingModel,
+    RankingTrainingResult,
+    _train_model,
+)
 from mystery_quant.model.contract import (
+    BASELINE_RECIPE,
+    DEFAULT_RECIPE,
     EARLY_STOPPING_ROUNDS,
     MODEL_PARAMETERS,
     NUM_BOOST_ROUND,
+    TRAINING_LOG_PERIOD,
     VALIDATION_DAYS,
+    ModelRecipe,
+    parameter_fingerprint,
+    recipe_from_metadata,
+    registered_recipes,
+    stage_one_recipes,
+    stage_two_recipes,
 )
-from mystery_quant.model.data import ModelDataError, PreparedModelData, prepare_model_data
-from mystery_quant.model.evaluation import evaluate_rankings, stable_top
+from mystery_quant.model.data import (
+    ModelDataError,
+    PreparedModelData,
+    TemporalFold,
+    prepare_model_data,
+    prepare_temporal_folds,
+)
+from mystery_quant.model.evaluation import (
+    evaluate_rankings,
+    paired_bootstrap_lower_bound,
+    stable_top,
+)
+from mystery_quant.model.optimization import (
+    OptimizationOutcome,
+    OptimizationTrial,
+    _assess_recipes,
+    _select_recipe,
+)
 from mystery_quant.model.workflow import (
     DailyModelWorkflow,
     LimitUpModelPredictor,
@@ -65,17 +99,50 @@ class FakeBackend:
     def version(self) -> str:
         return "fake-1"
 
-    def train(self, prepared: PreparedModelData) -> tuple[RankingModel, int]:
+    def train(
+        self,
+        prepared: PreparedModelData,
+        recipe: object = None,
+        *,
+        show_progress: bool = True,
+    ) -> RankingTrainingResult:
+        del recipe, show_progress
         self.train_calls += 1
         self.prepared = prepared
         if self.fail_training:
             raise RuntimeError("synthetic training failure")
-        return FakeModel(), 17
+        return RankingTrainingResult(
+            FakeModel(),
+            17,
+            {"validation": {"ndcg@50": (0.1, 0.2)}},
+            tuple({"feature": name, "gain": 1.0, "split": 1} for name in FEATURE_COLUMNS),
+        )
 
     def load(self, path: Path) -> RankingModel:
         if not path.is_file():
             raise OSError("missing fake model")
         return FakeModel()
+
+
+class FakeOptimizationSession:
+    """Return one deterministic outer candidate without real LightGBM work."""
+
+    def train_outer(
+        self,
+        recipe: ModelRecipe,
+        *,
+        show_progress: bool,
+    ) -> RankingTrainingResult:
+        del recipe, show_progress
+        return RankingTrainingResult(FakeModel(), 23, {}, ())
+
+
+class FakeOptimizationBackend(FakeBackend):
+    """Expose the optimization session expected by the trainer."""
+
+    def tuning_session(self, prepared: PreparedModelData) -> FakeOptimizationSession:
+        del prepared
+        return FakeOptimizationSession()
 
 
 def _settings(tmp_path: Path) -> Settings:
@@ -93,6 +160,7 @@ def _write_dataset(
     days: int = 62,
     rows_per_day: int = 3,
     daily_rows: int = 3,
+    history_offset: float = 0.0,
 ) -> DatasetArtifactPaths:
     paths = DatasetArtifactPaths(tmp_path / "datasets" / "limit_up")
     paths.root.mkdir(parents=True, exist_ok=True)
@@ -103,7 +171,9 @@ def _write_dataset(
             record: dict[str, object] = {
                 "signal_date": signal_date,
                 "ts_code": f"{600000 + code_index:06d}.SH",
-                **{name: float(day_index + code_index) for name in FEATURE_COLUMNS},
+                **{
+                    name: float(day_index + code_index) + history_offset for name in FEATURE_COLUMNS
+                },
                 "target_normalized_close_gain": float(code_index) / 10,
                 "target_open_eligible": code_index % 2 == 0,
                 "target_close_sealed": code_index == 0,
@@ -182,12 +252,64 @@ def test_fixed_recipe_and_latest_sixty_day_split(tmp_path: Path) -> None:
     assert prepared.validation_groups == (3,) * 60
 
 
+def test_temporal_optimization_folds_are_expanding_without_leakage(tmp_path: Path) -> None:
+    paths = _write_dataset(tmp_path, days=241)
+    state = json.loads(paths.state.read_text(encoding="utf-8"))
+    prepared = prepare_model_data(paths, state, tmp_path / "cache")
+
+    folds = prepare_temporal_folds(paths, prepared)
+
+    assert len(prepared.training_dates) == 181
+    assert [len(fold.training_dates) for fold in folds] == [1, 61, 121]
+    assert [len(fold.validation_dates) for fold in folds] == [60, 60, 60]
+    assert (
+        tuple(date for fold in folds for date in fold.validation_dates)
+        == (prepared.training_dates[-180:])
+    )
+    for fold in folds:
+        assert max(fold.training_dates) < min(fold.validation_dates)
+        assert fold.validation_rows_path.is_file()
+
+
+def test_twelve_registered_recipes_expand_from_stage_one_winner() -> None:
+    stage_one = stage_one_recipes()
+    stage_two = stage_two_recipes(stage_one[2])
+
+    assert len(stage_one) == 4
+    assert len(stage_two) == 8
+    assert len({recipe.recipe_id for recipe in (*stage_one, *stage_two)}) == 12
+    assert stage_one[1].parameters["eval_at"] == [50, 10]
+    assert stage_one[1].parameters["lambdarank_truncation_level"] == 53
+    assert stage_one[2].parameters["label_gain"] == [0, 1, 2, 4, 15]
+    assert stage_one[3].parameters["label_gain"] == [0, 1, 2, 3, 20]
+    assert stage_two[5].date_weight_half_life == 252
+    assert stage_two[6].training_window_dates == 500
+    assert stage_two[7].num_boost_round == 2500
+    assert stage_two[7].early_stopping_rounds == 150
+    assert len(registered_recipes()) == 36
+
+
 def test_training_requires_at_least_sixty_one_complete_dates(tmp_path: Path) -> None:
     paths = _write_dataset(tmp_path, days=60)
     state = json.loads(paths.state.read_text(encoding="utf-8"))
 
     with pytest.raises(ModelDataError, match="61"):
         prepare_model_data(paths, state, tmp_path / "cache")
+
+
+def test_partial_label_dates_are_excluded_from_both_splits(tmp_path: Path) -> None:
+    paths = _write_dataset(tmp_path, days=63)
+    state = json.loads(paths.state.read_text(encoding="utf-8"))
+    partial_date = date(2024, 1, 4).isoformat()
+    state["complete_label_dates"] = [
+        value for value in state["complete_label_dates"] if value != partial_date
+    ]
+
+    prepared = prepare_model_data(paths, state, tmp_path / "cache")
+
+    assert partial_date not in {value.isoformat() for value in prepared.training_dates}
+    assert partial_date not in {value.isoformat() for value in prepared.validation_dates}
+    assert len(prepared.validation_dates) == VALIDATION_DAYS
 
 
 def test_metrics_and_top_order_are_deterministic() -> None:
@@ -213,6 +335,10 @@ def test_metrics_and_top_order_are_deterministic() -> None:
     assert model["top50_recall"] == 1.0
     assert model["top10_hit_day_ratio"] == 1.0
     assert model["opening_gate_precision_at_10"] == pytest.approx(0.75)
+    assert model["ndcg_days"] == 2
+    assert model["ndcg_candidates"] == 6
+    assert model["ndcg_relevant_candidates"] == 4
+    assert first["random_baseline"]["ndcg_candidates"] == 6
     assert {
         "trading_days",
         "precision_at_1",
@@ -228,13 +354,89 @@ def test_metrics_and_top_order_are_deterministic() -> None:
     assert list(tied["ts_code"]) == ["000001.SZ", "000001.SZ", "000002.SZ"]
 
 
+def test_paired_bootstrap_is_deterministic_and_requires_matching_dates() -> None:
+    baseline = [{"signal_date": f"2024-01-{day:02d}", "metric": 0.1} for day in range(1, 11)]
+    candidate = [{"signal_date": f"2024-01-{day:02d}", "metric": 0.2} for day in range(1, 11)]
+
+    first = paired_bootstrap_lower_bound(candidate, baseline, "metric")
+    second = paired_bootstrap_lower_bound(candidate, baseline, "metric")
+
+    assert first == second == pytest.approx(0.1)
+    with pytest.raises(ValueError, match="dates must match"):
+        paired_bootstrap_lower_bound(candidate[:-1], baseline, "metric")
+
+
+def test_recipe_selection_requires_two_fold_wins_and_positive_lower_bound(
+    tmp_path: Path,
+) -> None:
+    baseline, candidate = stage_one_recipes()[:2]
+    days = (date(2024, 1, 1), date(2024, 1, 2), date(2024, 1, 3))
+    folds = tuple(
+        TemporalFold(
+            f"fold_{index}",
+            0,
+            1,
+            1,
+            2,
+            (day - timedelta(days=1),),
+            (day,),
+            (1,),
+            (1,),
+            tmp_path / f"fold_{index}.csv",
+        )
+        for index, day in enumerate(days, start=1)
+    )
+    baseline_values = (0.1, 0.1, 0.1)
+    candidate_values = (0.2, 0.2, 0.09)
+    trials: list[OptimizationTrial] = []
+    for recipe, values in (
+        (baseline, baseline_values),
+        (candidate, candidate_values),
+    ):
+        for fold, value in zip(folds, values, strict=True):
+            metrics = {
+                "opening_gate_precision_at_10": value,
+                "precision_at_10": value,
+                "top50_recall": value,
+                "ndcg_at_50": value,
+            }
+            trials.append(
+                OptimizationTrial(
+                    recipe.recipe_id,
+                    fold.fold_id,
+                    1,
+                    0.1,
+                    {
+                        "model": metrics,
+                        "daily": [{"signal_date": str(fold.validation_dates[0]), **metrics}],
+                    },
+                    {},
+                )
+            )
+
+    assessments = _assess_recipes(
+        (baseline, candidate),
+        trials,
+        baseline,
+        folds,
+    )
+
+    assert assessments[1].fold_wins == 2
+    assert assessments[1].bootstrap_lower_bound > 0.0
+    assert assessments[1].is_eligible is True
+    assert _select_recipe(assessments, baseline) == candidate
+    assert _select_recipe(assessments, baseline) == candidate
+
+
 def test_training_installs_immutable_run_and_skips_same_fingerprints(tmp_path: Path) -> None:
     paths = _write_dataset(tmp_path)
     backend = FakeBackend()
+    progress: list[str] = []
     trainer = LimitUpModelTrainer(
         _settings(tmp_path),
         backend=backend,
         dataset_paths=paths,
+        progress_callback=progress.append,
     )
 
     first = trainer.train()
@@ -247,8 +449,61 @@ def test_training_installs_immutable_run_and_skips_same_fingerprints(tmp_path: P
     assert first.model_path.read_text(encoding="utf-8") == "fake model\n"
     assert first.metadata_path.is_file()
     report = json.loads(first.validation_path.read_text(encoding="utf-8"))
-    assert set(report) == {"model", "random_baseline", "random_seed"}
+    assert {
+        "model",
+        "random_baseline",
+        "exact_random_baseline",
+        "confidence_intervals",
+        "daily",
+        "label_distribution",
+        "feature_importance",
+    }.issubset(report)
+    history = json.loads(
+        (first.model_path.parent / "training_history.json").read_text(encoding="utf-8")
+    )
+    assert history == {
+        "best_iteration": 17,
+        "evaluation": {"validation": {"ndcg@50": [0.1, 0.2]}},
+        "log_period": 25,
+    }
+    assert len(progress) == 1
+    assert "model-train dataset=" in progress[0]
+    assert first.recipe_id == DEFAULT_RECIPE.recipe_id == "recent_weighted"
+    assert "recipe_id=recent_weighted" in progress[0]
+    assert "training_rows=6 validation_rows=180" in progress[0]
     assert len(list(first.model_path.parents[1].iterdir())) == 1
+
+
+def test_legacy_baseline_metadata_without_recipe_remains_compatible(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = _write_dataset(tmp_path)
+    settings = _settings(tmp_path)
+    backend = FakeBackend()
+    monkeypatch.setattr(model_workflow, "DEFAULT_RECIPE", BASELINE_RECIPE)
+    first = LimitUpModelTrainer(settings, backend=backend, dataset_paths=paths).train()
+    metadata = json.loads(first.metadata_path.read_text(encoding="utf-8"))
+    del metadata["recipe"]
+    write_json(first.metadata_path, metadata)
+
+    second = LimitUpModelTrainer(settings, backend=backend, dataset_paths=paths).train()
+
+    assert second.mode == "skipped_unchanged"
+    assert second.run_id == first.run_id
+    assert backend.train_calls == 1
+
+
+def test_unregistered_recipe_is_rejected_even_with_a_matching_fingerprint() -> None:
+    recipe = ModelRecipe("unregistered", MODEL_PARAMETERS)
+    metadata = {
+        "parameters": MODEL_PARAMETERS,
+        "recipe": recipe.as_dict(),
+        "parameter_fingerprint": parameter_fingerprint(recipe),
+    }
+
+    with pytest.raises(ValueError, match="not registered"):
+        recipe_from_metadata(metadata)
 
 
 def test_pointer_failure_preserves_old_current_model(tmp_path: Path) -> None:
@@ -268,6 +523,25 @@ def test_pointer_failure_preserves_old_current_model(tmp_path: Path) -> None:
 
     with pytest.raises(ModelWorkflowError):
         trainer.train()
+
+    assert current_path.read_bytes() == old_pointer
+    assert json.loads(current_path.read_text(encoding="utf-8"))["run_id"] == first.run_id
+
+
+def test_training_failure_preserves_old_current_model(tmp_path: Path) -> None:
+    paths = _write_dataset(tmp_path)
+    settings = _settings(tmp_path)
+    first = LimitUpModelTrainer(settings, backend=FakeBackend(), dataset_paths=paths).train()
+    _write_dataset(tmp_path, days=63)
+    current_path = ModelArtifactPaths(tmp_path / "models" / "limit_up").current
+    old_pointer = current_path.read_bytes()
+
+    with pytest.raises(RuntimeError, match="synthetic training failure"):
+        LimitUpModelTrainer(
+            settings,
+            backend=FakeBackend(fail_training=True),
+            dataset_paths=paths,
+        ).train()
 
     assert current_path.read_bytes() == old_pointer
     assert json.loads(current_path.read_text(encoding="utf-8"))["run_id"] == first.run_id
@@ -303,6 +577,333 @@ def test_prediction_writes_stable_top_fifty(tmp_path: Path) -> None:
     )
     assert list(output["rank"]) == list(range(1, 51))
     assert list(output["ts_code"]) == sorted(output["ts_code"])
+
+
+def test_prediction_accepts_a_model_when_only_later_dates_are_appended(tmp_path: Path) -> None:
+    paths = _write_dataset(tmp_path)
+    settings = _settings(tmp_path)
+    backend = FakeBackend()
+    trained = LimitUpModelTrainer(settings, backend=backend, dataset_paths=paths).train()
+    _write_dataset(tmp_path, days=63)
+
+    result = LimitUpModelPredictor(settings, backend=backend, dataset_paths=paths).predict()
+
+    assert result.run_id == trained.run_id
+
+
+def test_prediction_rejects_a_model_when_historical_content_changes(tmp_path: Path) -> None:
+    paths = _write_dataset(tmp_path)
+    settings = _settings(tmp_path)
+    backend = FakeBackend()
+    LimitUpModelTrainer(settings, backend=backend, dataset_paths=paths).train()
+    _write_dataset(tmp_path, days=63, history_offset=1.0)
+
+    with pytest.raises(ModelWorkflowError, match="dataset_fingerprint"):
+        LimitUpModelPredictor(settings, backend=backend, dataset_paths=paths).predict()
+
+
+def test_prediction_rejects_a_model_when_history_is_rolled_back(tmp_path: Path) -> None:
+    paths = _write_dataset(tmp_path, days=63)
+    settings = _settings(tmp_path)
+    backend = FakeBackend()
+    LimitUpModelTrainer(settings, backend=backend, dataset_paths=paths).train()
+    _write_dataset(tmp_path, days=62)
+
+    with pytest.raises(ModelWorkflowError, match="dataset_fingerprint"):
+        LimitUpModelPredictor(settings, backend=backend, dataset_paths=paths).predict()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    (("model_contract_revision", 99), ("features", [])),
+)
+def test_current_model_load_rejects_invalid_metadata_contract(
+    tmp_path: Path, field: str, value: object
+) -> None:
+    paths = _write_dataset(tmp_path)
+    settings = _settings(tmp_path)
+    trained = LimitUpModelTrainer(settings, backend=FakeBackend(), dataset_paths=paths).train()
+    metadata = json.loads(trained.metadata_path.read_text(encoding="utf-8"))
+    metadata[field] = value
+    write_json(trained.metadata_path, metadata)
+
+    with pytest.raises(ModelArtifactError, match="model"):
+        ModelArtifactStore(ModelArtifactPaths(tmp_path / "models" / "limit_up")).load_current()
+
+
+def test_current_model_load_rejects_invalid_validation_json(tmp_path: Path) -> None:
+    paths = _write_dataset(tmp_path)
+    settings = _settings(tmp_path)
+    trained = LimitUpModelTrainer(settings, backend=FakeBackend(), dataset_paths=paths).train()
+    trained.validation_path.write_text("not-json", encoding="utf-8")
+
+    with pytest.raises(ModelArtifactError, match="validation"):
+        ModelArtifactStore(ModelArtifactPaths(tmp_path / "models" / "limit_up")).load_current()
+
+
+def test_lightgbm_errors_are_normalized(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    prepared = PreparedModelData(
+        tmp_path / "train.csv",
+        tmp_path / "validation.csv",
+        tmp_path / "validation_rows.csv",
+        (1,),
+        (1,),
+        (date(2024, 1, 2),),
+        (date(2024, 1, 3),),
+    )
+
+    def fail_dataset(*args: object, **kwargs: object) -> object:
+        del args, kwargs
+        raise lightgbm.basic.LightGBMError("synthetic backend failure")
+
+    monkeypatch.setattr(lightgbm, "Dataset", fail_dataset)
+    with pytest.raises(RankingBackendError, match="LightGBM training failed"):
+        LightGBMBackend().train(prepared)
+
+    def fail_booster(*args: object, **kwargs: object) -> object:
+        del args, kwargs
+        raise lightgbm.basic.LightGBMError("synthetic load failure")
+
+    monkeypatch.setattr(lightgbm, "Booster", fail_booster)
+    with pytest.raises(RankingBackendError, match="LightGBM model loading failed"):
+        LightGBMBackend().load(tmp_path / "model.txt")
+
+
+def test_training_callbacks_log_every_twenty_five_rounds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observed: dict[str, object] = {}
+
+    class FakeCallback:
+        order = 10
+        before_iteration = False
+
+        def __call__(self, env: object) -> None:
+            del env
+
+    class FakeBooster:
+        best_iteration = 7
+
+        def current_iteration(self) -> int:
+            return 7
+
+        def feature_importance(self, *, importance_type: str) -> npt.NDArray[np.float64]:
+            del importance_type
+            return np.zeros(len(FEATURE_COLUMNS), dtype="float64")
+
+        def feature_name(self) -> list[str]:
+            return list(FEATURE_COLUMNS)
+
+    def fake_early_stopping(
+        rounds: int,
+        *,
+        verbose: bool,
+        first_metric_only: bool,
+    ) -> FakeCallback:
+        observed["early_stopping"] = (rounds, verbose, first_metric_only)
+        return FakeCallback()
+
+    def fake_log_evaluation(*, period: int) -> FakeCallback:
+        observed["log_period"] = period
+        return FakeCallback()
+
+    def fake_record_evaluation(history: object) -> FakeCallback:
+        observed["history"] = history
+        return FakeCallback()
+
+    def fake_train(*args: object, **kwargs: object) -> FakeBooster:
+        del args
+        observed["parameters"] = kwargs
+        return FakeBooster()
+
+    monkeypatch.setattr(lightgbm, "early_stopping", fake_early_stopping)
+    monkeypatch.setattr(lightgbm, "log_evaluation", fake_log_evaluation)
+    monkeypatch.setattr(lightgbm, "record_evaluation", fake_record_evaluation)
+    monkeypatch.setattr(lightgbm, "train", fake_train)
+
+    result = _train_model(
+        Any,
+        Any,
+        stage_one_recipes()[1],
+        show_progress=True,
+    )
+
+    assert observed["log_period"] == TRAINING_LOG_PERIOD == 25
+    assert observed["early_stopping"] == (100, True, True)
+    assert observed["history"] == {}
+    assert result.best_iteration == 7
+
+
+def test_lightgbm_tuning_session_reuses_dataset_with_rank50_metrics(
+    tmp_path: Path,
+) -> None:
+    groups = (5,) * 8
+    labels = np.tile(np.arange(5, dtype="int64"), 8)
+    generator = np.random.default_rng(7)
+    training = pd.DataFrame(
+        generator.normal(size=(len(labels), len(FEATURE_COLUMNS))),
+        columns=list(FEATURE_COLUMNS),
+    )
+    training.insert(0, "target_relevance", labels)
+    validation = training.iloc[:10].copy()
+    train_path = tmp_path / "train.csv"
+    validation_path = tmp_path / "validation.csv"
+    validation_rows_path = tmp_path / "validation_rows.csv"
+    training.to_csv(train_path, header=False, index=False)
+    validation.to_csv(validation_path, header=False, index=False)
+    validation_rows_path.write_text("unused\n", encoding="utf-8")
+    dates = tuple(date(2024, 1, 2) + timedelta(days=index) for index in range(8))
+    prepared = PreparedModelData(
+        train_path,
+        validation_path,
+        validation_rows_path,
+        groups,
+        (5, 5),
+        dates,
+        dates[:2],
+    )
+    fold = TemporalFold(
+        "fold_1",
+        0,
+        4,
+        4,
+        6,
+        dates[:4],
+        dates[4:6],
+        groups[:4],
+        groups[4:6],
+        validation_rows_path,
+    )
+    backend = LightGBMBackend()
+    session = backend.tuning_session(prepared)
+    aligned = replace(
+        stage_one_recipes()[1],
+        num_boost_round=2,
+        early_stopping_rounds=1,
+    )
+    query_bagging = replace(
+        stage_two_recipes(stage_one_recipes()[1])[3],
+        num_boost_round=2,
+        early_stopping_rounds=1,
+    )
+    baseline = replace(
+        BASELINE_RECIPE,
+        num_boost_round=2,
+        early_stopping_rounds=1,
+    )
+
+    aligned_result = session.train_fold(fold, aligned, show_progress=False)
+    query_result = session.train_fold(fold, query_bagging, show_progress=False)
+    baseline_result = session.train_fold(fold, baseline, show_progress=False)
+
+    assert tuple(aligned_result.evaluation_history["validation"]) == (
+        "ndcg@50",
+        "ndcg@10",
+    )
+    assert tuple(query_result.evaluation_history["validation"]) == (
+        "ndcg@50",
+        "ndcg@10",
+    )
+    assert tuple(baseline_result.evaluation_history["validation"])[:2] == (
+        "ndcg@50",
+        "ndcg@10",
+    )
+    assert "ndcg@1" in baseline_result.evaluation_history["validation"]
+    assert len(aligned_result.feature_importance) == len(FEATURE_COLUMNS)
+
+
+def _promotion_report(
+    opening_gate: float,
+    *,
+    precision_at_10: float = 0.1,
+    top50_recall: float = 0.1,
+    ndcg_at_50: float = 0.2,
+) -> dict[str, object]:
+    return {
+        "model": {
+            "opening_gate_precision_at_10": opening_gate,
+            "precision_at_10": precision_at_10,
+            "top50_recall": top50_recall,
+            "ndcg_at_50": ndcg_at_50,
+        },
+        "daily": [
+            {
+                "signal_date": f"2024-01-{day:02d}",
+                "opening_gate_precision_at_10": opening_gate,
+            }
+            for day in range(1, 11)
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("candidate_report", "expected_mode", "pointer_changes"),
+    (
+        (_promotion_report(0.2), "optimized_promoted", True),
+        (
+            _promotion_report(0.2, precision_at_10=0.08),
+            "optimized_rejected",
+            False,
+        ),
+    ),
+)
+def test_optimization_atomically_promotes_or_preserves_current_pointer(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    candidate_report: dict[str, object],
+    expected_mode: str,
+    pointer_changes: bool,
+) -> None:
+    paths = _write_dataset(tmp_path)
+    settings = _settings(tmp_path)
+    backend = FakeOptimizationBackend()
+    first = LimitUpModelTrainer(settings, backend=backend, dataset_paths=paths).train()
+    current_path = ModelArtifactPaths(tmp_path / "models" / "limit_up").current
+    old_pointer = current_path.read_bytes()
+    selected = stage_one_recipes()[1]
+    outcome = OptimizationOutcome(
+        BASELINE_RECIPE,
+        selected,
+        selected,
+        (),
+        (),
+    )
+    current_report = _promotion_report(0.1)
+    monkeypatch.setattr(model_workflow, "prepare_temporal_folds", lambda *args: ())
+    monkeypatch.setattr(
+        model_workflow.TemporalModelOptimizer,
+        "run",
+        lambda self: outcome,
+    )
+    monkeypatch.setattr(
+        model_workflow.LimitUpModelTrainer,
+        "_evaluate_current",
+        lambda self, current, prepared: current_report,
+    )
+    monkeypatch.setattr(
+        model_workflow,
+        "_validation_report",
+        lambda trained, validation_rows: candidate_report,
+    )
+
+    result = LimitUpModelTrainer(settings, backend=backend, dataset_paths=paths).train(
+        optimize=True
+    )
+
+    assert result.mode == expected_mode
+    assert result.run_id != first.run_id
+    assert result.model_path.is_file()
+    assert result.optimization_report_path is not None
+    assert result.optimization_report_path.is_file()
+    report = json.loads(result.optimization_report_path.read_text(encoding="utf-8"))
+    assert report["promotion"]["accepted"] is pointer_changes
+    assert report["outer"]["candidate_run_id"] == result.run_id
+    pointer = json.loads(current_path.read_text(encoding="utf-8"))
+    if pointer_changes:
+        assert pointer["run_id"] == result.run_id
+    else:
+        assert current_path.read_bytes() == old_pointer
+        assert pointer["run_id"] == first.run_id
 
 
 @dataclass

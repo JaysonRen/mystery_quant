@@ -31,6 +31,7 @@ _BOOLEAN_LABEL_COLUMNS: Final[frozenset[str]] = frozenset(
         "target_open_eligible",
         "target_close_sealed",
         "target_effective_limit_up",
+        "target_one_price_limit_up",
     }
 )
 
@@ -192,9 +193,10 @@ class DatasetArtifactStore:
 
 
 def schema_fingerprint() -> str:
-    """Return the stable fingerprint of the ordered dataset schema."""
+    """Return the stable fingerprint of the dataset revision and ordered schema."""
     payload = json.dumps(
         {
+            "contract_revision": DATASET_CONTRACT_REVISION,
             "history_columns": HISTORY_COLUMNS,
             "daily_columns": DAILY_COLUMNS,
         },
@@ -248,12 +250,10 @@ def build_dataset_state(
     daily_rows, latest_daily_date = _validate_csv(daily_path, DAILY_COLUMNS)
     daily_fingerprint = file_fingerprint(daily_path)
     ordered_statistics = {name: dict(date_statistics[name]) for name in sorted(date_statistics)}
-    complete_label_dates = [
+    usable_label_dates = [
         name
         for name, statistics in ordered_statistics.items()
-        if _mapping_non_negative_int(statistics, "eligible_rows") > 0
-        and _mapping_non_negative_int(statistics, "eligible_rows")
-        == _mapping_non_negative_int(statistics, "complete_label_rows")
+        if _mapping_non_negative_int(statistics, "history_rows") > 0
     ]
     dataset_fingerprint = mapping_fingerprint(
         {
@@ -277,7 +277,7 @@ def build_dataset_state(
         "daily_columns": list(DAILY_COLUMNS),
         "completed_signal_date": _date_text(completed_signal_date),
         "processed_signal_dates": [value.isoformat() for value in processed_signal_dates],
-        "complete_label_dates": complete_label_dates,
+        "usable_label_dates": usable_label_dates,
         "date_statistics": ordered_statistics,
         "source_partition_fingerprints": dict(sorted(source_partition_fingerprints.items())),
         "signal_start_date": _date_text(
@@ -393,7 +393,7 @@ def _validate_numeric_values(frame: pd.DataFrame, columns: tuple[str, ...], name
             raise ArtifactValidationError(f"dataset CSV contains infinite values: {name}")
     if columns == HISTORY_COLUMNS:
         relevance = pd.to_numeric(frame["target_relevance"], errors="coerce")
-        if not relevance.isin((0, 1, 2, 3, 4)).all():
+        if not relevance.isin((0, 1, 2, 3)).all():
             raise ArtifactValidationError(f"dataset CSV contains invalid relevance: {name}")
 
 
@@ -475,7 +475,7 @@ def _validate_state(
         _state_date(state, name)
     if "processed_signal_dates" not in state:
         raise ArtifactValidationError("dataset state field is missing: processed_signal_dates")
-    complete_dates = _state_dates(state, "complete_label_dates")
+    usable_dates = _state_dates(state, "usable_label_dates")
     statistics = state.get("date_statistics")
     if not isinstance(statistics, dict):
         raise ArtifactValidationError("dataset state date statistics are missing")
@@ -518,9 +518,9 @@ def _validate_state(
         raise ArtifactValidationError("dataset state completion date mismatch")
     if not processed and completed is not None:
         raise ArtifactValidationError("dataset state has no processed dates")
-    if not set(complete_dates).issubset(processed):
-        raise ArtifactValidationError("dataset complete dates are outside the processed range")
-    _validate_date_statistics(statistics, processed, complete_dates, history_rows)
+    if not set(usable_dates).issubset(processed):
+        raise ArtifactValidationError("dataset usable dates are outside the processed range")
+    _validate_date_statistics(statistics, processed, usable_dates, history_rows)
 
     artifacts = state.get("artifacts")
     if not isinstance(artifacts, dict):
@@ -548,12 +548,12 @@ def _validate_state(
 def _validate_date_statistics(
     statistics: Mapping[str, object],
     processed: tuple[date, ...],
-    complete_dates: tuple[date, ...],
+    usable_dates: tuple[date, ...],
     history_rows: int,
 ) -> None:
     if tuple(statistics) != tuple(value.isoformat() for value in processed):
         raise ArtifactValidationError("dataset date statistics do not match processed dates")
-    complete_text = {value.isoformat() for value in complete_dates}
+    usable_text = {value.isoformat() for value in usable_dates}
     total_history_rows = 0
     for name, value in statistics.items():
         if not isinstance(value, dict):
@@ -561,7 +561,7 @@ def _validate_date_statistics(
         eligible = _mapping_non_negative_int(value, "eligible_rows")
         complete = _mapping_non_negative_int(value, "complete_label_rows")
         rows = _mapping_non_negative_int(value, "history_rows")
-        if complete > eligible or rows != (eligible if name in complete_text else 0):
+        if complete > eligible or rows != complete or (rows > 0) != (name in usable_text):
             raise ArtifactValidationError("dataset date statistics counts are inconsistent")
         fingerprint = value.get("content_fingerprint")
         if rows > 0 and (not isinstance(fingerprint, str) or len(fingerprint) != 64):

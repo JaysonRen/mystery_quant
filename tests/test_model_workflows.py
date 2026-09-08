@@ -17,7 +17,9 @@ import pytest
 import mystery_quant.model.workflow as model_workflow
 from mystery_quant.config import Settings
 from mystery_quant.dataset.artifacts import (
+    ArtifactValidationError,
     DatasetArtifactPaths,
+    DatasetArtifactStore,
     build_dataset_state,
     frame_fingerprint,
     write_frame,
@@ -161,13 +163,15 @@ def _write_dataset(
     rows_per_day: int = 3,
     daily_rows: int = 3,
     history_offset: float = 0.0,
+    partial_date_index: int | None = None,
 ) -> DatasetArtifactPaths:
     paths = DatasetArtifactPaths(tmp_path / "datasets" / "limit_up")
     paths.root.mkdir(parents=True, exist_ok=True)
     dates = tuple(date(2024, 1, 2) + timedelta(days=index) for index in range(days))
     history_records: list[dict[str, object]] = []
     for day_index, signal_date in enumerate(dates):
-        for code_index in range(rows_per_day):
+        date_rows = rows_per_day - 1 if day_index == partial_date_index else rows_per_day
+        for code_index in range(date_rows):
             record: dict[str, object] = {
                 "signal_date": signal_date,
                 "ts_code": f"{600000 + code_index:06d}.SH",
@@ -178,8 +182,18 @@ def _write_dataset(
                 "target_open_eligible": code_index % 2 == 0,
                 "target_close_sealed": code_index == 0,
                 "target_effective_limit_up": code_index == 0,
-                "target_relevance": 4 if code_index == 0 else code_index % 4,
+                "target_one_price_limit_up": False,
+                "target_relevance": 3 if code_index == 0 else code_index % 3,
             }
+            record.update(
+                {
+                    "is_main_board": 1.0,
+                    "is_chinext": 0.0,
+                    "is_star_market": 0.0,
+                    "is_close_sealed_1d": float(code_index == 0),
+                    "is_one_price_limit_up_1d": 0.0,
+                }
+            )
             history_records.append(record)
     history = pd.DataFrame(history_records).reindex(columns=list(HISTORY_COLUMNS))
     daily_date = dates[-1]
@@ -202,7 +216,11 @@ def _write_dataset(
     for signal_date, group in history.groupby("signal_date", sort=True):
         name = signal_date.isoformat()
         statistics[name] = {
-            "eligible_rows": len(group.index),
+            "eligible_rows": (
+                rows_per_day
+                if partial_date_index is not None and signal_date == dates[partial_date_index]
+                else len(group.index)
+            ),
             "complete_label_rows": len(group.index),
             "history_rows": len(group.index),
             "content_fingerprint": frame_fingerprint(group, HISTORY_COLUMNS),
@@ -230,18 +248,15 @@ def test_fixed_recipe_and_latest_sixty_day_split(tmp_path: Path) -> None:
 
     prepared = prepare_model_data(paths, state, tmp_path / "cache")
 
-    assert MODEL_PARAMETERS == {
-        "objective": "lambdarank",
-        "metric": "ndcg",
-        "label_gain": [0, 1, 3, 7, 15],
-        "num_leaves": 40,
-        "max_depth": 7,
-        "min_data_in_leaf": 500,
-        "learning_rate": 0.035,
-        "lambda_l1": 0.2,
-        "lambda_l2": 5.0,
-        "feature_fraction": 0.8,
-    }
+    assert MODEL_PARAMETERS["objective"] == "lambdarank"
+    assert MODEL_PARAMETERS["metric"] == "ndcg"
+    assert MODEL_PARAMETERS["label_gain"] == [0, 1, 3, 15]
+    assert MODEL_PARAMETERS["eval_at"] == [50, 10]
+    assert MODEL_PARAMETERS["lambdarank_truncation_level"] == 53
+    feature_contri = MODEL_PARAMETERS["feature_contri"]
+    assert isinstance(feature_contri, list)
+    assert len(feature_contri) == len(FEATURE_COLUMNS)
+    assert feature_contri[FEATURE_COLUMNS.index("is_one_price_limit_up_1d")] == 0.0
     assert NUM_BOOST_ROUND == 1500
     assert EARLY_STOPPING_ROUNDS == 100
     assert VALIDATION_DAYS == 60
@@ -273,23 +288,24 @@ def test_temporal_optimization_folds_are_expanding_without_leakage(tmp_path: Pat
 
 def test_twelve_registered_recipes_expand_from_stage_one_winner() -> None:
     stage_one = stage_one_recipes()
-    stage_two = stage_two_recipes(stage_one[2])
+    stage_two = stage_two_recipes(stage_one[1])
 
-    assert len(stage_one) == 4
-    assert len(stage_two) == 8
+    assert len(stage_one) == 2
+    assert len(stage_two) == 10
     assert len({recipe.recipe_id for recipe in (*stage_one, *stage_two)}) == 12
-    assert stage_one[1].parameters["eval_at"] == [50, 10]
-    assert stage_one[1].parameters["lambdarank_truncation_level"] == 53
-    assert stage_one[2].parameters["label_gain"] == [0, 1, 2, 4, 15]
-    assert stage_one[3].parameters["label_gain"] == [0, 1, 2, 3, 20]
-    assert stage_two[5].date_weight_half_life == 252
-    assert stage_two[6].training_window_dates == 500
-    assert stage_two[7].num_boost_round == 2500
-    assert stage_two[7].early_stopping_rounds == 150
-    assert len(registered_recipes()) == 36
+    assert "feature_contri" in stage_one[0].parameters
+    assert "feature_contri" not in stage_one[1].parameters
+    assert {recipe.parameters["num_leaves"] for recipe in stage_two[:6]} == {24, 32, 64}
+    assert {stage_two[6].date_weight_half_life, stage_two[7].date_weight_half_life} == {
+        126,
+        504,
+    }
+    assert stage_two[9].num_boost_round == 2500
+    assert stage_two[9].early_stopping_rounds == 150
+    assert len(registered_recipes()) == 22
 
 
-def test_training_requires_at_least_sixty_one_complete_dates(tmp_path: Path) -> None:
+def test_training_requires_at_least_sixty_one_usable_dates(tmp_path: Path) -> None:
     paths = _write_dataset(tmp_path, days=60)
     state = json.loads(paths.state.read_text(encoding="utf-8"))
 
@@ -297,19 +313,43 @@ def test_training_requires_at_least_sixty_one_complete_dates(tmp_path: Path) -> 
         prepare_model_data(paths, state, tmp_path / "cache")
 
 
-def test_partial_label_dates_are_excluded_from_both_splits(tmp_path: Path) -> None:
-    paths = _write_dataset(tmp_path, days=63)
+def test_partial_label_date_is_included_with_its_smaller_group(tmp_path: Path) -> None:
+    paths = _write_dataset(tmp_path, days=63, partial_date_index=2)
     state = json.loads(paths.state.read_text(encoding="utf-8"))
     partial_date = date(2024, 1, 4).isoformat()
-    state["complete_label_dates"] = [
-        value for value in state["complete_label_dates"] if value != partial_date
-    ]
 
     prepared = prepare_model_data(paths, state, tmp_path / "cache")
 
-    assert partial_date not in {value.isoformat() for value in prepared.training_dates}
-    assert partial_date not in {value.isoformat() for value in prepared.validation_dates}
+    assert partial_date in {value.isoformat() for value in prepared.training_dates}
+    assert prepared.train_groups == (3, 3, 2)
     assert len(prepared.validation_dates) == VALIDATION_DAYS
+
+
+def test_revision_three_dataset_state_is_incompatible(tmp_path: Path) -> None:
+    paths = _write_dataset(tmp_path)
+    state = json.loads(paths.state.read_text(encoding="utf-8"))
+    state["contract_revision"] = 3
+    write_json(paths.state, state)
+
+    with pytest.raises(ArtifactValidationError, match="contract revision"):
+        DatasetArtifactStore(paths).validate()
+
+
+def test_revision_three_model_schema_is_incompatible_with_revision_four(tmp_path: Path) -> None:
+    paths = _write_dataset(tmp_path)
+    settings = _settings(tmp_path)
+    backend = FakeBackend()
+    trained = LimitUpModelTrainer(settings, backend=backend, dataset_paths=paths).train()
+    metadata = json.loads(trained.metadata_path.read_text(encoding="utf-8"))
+    metadata["dataset_schema_fingerprint"] = "revision-two-schema"
+    write_json(trained.metadata_path, metadata)
+    current_path = ModelArtifactPaths(tmp_path / "models" / "limit_up").current
+    current = json.loads(current_path.read_text(encoding="utf-8"))
+    current["dataset_schema_fingerprint"] = "revision-two-schema"
+    write_json(current_path, current)
+
+    with pytest.raises(ModelWorkflowError, match="dataset_schema_fingerprint"):
+        LimitUpModelPredictor(settings, backend=backend, dataset_paths=paths).predict()
 
 
 def test_metrics_and_top_order_are_deterministic() -> None:
@@ -317,10 +357,16 @@ def test_metrics_and_top_order_are_deterministic() -> None:
         {
             "signal_date": [date(2024, 1, 2)] * 3 + [date(2024, 1, 3)] * 3,
             "ts_code": ["000003.SZ", "000001.SZ", "000002.SZ"] * 2,
-            "target_relevance": [0, 4, 2, 1, 0, 4],
+            "is_main_board": [1, 1, 1, 1, 1, 1],
+            "is_chinext": [0, 0, 0, 0, 0, 0],
+            "is_star_market": [0, 0, 0, 0, 0, 0],
+            "is_close_sealed_1d": [0, 1, 0, 0, 0, 1],
+            "is_one_price_limit_up_1d": [0, 0, 0, 0, 0, 1],
+            "target_relevance": [0, 3, 2, 1, 0, 3],
             "target_effective_limit_up": ["False", "True", "False", "False", "False", "True"],
             "target_open_eligible": ["True", "True", "False", "False", "False", "True"],
             "target_close_sealed": ["False", "True", "False", "False", "False", "True"],
+            "target_one_price_limit_up": ["False", "False", "False", "False", "False", "True"],
         }
     )
     scores = [0.0, 1.0, 0.5, 0.5, 0.0, 1.0]
@@ -349,6 +395,9 @@ def test_metrics_and_top_order_are_deterministic() -> None:
         "top10_hit_day_ratio",
         "opening_gate_precision_at_10",
         "opening_gate_zero_selection_day_ratio",
+        "ineligible_sealed_top10_ratio",
+        "growth_board_top50_recall",
+        "signal_one_price_top10_ratio",
     }.issubset(model)
     tied = stable_top(frame.assign(score=0.0), 3)
     assert list(tied["ts_code"]) == ["000001.SZ", "000001.SZ", "000002.SZ"]
@@ -399,6 +448,8 @@ def test_recipe_selection_requires_two_fold_wins_and_positive_lower_bound(
                 "precision_at_10": value,
                 "top50_recall": value,
                 "ndcg_at_50": value,
+                "ineligible_sealed_top10_ratio": 0.1,
+                "growth_board_top50_recall": 0.1,
             }
             trials.append(
                 OptimizationTrial(
@@ -425,7 +476,24 @@ def test_recipe_selection_requires_two_fold_wins_and_positive_lower_bound(
     assert assessments[1].bootstrap_lower_bound > 0.0
     assert assessments[1].is_eligible is True
     assert _select_recipe(assessments, baseline) == candidate
-    assert _select_recipe(assessments, baseline) == candidate
+
+    for metric, value in (
+        ("ineligible_sealed_top10_ratio", 0.11),
+        ("growth_board_top50_recall", 0.09),
+    ):
+        guarded_trials = []
+        for trial in trials:
+            if trial.recipe_id != candidate.recipe_id:
+                guarded_trials.append(trial)
+                continue
+            model = {**trial.report["model"], metric: value}
+            daily = [{**item, metric: value} for item in trial.report["daily"]]
+            guarded_trials.append(replace(trial, report={"model": model, "daily": daily}))
+
+        guarded = _assess_recipes((baseline, candidate), guarded_trials, baseline, folds)
+
+        assert guarded[1].is_eligible is False
+        assert _select_recipe(guarded, baseline) == baseline
 
 
 def test_training_installs_immutable_run_and_skips_same_fingerprints(tmp_path: Path) -> None:
@@ -468,30 +536,20 @@ def test_training_installs_immutable_run_and_skips_same_fingerprints(tmp_path: P
     }
     assert len(progress) == 1
     assert "model-train dataset=" in progress[0]
-    assert first.recipe_id == DEFAULT_RECIPE.recipe_id == "recent_weighted"
-    assert "recipe_id=recent_weighted" in progress[0]
+    assert first.recipe_id == DEFAULT_RECIPE.recipe_id == "target_aligned_label_only"
+    assert "recipe_id=target_aligned_label_only" in progress[0]
     assert "training_rows=6 validation_rows=180" in progress[0]
     assert len(list(first.model_path.parents[1].iterdir())) == 1
 
 
-def test_legacy_baseline_metadata_without_recipe_remains_compatible(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    paths = _write_dataset(tmp_path)
-    settings = _settings(tmp_path)
-    backend = FakeBackend()
-    monkeypatch.setattr(model_workflow, "DEFAULT_RECIPE", BASELINE_RECIPE)
-    first = LimitUpModelTrainer(settings, backend=backend, dataset_paths=paths).train()
-    metadata = json.loads(first.metadata_path.read_text(encoding="utf-8"))
-    del metadata["recipe"]
-    write_json(first.metadata_path, metadata)
+def test_model_metadata_without_recipe_is_rejected() -> None:
+    metadata = {
+        "parameters": MODEL_PARAMETERS,
+        "parameter_fingerprint": parameter_fingerprint(),
+    }
 
-    second = LimitUpModelTrainer(settings, backend=backend, dataset_paths=paths).train()
-
-    assert second.mode == "skipped_unchanged"
-    assert second.run_id == first.run_id
-    assert backend.train_calls == 1
+    with pytest.raises(ValueError, match="recipe metadata is missing"):
+        recipe_from_metadata(metadata)
 
 
 def test_unregistered_recipe_is_rejected_even_with_a_matching_fingerprint() -> None:
@@ -737,15 +795,15 @@ def test_training_callbacks_log_every_twenty_five_rounds(
 def test_lightgbm_tuning_session_reuses_dataset_with_rank50_metrics(
     tmp_path: Path,
 ) -> None:
-    groups = (5,) * 8
-    labels = np.tile(np.arange(5, dtype="int64"), 8)
+    groups = (4,) * 8
+    labels = np.tile(np.arange(4, dtype="int64"), 8)
     generator = np.random.default_rng(7)
     training = pd.DataFrame(
         generator.normal(size=(len(labels), len(FEATURE_COLUMNS))),
         columns=list(FEATURE_COLUMNS),
     )
     training.insert(0, "target_relevance", labels)
-    validation = training.iloc[:10].copy()
+    validation = training.iloc[:8].copy()
     train_path = tmp_path / "train.csv"
     validation_path = tmp_path / "validation.csv"
     validation_rows_path = tmp_path / "validation_rows.csv"
@@ -758,7 +816,7 @@ def test_lightgbm_tuning_session_reuses_dataset_with_rank50_metrics(
         validation_path,
         validation_rows_path,
         groups,
-        (5, 5),
+        (4, 4),
         dates,
         dates[:2],
     )
@@ -782,7 +840,7 @@ def test_lightgbm_tuning_session_reuses_dataset_with_rank50_metrics(
         early_stopping_rounds=1,
     )
     query_bagging = replace(
-        stage_two_recipes(stage_one_recipes()[1])[3],
+        stage_two_recipes(stage_one_recipes()[1])[8],
         num_boost_round=2,
         early_stopping_rounds=1,
     )
@@ -804,12 +862,16 @@ def test_lightgbm_tuning_session_reuses_dataset_with_rank50_metrics(
         "ndcg@50",
         "ndcg@10",
     )
-    assert tuple(baseline_result.evaluation_history["validation"])[:2] == (
+    assert tuple(baseline_result.evaluation_history["validation"]) == (
         "ndcg@50",
         "ndcg@10",
     )
-    assert "ndcg@1" in baseline_result.evaluation_history["validation"]
     assert len(aligned_result.feature_importance) == len(FEATURE_COLUMNS)
+    baseline_importance = {
+        str(item["feature"]): item for item in baseline_result.feature_importance
+    }
+    assert baseline_importance["is_one_price_limit_up_1d"]["gain"] == 0.0
+    assert baseline_importance["is_one_price_limit_up_1d"]["split"] == 0
 
 
 def _promotion_report(
@@ -818,6 +880,8 @@ def _promotion_report(
     precision_at_10: float = 0.1,
     top50_recall: float = 0.1,
     ndcg_at_50: float = 0.2,
+    ineligible_sealed_top10_ratio: float = 0.1,
+    growth_board_top50_recall: float = 0.1,
 ) -> dict[str, object]:
     return {
         "model": {
@@ -825,11 +889,15 @@ def _promotion_report(
             "precision_at_10": precision_at_10,
             "top50_recall": top50_recall,
             "ndcg_at_50": ndcg_at_50,
+            "ineligible_sealed_top10_ratio": ineligible_sealed_top10_ratio,
+            "growth_board_top50_recall": growth_board_top50_recall,
         },
         "daily": [
             {
                 "signal_date": f"2024-01-{day:02d}",
                 "opening_gate_precision_at_10": opening_gate,
+                "ineligible_sealed_top10_ratio": ineligible_sealed_top10_ratio,
+                "growth_board_top50_recall": growth_board_top50_recall,
             }
             for day in range(1, 11)
         ],
@@ -842,6 +910,16 @@ def _promotion_report(
         (_promotion_report(0.2), "optimized_promoted", True),
         (
             _promotion_report(0.2, precision_at_10=0.08),
+            "optimized_rejected",
+            False,
+        ),
+        (
+            _promotion_report(0.2, ineligible_sealed_top10_ratio=0.11),
+            "optimized_rejected",
+            False,
+        ),
+        (
+            _promotion_report(0.2, growth_board_top50_recall=0.09),
             "optimized_rejected",
             False,
         ),

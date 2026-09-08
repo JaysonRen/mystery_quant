@@ -33,7 +33,7 @@ def attach_next_day_labels(
         trading_dates: Ordered or unordered SSE trading dates.
 
     Returns:
-        Signal keys followed by the five registered nullable label columns.
+        Signal keys followed by the registered nullable label columns.
     """
     if not set(SIGNAL_KEY_COLUMNS).issubset(signal_rows.columns):
         return _empty_labeled()
@@ -161,8 +161,35 @@ def _calculate_labels(frame: pd.DataFrame) -> pd.DataFrame:
         price_cents["close"].loc[complete_close] == price_cents["up_limit"].loc[complete_close]
     )
 
+    complete_one_price = (
+        positive["open"]
+        & positive["high"]
+        & positive["low"]
+        & positive["close"]
+        & positive["up_limit"]
+    )
+    one_price_limit_up = pd.Series(pd.NA, index=index, dtype="boolean")
+    one_price_limit_up.loc[complete_one_price] = (
+        (
+            price_cents["open"].loc[complete_one_price]
+            == price_cents["up_limit"].loc[complete_one_price]
+        )
+        & (
+            price_cents["high"].loc[complete_one_price]
+            == price_cents["up_limit"].loc[complete_one_price]
+        )
+        & (
+            price_cents["low"].loc[complete_one_price]
+            == price_cents["up_limit"].loc[complete_one_price]
+        )
+        & (
+            price_cents["close"].loc[complete_one_price]
+            == price_cents["up_limit"].loc[complete_one_price]
+        )
+    )
+
     effective_limit_up = _combine_boolean(open_eligible, close_sealed)
-    relevance = _build_relevance(normalized_gain, open_eligible, close_sealed, effective_limit_up)
+    relevance = _build_relevance(normalized_gain, open_eligible, effective_limit_up)
 
     result = pd.DataFrame(index=index)
     result["signal_date"] = frame["signal_date"]
@@ -171,6 +198,7 @@ def _calculate_labels(frame: pd.DataFrame) -> pd.DataFrame:
     result["target_open_eligible"] = open_eligible
     result["target_close_sealed"] = close_sealed
     result["target_effective_limit_up"] = effective_limit_up
+    result["target_one_price_limit_up"] = one_price_limit_up
     result["target_relevance"] = relevance
     return (
         result.loc[:, [*SIGNAL_KEY_COLUMNS, *LABEL_COLUMNS]]
@@ -189,25 +217,18 @@ def _combine_boolean(left: pd.Series, right: pd.Series) -> pd.Series:
 def _build_relevance(
     normalized_gain: pd.Series,
     open_eligible: pd.Series,
-    close_sealed: pd.Series,
     effective_limit_up: pd.Series,
 ) -> pd.Series:
     result = pd.Series(pd.NA, index=normalized_gain.index, dtype="Int64")
-    known = normalized_gain.notna() & open_eligible.notna() & close_sealed.notna()
-    result.loc[known & effective_limit_up.fillna(False)] = 4
-    result.loc[
-        known
-        & ~effective_limit_up.fillna(False)
-        & close_sealed.fillna(False)
-        & ~open_eligible.fillna(False)
-    ] = 3
+    known = normalized_gain.notna() & open_eligible.notna() & effective_limit_up.notna()
+    result.loc[known & effective_limit_up.fillna(False)] = 3
     result.loc[
         known
         & ~effective_limit_up.fillna(False)
         & open_eligible.fillna(False)
         & (normalized_gain >= 0.8)
     ] = 2
-    result.loc[known & (normalized_gain >= 0.5) & result.isna()] = 1
+    result.loc[known & open_eligible.fillna(False) & (normalized_gain >= 0.5) & result.isna()] = 1
     result.loc[known & result.isna()] = 0
     return result
 
@@ -218,5 +239,6 @@ def _empty_labeled() -> pd.DataFrame:
     result["target_open_eligible"] = pd.Series(dtype="boolean")
     result["target_close_sealed"] = pd.Series(dtype="boolean")
     result["target_effective_limit_up"] = pd.Series(dtype="boolean")
+    result["target_one_price_limit_up"] = pd.Series(dtype="boolean")
     result["target_relevance"] = pd.Series(dtype="Int64")
     return result.loc[:, [*SIGNAL_KEY_COLUMNS, *LABEL_COLUMNS]]

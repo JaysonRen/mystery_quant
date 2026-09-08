@@ -182,6 +182,7 @@ def test_features_have_fixed_schema_point_in_time_values_and_cross_section_stats
     assert row["return_5d"] == pytest.approx(0.05)
     assert row["is_close_sealed_1d"] == 0.0
     assert row["is_touched_up_limit_1d"] == 1.0
+    assert row["is_one_price_limit_up_1d"] == 0.0
     assert row["days_since_limit_up"] == 1.0
     assert row["rsi_6"] == pytest.approx(50.0)
     assert row["bias_5"] == pytest.approx(0.05)
@@ -203,6 +204,23 @@ def test_feature_calculation_does_not_change_when_future_rows_are_added() -> Non
     full_result = build_signal_features(full_source, eligible)
 
     pd.testing.assert_frame_equal(short_result, full_result)
+
+
+def test_one_price_limit_up_feature_uses_signal_price_equality() -> None:
+    source, eligible, signal_date = _build_sources()
+    daily_mask = source.daily["ts_code"].eq("600001.SH") & source.daily["trade_date"].eq(
+        signal_date
+    )
+    limit_mask = source.stock_limit["ts_code"].eq("600001.SH") & source.stock_limit[
+        "trade_date"
+    ].eq(signal_date)
+    source.daily.loc[daily_mask, ["open", "high", "low", "close"]] = 11.0
+    source.stock_limit.loc[limit_mask, "up_limit"] = 11.0
+
+    result = build_signal_features(source, eligible).set_index("ts_code")
+
+    assert result.loc["600001.SH", "is_one_price_limit_up_1d"] == 1.0
+    assert pd.isna(result.loc["600001.SH", "amplitude_1d"])
 
 
 def test_features_fall_back_to_daily_pre_close_for_limit_availability() -> None:

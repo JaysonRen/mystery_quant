@@ -2,6 +2,8 @@
 
 面向 A 股量化研究的个人平台。目标日流程为：数据库拉取 -> CSV 数据集 -> 模型训练或预测 -> 交易策略 -> 回测。根级 `run` 已接入数据库、数据集和模型阶段；交易策略与回测暂缓。
 
+此前第三阶段多因子共振开发计划已失败并归档，经验记录见 `docs/archive/multi-factor-resonance-failure-lessons.md`。
+
 ## 平台入口
 
 `mystery-quant run` 是每日一次性入口，由 Windows 任务计划或 cron 在供应商当日数据发布后调用，不是常驻调度器：
@@ -14,7 +16,7 @@ uv run --no-sync mystery-quant run --no-preflight
 
 活动库不存在，或 raw-only schema 合法但没有 raw 行、成功分区观测和可恢复 checkpoint 时，入口从配置起始日全量同步至北京时间数据可用日，在临时 DuckDB 校验后原子安装。交易日当天严格晚于 `20:00:00` 才使用当天，20 点前使用上一交易日；周末或节假日使用最近交易日。已有可复用状态时，只检查该范围内的交易日历和分区观测并补缺失分区。schema 不兼容时非破坏性失败，不自动覆盖活动库。
 
-数据库阶段成功后，平台增量构建 revision 2 CSV；目标日等于运行日时只加载已有权重预测，否则执行普通训练或按相同指纹跳过。平台不会自动运行受控优化。任一阶段失败都会停止后续阶段并保留已有正式产物。
+数据库阶段成功后，平台按 revision 4 合同构建 CSV；`history.csv` 逐行排除未知标签并保留同日其余可训练行。目标日等于运行日时只加载兼容权重预测，否则执行普通训练或按相同指纹跳过。平台不会自动运行受控优化。任一阶段失败都会停止后续阶段并保留已有正式产物。当前正式 CSV 和模型仍是 revision 3，必须另行授权重建与训练后才能恢复模型阶段。
 
 ## 当前范围
 
@@ -69,7 +71,7 @@ readiness 只把 `meta.sync_run` 中明确失败的接口运行列为错误。�
 
 旧 `limit_up_v1/v2`、审计、研究、数据集、权重和预测产物已经永久删除，不再提供旧 CLI。实验过程、失败原因和关键指标固化在 `docs/archive/limit-up-experiment-history.md`。
 
-新链路使用固定 63 个 `t` 日特征、五级 LambdaRank 标签和受控 LightGBM 配方注册表。当前默认配方为已晋级的 `recent_weighted`；`model train --optimize` 顺序比较 12 个配方，只有同时满足时间折、配对 bootstrap 和非劣门槛才原子晋级。收盘输出 Top50 候选，未来取得真实 `t+1` 开盘数据后再按 3% 上限、停牌和可成交性门控至最多 Top10；当前不实现实时开盘门控、交易策略或回测。完整合同见 `docs/platform-dataset-model-development-plan.md`。
+新链路使用 revision 4 固定 64 个 `t` 日特征、四级 LambdaRank 标签和受控 LightGBM 配方注册表。默认 `target_aligned_label_only` 配方先只调整标签效用并禁用新增一字板特征；`model train --optimize` 先做一字板增量消融，再展开有限参数搜索，总计顺序比较 12 个配方。候选只有同时满足时间折、配对 bootstrap、非劣和板块/不可交易封板约束才原子晋级。收盘输出 Top50 候选，未来取得真实 `t+1` 开盘数据后再按 3% 上限、停牌和可成交性门控至最多 Top10；当前不实现实时开盘门控或回测。完整合同见 `docs/platform-dataset-model-development-plan.md`。
 
 ```text
 uv run --no-sync mystery-quant dataset build

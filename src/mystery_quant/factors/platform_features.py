@@ -46,7 +46,7 @@ def build_signal_features(
     source_frames: DatasetSourceFrames,
     eligible_signals: pd.DataFrame,
 ) -> pd.DataFrame:
-    """Build the fixed 63-feature frame for eligible signal rows.
+    """Build the fixed 64-feature frame for eligible signal rows.
 
     Args:
         source_frames: Raw frames covering the signal dates and historical windows.
@@ -227,6 +227,8 @@ def _add_point_in_time_features(frame: pd.DataFrame) -> None:
     daily_limit_up = _price_cents(limit_up)
     daily_close = _price_cents(close_price)
     daily_high = _price_cents(high_price)
+    daily_open = _price_cents(open_price)
+    daily_low = _price_cents(low_price)
     valid_limit_comparison = (
         daily_close.notna() & daily_limit_up.notna() & limit_up.gt(0) & close_price.gt(0)
     )
@@ -235,6 +237,25 @@ def _add_point_in_time_features(frame: pd.DataFrame) -> None:
     )
     frame["is_touched_up_limit_1d"] = _binary_feature(
         daily_high.eq(daily_limit_up), limit_up.notna() & high_price.gt(0) & limit_up.gt(0)
+    )
+    one_price_valid = (
+        daily_open.notna()
+        & daily_high.notna()
+        & daily_low.notna()
+        & daily_close.notna()
+        & daily_limit_up.notna()
+        & open_price.gt(0)
+        & high_price.gt(0)
+        & low_price.gt(0)
+        & close_price.gt(0)
+        & limit_up.gt(0)
+    )
+    frame["is_one_price_limit_up_1d"] = _binary_feature(
+        daily_open.eq(daily_limit_up)
+        & daily_high.eq(daily_limit_up)
+        & daily_low.eq(daily_limit_up)
+        & daily_close.eq(daily_limit_up),
+        one_price_valid,
     )
     frame["has_factor_snapshot"] = _binary_feature(
         frame["_factor_row"].fillna(False), pd.Series(True, index=frame.index)

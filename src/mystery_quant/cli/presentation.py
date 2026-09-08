@@ -246,7 +246,10 @@ def _echo_model_validation(validation: Mapping[str, object]) -> None:
         f"top50_recall={_metric(model, 'top50_recall')} "
         f"ndcg10={_metric(model, 'ndcg_at_10')} "
         f"ndcg50={_metric(model, 'ndcg_at_50')} "
-        f"opening_gate_p10={_metric(model, 'opening_gate_precision_at_10')}"
+        f"opening_gate_p10={_metric(model, 'opening_gate_precision_at_10')} "
+        f"ineligible_sealed_top10="
+        f"{_metric(model, 'ineligible_sealed_top10_ratio')} "
+        f"growth_top50_recall={_metric(model, 'growth_board_top50_recall')}"
     )
 
 
@@ -351,6 +354,10 @@ def _echo_model_optimization(report: Mapping[str, object]) -> None:
         f"current_ndcg50={_metric(current, 'ndcg_at_50')} "
         f"candidate_ndcg50={_metric(candidate, 'ndcg_at_50')} "
         f"delta_ndcg50={_metric(delta_values, 'ndcg_at_50')} "
+        f"delta_ineligible_sealed_top10="
+        f"{_metric(delta_values, 'ineligible_sealed_top10_ratio')} "
+        f"delta_growth_top50_recall="
+        f"{_metric(delta_values, 'growth_board_top50_recall')} "
         f"bootstrap_lower_bound={_metric(promotion, 'bootstrap_lower_bound')} "
         f"reasons={reason_text or 'none'}"
     )

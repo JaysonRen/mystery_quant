@@ -209,14 +209,14 @@ def test_full_build_writes_contract_and_state(tmp_path: Path) -> None:
     assert result.daily_rows == len(_CODES)
 
     state = json.loads(result.state_path.read_text(encoding="utf-8"))
-    assert state["contract_revision"] == DATASET_CONTRACT_REVISION == 2
+    assert state["contract_revision"] == DATASET_CONTRACT_REVISION == 4
     assert state["history_rows"] == result.history_rows
     assert state["daily_rows"] == result.daily_rows
     assert state["history_columns"] == list(HISTORY_COLUMNS)
     assert state["daily_columns"] == list(DAILY_COLUMNS)
     assert state["artifacts"]["history"]["size"] == result.history_path.stat().st_size
     assert state["artifacts"]["daily"]["size"] == result.daily_path.stat().st_size
-    assert len(state["complete_label_dates"]) == len(repository.dates) - 1
+    assert len(state["usable_label_dates"]) == len(repository.dates) - 1
     assert (
         sum(item["history_rows"] for item in state["date_statistics"].values())
         == result.history_rows
@@ -258,9 +258,11 @@ def test_missing_raw_fields_progresses_with_unknown_labels(tmp_path: Path) -> No
     assert result.history_rows == 0
     assert result.daily_rows == len(_CODES)
     assert pd.read_csv(result.daily_path)["close"].isna().all()
+    state = json.loads(result.state_path.read_text(encoding="utf-8"))
+    assert state["usable_label_dates"] == []
 
 
-def test_partially_labelled_date_is_excluded_from_complete_dates(tmp_path: Path) -> None:
+def test_partially_labelled_date_keeps_complete_rows_and_is_usable(tmp_path: Path) -> None:
     repository = FakeRepository(days=64)
     final_date = repository.dates[-1]
     daily = repository.frames[STOCK_DAILY_DATASET]
@@ -271,12 +273,13 @@ def test_partially_labelled_date_is_excluded_from_complete_dates(tmp_path: Path)
 
     state = json.loads(result.state_path.read_text(encoding="utf-8"))
     incomplete_signal = repository.dates[-2].isoformat()
-    assert incomplete_signal not in state["complete_label_dates"]
+    assert incomplete_signal in state["usable_label_dates"]
     assert state["date_statistics"][incomplete_signal]["eligible_rows"] == len(_CODES)
     assert state["date_statistics"][incomplete_signal]["complete_label_rows"] == 1
-    assert state["date_statistics"][incomplete_signal]["history_rows"] == 0
+    assert state["date_statistics"][incomplete_signal]["history_rows"] == 1
     history = pd.read_csv(result.history_path)
-    assert incomplete_signal not in set(history["signal_date"])
+    incomplete_rows = history.loc[history["signal_date"].eq(incomplete_signal)]
+    assert incomplete_rows["ts_code"].tolist() == [_CODES[1]]
 
 
 def test_default_signal_range_uses_latest_available_raw_trading_date(tmp_path: Path) -> None:

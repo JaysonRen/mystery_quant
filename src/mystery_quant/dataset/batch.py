@@ -91,8 +91,7 @@ def build_dataset_batch(
         labels, on=list(SIGNAL_KEY_COLUMNS), how="left", validate="one_to_one"
     )
     complete_rows = combined.loc[:, list(LABEL_COLUMNS)].notna().all(axis=1)
-    complete_dates = _complete_dates(combined, complete_rows, signal_dates)
-    history = combined.loc[combined["signal_date"].isin(complete_dates)].copy()
+    history = combined.loc[complete_rows].copy()
     history = history.reindex(columns=list(HISTORY_COLUMNS))
     date_statistics = _date_statistics(combined, complete_rows, history, signal_dates)
     daily = _build_daily_display(features, source.daily, source.stock_limit)
@@ -102,20 +101,6 @@ def build_dataset_batch(
         daily.sort_values(list(SIGNAL_KEY_COLUMNS), kind="mergesort").reset_index(drop=True),
         date_statistics,
     )
-
-
-def _complete_dates(
-    combined: pd.DataFrame,
-    complete_rows: pd.Series,
-    signal_dates: tuple[date, ...],
-) -> tuple[date, ...]:
-    result: list[date] = []
-    for signal_date in signal_dates:
-        date_mask = combined["signal_date"].eq(signal_date)
-        eligible_rows = int(date_mask.sum())
-        if eligible_rows > 0 and int((date_mask & complete_rows).sum()) == eligible_rows:
-            result.append(signal_date)
-    return tuple(result)
 
 
 def _date_statistics(

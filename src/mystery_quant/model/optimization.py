@@ -17,6 +17,8 @@ from mystery_quant.selection.dataset_contract import FEATURE_COLUMNS
 
 _PRIMARY_METRIC = "opening_gate_precision_at_10"
 _TIE_BREAK_METRICS = ("precision_at_10", "top50_recall", "ndcg_at_50")
+_INELIGIBLE_SEALED_METRIC = "ineligible_sealed_top10_ratio"
+_GROWTH_RECALL_METRIC = "growth_board_top50_recall"
 
 
 class TuningSession(Protocol):
@@ -67,6 +69,8 @@ class RecipeAssessment:
     precision_at_10: float
     top50_recall: float
     ndcg_at_50: float
+    ineligible_sealed_top10_ratio: float
+    growth_board_top50_recall: float
     fold_wins: int
     bootstrap_lower_bound: float
     is_eligible: bool
@@ -79,6 +83,8 @@ class RecipeAssessment:
             "precision_at_10": self.precision_at_10,
             "top50_recall": self.top50_recall,
             "ndcg_at_50": self.ndcg_at_50,
+            "ineligible_sealed_top10_ratio": self.ineligible_sealed_top10_ratio,
+            "growth_board_top50_recall": self.growth_board_top50_recall,
             "fold_wins": self.fold_wins,
             "bootstrap_lower_bound": self.bootstrap_lower_bound,
             "is_eligible": self.is_eligible,
@@ -133,13 +139,20 @@ class TemporalModelOptimizer:
     def run(self) -> OptimizationOutcome:
         """Evaluate the fixed two-stage search without using the outer window."""
         stage_one = stage_one_recipes()
-        trials = list(self._run_recipes(stage_one, start_index=1, total=12))
+        total = len(stage_one) + len(stage_two_recipes(stage_one[0]))
+        trials = list(self._run_recipes(stage_one, start_index=1, total=total))
         baseline = stage_one[0]
         stage_one_assessments = _assess_recipes(stage_one, trials, baseline, self.folds)
         stage_one_winner = _select_recipe(stage_one_assessments, baseline)
 
         stage_two = stage_two_recipes(stage_one_winner)
-        trials.extend(self._run_recipes(stage_two, start_index=5, total=12))
+        trials.extend(
+            self._run_recipes(
+                stage_two,
+                start_index=len(stage_one) + 1,
+                total=total,
+            )
+        )
         all_recipes = (*stage_one, *stage_two)
         assessments = _assess_recipes(all_recipes, trials, baseline, self.folds)
         selected = _select_recipe(assessments, baseline)
@@ -184,7 +197,10 @@ class TemporalModelOptimizer:
                     f"opening_gate_p10={_as_float(model[_PRIMARY_METRIC]):.6f} "
                     f"p10={_as_float(model['precision_at_10']):.6f} "
                     f"top50_recall={_as_float(model['top50_recall']):.6f} "
-                    f"ndcg50={_as_float(model['ndcg_at_50']):.6f}"
+                    f"ndcg50={_as_float(model['ndcg_at_50']):.6f} "
+                    f"ineligible_sealed_top10="
+                    f"{_as_float(model[_INELIGIBLE_SEALED_METRIC]):.6f} "
+                    f"growth_top50_recall={_as_float(model[_GROWTH_RECALL_METRIC]):.6f}"
                 )
                 trials.append(
                     OptimizationTrial(
@@ -215,6 +231,8 @@ def _assess_recipes(
     by_key = {(trial.recipe_id, trial.fold_id): trial for trial in trials}
     baseline_trials = [by_key[(baseline.recipe_id, fold.fold_id)] for fold in folds]
     baseline_daily = _combined_daily(baseline_trials)
+    baseline_ineligible = _daily_mean(baseline_daily, _INELIGIBLE_SEALED_METRIC)
+    baseline_growth_recall = _daily_mean(baseline_daily, _GROWTH_RECALL_METRIC)
     assessments: list[RecipeAssessment] = []
     for recipe in recipes:
         recipe_trials = [by_key[(recipe.recipe_id, fold.fold_id)] for fold in folds]
@@ -232,6 +250,8 @@ def _assess_recipes(
             baseline_daily,
             _PRIMARY_METRIC,
         )
+        ineligible_sealed = _daily_mean(daily, _INELIGIBLE_SEALED_METRIC)
+        growth_recall = _daily_mean(daily, _GROWTH_RECALL_METRIC)
         assessments.append(
             RecipeAssessment(
                 recipe=recipe,
@@ -239,10 +259,16 @@ def _assess_recipes(
                 precision_at_10=_daily_mean(daily, "precision_at_10"),
                 top50_recall=_daily_mean(daily, "top50_recall"),
                 ndcg_at_50=_daily_mean(daily, "ndcg_at_50"),
+                ineligible_sealed_top10_ratio=ineligible_sealed,
+                growth_board_top50_recall=growth_recall,
                 fold_wins=fold_wins,
                 bootstrap_lower_bound=lower_bound,
                 is_eligible=(
-                    recipe.recipe_id != baseline.recipe_id and fold_wins >= 2 and lower_bound > 0.0
+                    recipe.recipe_id != baseline.recipe_id
+                    and fold_wins >= 2
+                    and lower_bound > 0.0
+                    and ineligible_sealed <= baseline_ineligible
+                    and growth_recall >= baseline_growth_recall
                 ),
             )
         )
@@ -263,6 +289,8 @@ def _select_recipe(
             item.precision_at_10,
             item.top50_recall,
             item.ndcg_at_50,
+            item.growth_board_top50_recall,
+            -item.ineligible_sealed_top10_ratio,
             item.recipe.recipe_id,
         ),
     )

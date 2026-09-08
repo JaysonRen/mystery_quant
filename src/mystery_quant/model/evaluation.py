@@ -105,7 +105,60 @@ def _ranking_summary(ranked: pd.DataFrame) -> dict[str, object]:
     hit_days = int(hit_rows.groupby("signal_date", sort=False)["_hit"].any().sum())
     summary["top10_hit_day_ratio"] = _ratio(hit_days, day_count)
     summary["top10_hit_days"] = hit_days
+    summary.update(_structure_summary(ranked, top10, top50))
     summary.update(_opening_gate_summary(top50, day_count))
+    return summary
+
+
+def _structure_summary(
+    ranked: pd.DataFrame,
+    top10: pd.DataFrame,
+    top50: pd.DataFrame,
+) -> dict[str, object]:
+    summary: dict[str, object] = {}
+    for name, selected in (("top10", top10), ("top50", top50)):
+        signal_sealed = int(_as_boolean(selected["is_close_sealed_1d"]).sum())
+        signal_one_price = int(_as_boolean(selected["is_one_price_limit_up_1d"]).sum())
+        summary[f"signal_sealed_{name}_count"] = signal_sealed
+        summary[f"signal_sealed_{name}_ratio"] = _ratio(signal_sealed, len(selected.index))
+        summary[f"signal_one_price_{name}_count"] = signal_one_price
+        summary[f"signal_one_price_{name}_ratio"] = _ratio(signal_one_price, len(selected.index))
+
+    ineligible_sealed = _as_boolean(top10["target_close_sealed"]) & ~_as_boolean(
+        top10["target_open_eligible"]
+    )
+    one_price = _as_boolean(top10["target_one_price_limit_up"])
+    summary["ineligible_sealed_top10_count"] = int(ineligible_sealed.sum())
+    summary["ineligible_sealed_top10_ratio"] = _ratio(
+        int(ineligible_sealed.sum()), len(top10.index)
+    )
+    summary["one_price_limit_up_top10_count"] = int(one_price.sum())
+    summary["one_price_limit_up_top10_ratio"] = _ratio(int(one_price.sum()), len(top10.index))
+    summary.update(_board_recall_summary(ranked, top50))
+    return summary
+
+
+def _board_recall_summary(ranked: pd.DataFrame, top50: pd.DataFrame) -> dict[str, object]:
+    effective_all = _as_boolean(ranked["target_effective_limit_up"])
+    effective_top50 = _as_boolean(top50["target_effective_limit_up"])
+    cohorts = {
+        "main_board": (
+            _as_boolean(ranked["is_main_board"]),
+            _as_boolean(top50["is_main_board"]),
+        ),
+        "growth_board": (
+            _as_boolean(ranked["is_chinext"]) | _as_boolean(ranked["is_star_market"]),
+            _as_boolean(top50["is_chinext"]) | _as_boolean(top50["is_star_market"]),
+        ),
+    }
+    summary: dict[str, object] = {}
+    for name, (all_mask, top50_mask) in cohorts.items():
+        positives = int((effective_all & all_mask).sum())
+        hits = int((effective_top50 & top50_mask).sum())
+        summary[f"{name}_top50_candidates"] = int(top50_mask.sum())
+        summary[f"{name}_top50_hits"] = hits
+        summary[f"{name}_positive_candidates"] = positives
+        summary[f"{name}_top50_recall"] = _ratio(hits, positives)
     return summary
 
 
@@ -187,6 +240,7 @@ def _daily_summaries(ranked: pd.DataFrame) -> list[dict[str, object]]:
             "opening_gate_candidates": len(gate.index),
             "opening_gate_zero_selection": int(gate.empty),
         }
+        item.update(_structure_summary(group, top10, top50))
         for limit in (1, 3, 10):
             selected = group.head(limit)
             hits = int(_as_boolean(selected["target_effective_limit_up"]).sum())
@@ -232,6 +286,8 @@ def _confidence_intervals(daily: list[dict[str, object]]) -> dict[str, list[floa
             "opening_gate_precision_at_10",
             "ndcg_at_10",
             "ndcg_at_50",
+            "ineligible_sealed_top10_ratio",
+            "growth_board_top50_recall",
         )
     }
 
@@ -293,6 +349,12 @@ def _as_float(value: object, name: str) -> float:
 def _as_boolean(values: pd.Series) -> pd.Series:
     if pd.api.types.is_bool_dtype(values.dtype):
         return values.fillna(False).astype(bool)
+    if pd.api.types.is_numeric_dtype(values.dtype):
+        numeric = pd.to_numeric(values, errors="coerce")
+        invalid = numeric.notna() & ~numeric.isin((0, 1))
+        if invalid.any():
+            raise ValueError("boolean value contains invalid values")
+        return numeric.eq(1)
     normalized = values.astype("string").str.strip().str.lower()
     invalid = normalized.notna() & ~normalized.isin(("true", "false", "1", "0"))
     if invalid.any():

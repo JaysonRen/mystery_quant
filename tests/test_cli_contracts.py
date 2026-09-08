@@ -110,6 +110,8 @@ def test_model_train_prints_final_validation_and_promotion_metrics(
         "ndcg_at_10": 0.26,
         "ndcg_at_50": 0.17,
         "opening_gate_precision_at_10": 0.11,
+        "ineligible_sealed_top10_ratio": 0.08,
+        "growth_board_top50_recall": 0.04,
     }
     optimization = {
         "outer": {
@@ -126,6 +128,8 @@ def test_model_train_prints_final_validation_and_promotion_metrics(
                 "precision_at_10": 0.0,
                 "top50_recall": 0.0,
                 "ndcg_at_50": 0.0,
+                "ineligible_sealed_top10_ratio": 0.0,
+                "growth_board_top50_recall": 0.0,
             },
             "reasons": ["opening_gate_bootstrap_lower_bound_positive"],
         },
@@ -146,7 +150,7 @@ def test_model_train_prints_final_validation_and_promotion_metrics(
                 (date(2024, 1, 1),),
                 (date(2024, 1, 2),),
                 {"model": model_metrics},
-                "rank50_aligned",
+                "one_price_feature",
                 "current-run",
                 tmp_path / "report.json",
                 optimization,
@@ -163,6 +167,7 @@ def test_model_train_prints_final_validation_and_promotion_metrics(
     assert result.exit_code == 0, result.stdout
     assert "model-validation trading_days=60" in result.stdout
     assert "ndcg10=0.260000 ndcg50=0.170000 opening_gate_p10=0.110000" in result.stdout
+    assert "ineligible_sealed_top10=0.080000 growth_top50_recall=0.040000" in result.stdout
     assert "current_run_id=current-run candidate_run_id=candidate-run" in result.stdout
     assert "bootstrap_lower_bound=-0.010000" in result.stdout
     assert "reasons=opening_gate_bootstrap_lower_bound_positive" in result.stdout

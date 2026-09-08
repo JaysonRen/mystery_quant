@@ -8,16 +8,17 @@ from typing import Final
 
 import pandas as pd
 
-DATASET_CONTRACT_REVISION: Final[int] = 2
+DATASET_CONTRACT_REVISION: Final[int] = 4
 SIGNAL_KEY_COLUMNS: Final[tuple[str, ...]] = ("signal_date", "ts_code")
 LABEL_COLUMNS: Final[tuple[str, ...]] = (
     "target_normalized_close_gain",
     "target_open_eligible",
     "target_close_sealed",
     "target_effective_limit_up",
+    "target_one_price_limit_up",
     "target_relevance",
 )
-LABEL_GAIN: Final[tuple[int, ...]] = (0, 1, 3, 7, 15)
+LABEL_GAIN: Final[tuple[int, ...]] = (0, 1, 3, 15)
 
 FEATURE_COLUMNS: Final[tuple[str, ...]] = (
     "is_main_board",
@@ -56,6 +57,7 @@ FEATURE_COLUMNS: Final[tuple[str, ...]] = (
     "up_day_ratio_10d",
     "is_close_sealed_1d",
     "is_touched_up_limit_1d",
+    "is_one_price_limit_up_1d",
     "limit_up_count_5d",
     "limit_up_count_10d",
     "limit_up_count_20d",

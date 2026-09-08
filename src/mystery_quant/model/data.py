@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -70,11 +71,11 @@ def prepare_model_data(
     cache_root: Path,
 ) -> PreparedModelData:
     """Prepare or reuse deterministic file-backed data for one dataset fingerprint."""
-    complete_dates = _complete_dates(state)
-    if len(complete_dates) < 61:
-        raise ModelDataError("at least 61 complete labelled trading dates are required")
-    training_dates = complete_dates[:-60]
-    validation_dates = complete_dates[-60:]
+    usable_dates = _usable_dates(state)
+    if len(usable_dates) < 61:
+        raise ModelDataError("at least 61 usable labelled trading dates are required")
+    training_dates = usable_dates[:-60]
+    validation_dates = usable_dates[-60:]
     dataset_fingerprint = state.get("dataset_fingerprint")
     if not isinstance(dataset_fingerprint, str) or not dataset_fingerprint:
         raise ModelDataError("dataset fingerprint is missing")
@@ -102,6 +103,50 @@ def prepare_model_data(
         shutil.rmtree(build_dir, ignore_errors=True)
         raise
     return _prepared_from_metadata(cache_dir, json.loads(metadata_path.read_text(encoding="utf-8")))
+
+
+def prepare_model_date_split(
+    history_path: Path,
+    root: Path,
+    training_dates: tuple[date, ...],
+    validation_dates: tuple[date, ...],
+    *,
+    chunk_size: int = _CHUNK_SIZE,
+    progress_callback: Callable[[int], None] | None = None,
+) -> PreparedModelData:
+    """Prepare one explicit temporal split from a history CSV.
+
+    Args:
+        history_path: Stable, date-sorted history CSV.
+        root: Empty working directory for file-backed model inputs.
+        training_dates: Dates strictly before the validation window.
+        validation_dates: Contiguous validation dates following training.
+        chunk_size: Maximum CSV rows parsed per chunk.
+        progress_callback: Optional callback receiving cumulative scanned rows.
+
+    Returns:
+        File-backed inputs and variable daily ranking groups.
+
+    Raises:
+        ModelDataError: If dates, rows, or chunk settings are invalid.
+    """
+    if chunk_size <= 0:
+        raise ModelDataError("model CSV chunk size must be positive")
+    if not training_dates or not validation_dates:
+        raise ModelDataError("model split dates must not be empty")
+    combined = (*training_dates, *validation_dates)
+    if combined != tuple(sorted(set(combined))):
+        raise ModelDataError("model split dates must be unique and ordered")
+    root.mkdir(parents=True, exist_ok=True)
+    return _write_cache(
+        history_path,
+        root,
+        training_dates,
+        validation_dates,
+        chunk_size=chunk_size,
+        stop_after_date=validation_dates[-1],
+        progress_callback=progress_callback,
+    )
 
 
 def prepare_temporal_folds(
@@ -234,6 +279,10 @@ def _write_cache(
     root: Path,
     training_dates: tuple[date, ...],
     validation_dates: tuple[date, ...],
+    *,
+    chunk_size: int = _CHUNK_SIZE,
+    stop_after_date: date | None = None,
+    progress_callback: Callable[[int], None] | None = None,
 ) -> PreparedModelData:
     train_path = root / "train.csv"
     validation_path = root / "validation.csv"
@@ -244,10 +293,12 @@ def _write_cache(
     validation_counts = dict.fromkeys(validation_dates, 0)
     wrote_validation_header = False
 
-    for chunk in pd.read_csv(
-        history_path, usecols=list(_VALIDATION_COLUMNS), chunksize=_CHUNK_SIZE
-    ):
+    scanned_rows = 0
+    stop_text = stop_after_date.isoformat() if stop_after_date is not None else None
+    for chunk in pd.read_csv(history_path, usecols=list(_VALIDATION_COLUMNS), chunksize=chunk_size):
         date_text = chunk["signal_date"].astype("string")
+        if stop_text is not None and bool(date_text.gt(stop_text).all()):
+            break
         train = chunk.loc[date_text.isin(training_text)]
         validation = chunk.loc[date_text.isin(validation_text)]
         if not train.empty:
@@ -276,6 +327,11 @@ def _write_cache(
             )
             wrote_validation_header = True
             _add_group_counts(validation_counts, validation)
+        scanned_rows += len(chunk.index)
+        if progress_callback is not None:
+            progress_callback(scanned_rows)
+        if stop_text is not None and bool(date_text.gt(stop_text).any()):
+            break
 
     train_groups = tuple(train_counts[value] for value in training_dates)
     validation_groups = tuple(validation_counts[value] for value in validation_dates)
@@ -286,7 +342,7 @@ def _write_cache(
     ):
         raise ModelDataError("model split contains no rows")
     if any(value <= 0 for value in (*train_groups, *validation_groups)):
-        raise ModelDataError("complete labelled dates must contain at least one row")
+        raise ModelDataError("usable labelled dates must contain at least one row")
     return PreparedModelData(
         train_path,
         validation_path,
@@ -304,16 +360,16 @@ def _add_group_counts(counts: dict[date, int], frame: pd.DataFrame) -> None:
         counts[cast(date, value)] += int(count)
 
 
-def _complete_dates(state: dict[str, object]) -> tuple[date, ...]:
-    values = state.get("complete_label_dates")
+def _usable_dates(state: dict[str, object]) -> tuple[date, ...]:
+    values = state.get("usable_label_dates")
     if not isinstance(values, list):
-        raise ModelDataError("complete labelled dates are missing")
+        raise ModelDataError("usable labelled dates are missing")
     try:
         result = tuple(date.fromisoformat(value) for value in values if isinstance(value, str))
     except ValueError as exc:
-        raise ModelDataError("complete labelled dates are invalid") from exc
+        raise ModelDataError("usable labelled dates are invalid") from exc
     if len(result) != len(values) or result != tuple(sorted(set(result))):
-        raise ModelDataError("complete labelled dates are not stably sorted")
+        raise ModelDataError("usable labelled dates are not stably sorted")
     return result
 
 

@@ -22,7 +22,7 @@ def test_next_day_labels_use_integer_boundaries_and_fixed_relevance_order() -> N
         "600007.SH",
         "600008.SH",
     ]
-    opens = [10.30, 10.31, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0]
+    opens = [10.30, 11.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0]
     closes = [11.0, 11.0, 10.8, 10.5, 9.0, 10.0, 11.0, 11.0]
     daily = pd.DataFrame(
         {
@@ -30,7 +30,7 @@ def test_next_day_labels_use_integer_boundaries_and_fixed_relevance_order() -> N
             "trade_date": [next_date] * 7,
             "open": opens[:5] + opens[6:],
             "high": [11.0, 11.0, 10.8, 10.5, 10.0, 11.0, 11.0],
-            "low": [10.0, 10.0, 9.8, 9.5, 8.9, 10.0, 10.0],
+            "low": [10.0, 11.0, 9.8, 9.5, 8.9, 10.0, 10.0],
             "close": closes[:5] + closes[6:],
             "pre_close": [10.0] * 7,
             "vol": [100.0, 100.0, 100.0, 100.0, 100.0, 100.0, 0.0],
@@ -59,19 +59,21 @@ def test_next_day_labels_use_integer_boundaries_and_fixed_relevance_order() -> N
     assert bool(result.loc["600001.SH", "target_open_eligible"])
     assert bool(result.loc["600001.SH", "target_close_sealed"])
     assert bool(result.loc["600001.SH", "target_effective_limit_up"])
-    assert result.loc["600001.SH", "target_relevance"] == 4
+    assert not bool(result.loc["600001.SH", "target_one_price_limit_up"])
+    assert result.loc["600001.SH", "target_relevance"] == 3
     assert result.loc["600001.SH", "target_normalized_close_gain"] == 1.0
 
     assert not bool(result.loc["600002.SH", "target_open_eligible"])
     assert bool(result.loc["600002.SH", "target_close_sealed"])
-    assert result.loc["600002.SH", "target_relevance"] == 3
+    assert bool(result.loc["600002.SH", "target_one_price_limit_up"])
+    assert result.loc["600002.SH", "target_relevance"] == 0
     assert result.loc["600003.SH", "target_relevance"] == 2
     assert result.loc["600004.SH", "target_relevance"] == 1
     assert result.loc["600005.SH", "target_relevance"] == 0
     assert not bool(result.loc["600007.SH", "target_open_eligible"])
-    assert result.loc["600007.SH", "target_relevance"] == 3
+    assert result.loc["600007.SH", "target_relevance"] == 0
     assert not bool(result.loc["600008.SH", "target_open_eligible"])
-    assert result.loc["600008.SH", "target_relevance"] == 3
+    assert result.loc["600008.SH", "target_relevance"] == 0
 
 
 def test_missing_next_session_inputs_remain_unknown() -> None:
@@ -96,6 +98,7 @@ def test_missing_next_session_inputs_remain_unknown() -> None:
         "target_open_eligible",
         "target_close_sealed",
         "target_effective_limit_up",
+        "target_one_price_limit_up",
         "target_relevance",
     ):
         assert result[column].isna().all()

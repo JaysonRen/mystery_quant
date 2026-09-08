@@ -54,6 +54,7 @@ EXPECTED_FEATURE_COLUMNS = (
     "up_day_ratio_10d",
     "is_close_sealed_1d",
     "is_touched_up_limit_1d",
+    "is_one_price_limit_up_1d",
     "limit_up_count_5d",
     "limit_up_count_10d",
     "limit_up_count_20d",
@@ -86,10 +87,10 @@ EXPECTED_FEATURE_COLUMNS = (
 
 def test_platform_dataset_columns_are_fixed_and_ordered() -> None:
     assert FEATURE_COLUMNS == EXPECTED_FEATURE_COLUMNS
-    assert len(FEATURE_COLUMNS) == 63
+    assert len(FEATURE_COLUMNS) == 64
     assert (*SIGNAL_KEY_COLUMNS, *EXPECTED_FEATURE_COLUMNS) == DATASET_FEATURE_COLUMNS
     assert (*DATASET_FEATURE_COLUMNS, *LABEL_COLUMNS) == HISTORY_COLUMNS
-    assert LABEL_GAIN == (0, 1, 3, 7, 15)
+    assert LABEL_GAIN == (0, 1, 3, 15)
 
 
 def test_price_to_cents_uses_decimal_half_up_and_rejects_non_finite_values() -> None:

@@ -74,7 +74,8 @@ mystery_quant/
     ├── coding-standard.md
     ├── data-layer-acceptance.md
     ├── platform-dataset-model-development-plan.md
-    └── archive/limit-up-experiment-history.md
+    ├── archive/limit-up-experiment-history.md
+    └── archive/multi-factor-resonance-failure-lessons.md
 ```
 
 旧的 `core`、申万/指数、fallback、provenance、repair、coverage 和质量解决模块不属于当前支持的采集链路；证券宇宙过滤是 raw 写入边界的一部分，不恢复旧过滤证据或质量模块。无调用方的遗留实现应删除，不能继续被 CLI 注册。
@@ -141,7 +142,7 @@ DailyPlatformWorkflow
 
 “可复用状态”是任一 raw 表已有业务行、存在 `rows_observed` / `empty_confirmed` 分区观测，或 checkpoint 具有成功日期/游标。判断使用 `EXISTS` 查询，不扫描完整业务表。活动库存在但 schema 不兼容时直接失败，不自动覆盖。
 
-第二阶段数据集和模型模块已经独立实现。数据集通过 `data.repository` 读取 raw 数据，固定生成 revision 2 CSV/状态产物；股票池、标签、63 个特征、批次计算和 CSV 生命周期分责。模型只消费 CSV，按日期分组流式准备训练数据，并独立管理训练评估、不可变模型产物和 Top50 预测；详细合同见 `docs/platform-dataset-model-development-plan.md`。
+第二阶段数据集和模型模块已经独立实现。代码合同已升级为 revision 4 CSV、64 个特征和四级标签；`history.csv` 按行排除未知标签，`usable_label_dates` 记录至少一行可训练样本的日期。股票池、标签、特征、批次计算和 CSV 生命周期分责。模型只消费 CSV，按日期分组流式准备可变大小的训练组，并独立管理训练评估、不可变模型产物和 Top50 预测；详细合同见 `docs/platform-dataset-model-development-plan.md`。正式产物仍为 revision 3，未授权重建或训练前与新代码不兼容。
 
 日期型接口按自然日执行。分页先用供应商原始页计算 offset、终止条件和重复页摘要，再按集中式代码规则过滤写入；原始有行但全部被过滤仍是 `rows_observed`。先前的空日期被标记为成功空响应；第一条非空观测作为有效起点，但不生成任何合成数据。checkpoint 按 `(dataset, scope='all')` 恢复：完成日期从下一日继续，中途失败从最后成功页游标继续，已完成日期不重复请求。成功分页立即写入；后续分页失败时保留已写分页，记录失败，达到重试上限后前进，不反复请求同一页。完整页继续请求；供应商忽略游标造成重复页时记录 `pagination_failure`。`stock_basic` 按 `L/D/P` 三段同步，使用 `<status>:<offset>` 游标并只在三段完成后写最终分区观测。每次供应商调用（包括空响应和重试）都执行请求间隔。`rebuild-raw` 默认把已校验备份复制到新临时库复用 checkpoint；若最新 `sync_run` 范围不覆盖本次请求则拒绝复用并要求 `--fresh`，只有显式 `--fresh` 才建立空库。
 
@@ -149,20 +150,21 @@ DailyPlatformWorkflow
 
 ## 6. 平台入口、路线图和验收
 
-`mystery-quant run` 每次只运行一次，由 Windows 任务计划或 cron 在供应商当日数据发布后每日调用。参数为 `--request-interval` 和 `--preflight/--no-preflight`；输出至少包含 `status`、`run_date`、`data_mode`、`target_date` 和脱敏 `error_type`。当前入口只执行数据库阶段：
+`mystery-quant run` 每次只运行一次，由 Windows 任务计划或 cron 在供应商当日数据发布后每日调用。参数为 `--request-interval` 和 `--preflight/--no-preflight`；输出包含数据、数据集和模型阶段的状态、运行 ID、候选数量、失败阶段和脱敏错误。当前入口执行前三个已实现阶段：
 
 - 无活动库或合法空库时，先通过 SSE `trade_cal` 和北京时间 20 点截止规则解析数据可用日，再以 `initial_backfill_date` 至该日作为范围执行 fresh 临时库重建。若已有合法空库，先按现有数据库安全规则备份，再原子替换。
 - 已有可复用状态时，执行 `sync_latest`，根据成功分区观测补齐历史缺口和截至数据可用日的分区；重复运行没有缺口时只查询交易日历。
 - 供应商日内数据尚未发布时可能被记录为空响应，因此外部调度必须安排在数据发布后；平台本阶段不增加常驻进程或发布时间状态机。
 - 初始化失败不安装临时库；增量失败保留已成功分页和 checkpoint，并以非零退出码结束。
+- 数据成功后构建或增量更新 CSV；目标数据日等于运行日时加载现有权重预测 Top50，否则训练或按相同指纹跳过。任何上游失败停止下游，平台不自动运行模型优化。
 
 可行性结论：数据库阶段可直接复用现有交易日历、分区观测、分页续传和原子重建边界，新增编排成本较低；CSV 全量加增量方案可行，但大文件必须保留校验追加和原子重建两条路径；按交易日切换训练/预测在技术上可行，但单一 60 日验证窗口没有独立最终测试集，不能解释为无偏的样本外成绩。
 
 开发阶段按以下顺序推进：
 
-1. **数据库（本阶段）**：完成自动全量初始化、增量补缺和根级运行入口。
-2. **CSV 数据集（独立能力已实现）**：固定 63 特征和五级标签；无兼容数据集时流式全量制作，已有数据集时只增加新取得标签的交易日。大 CSV 使用校验后追加，内部缺口、源分区变化或契约变化使用同目录临时文件原子替换。
-3. **模型（独立能力已实现）**：普通训练沿用当前已晋级 LightGBM LambdaRank 配方；显式 `--optimize` 在外层 60 日之前用三个扩展时间折顺序比较 12 个注册配方，只允许一个内层优胜者进入外层验证。交易日只用已有权重预测 Top50，非交易日训练并保存权重。外层仍没有独立测试集，优化结果仅属研究验证。交易日缺少权重时明确失败，不回退到临时训练。
+1. **数据库（已接入平台）**：完成自动全量初始化、增量补缺和根级运行入口。
+2. **CSV 数据集（独立能力已实现）**：revision 4 固定 64 特征和四级标签；无兼容数据集时流式全量制作，已有数据集时只增加新取得标签的交易日。大 CSV 使用校验后追加，内部缺口、源分区变化或契约变化使用同目录临时文件原子替换。
+3. **模型（独立能力已实现）**：普通训练使用标签对齐 LightGBM LambdaRank 配方；显式 `--optimize` 在外层 60 日之前用三个扩展时间折顺序比较两阶段 12 个配方，只允许一个内层优胜者进入外层验证。交易日只用兼容权重预测 Top50，非交易日训练并保存权重。外层仍没有独立测试集，优化结果仅属研究验证。交易日缺少兼容权重时明确失败，不回退到临时训练。
 4. **交易策略（暂缓）**：只保留流程位置，不做实现或详细设计。
 5. **回测（暂缓）**：只保留流程位置，不做实现或详细设计。
 
@@ -174,10 +176,12 @@ DailyPlatformWorkflow
 - `data govern-stock-universe`：不访问供应商；从项目外备份复制临时库，逐表删除目标沪深 A 股之外的 raw 行，校验后原子替换。`--validate-only` 只保留候选库。
 - `data check-readiness`：只读检查显式失败运行；空数据、空库和覆盖不完整只输出提示并返回成功。
 - `data backup` / `data restore`：使用单写锁、manifest、临时文件和原子替换；备份目录默认位于用户目录，可由 `MQ_BACKUP_DIR` 指向项目外绝对路径。
-- `dataset build`：独立全量或增量生成 revision 2 CSV 数据集。
+- `dataset build`：独立全量或增量生成 revision 4 CSV 数据集。
 - `model train` / `model predict`：独立训练当前 LambdaRank 配方或生成收盘 Top50；`model train --optimize` 执行受控时间序列调参和原子晋级，不实现实时开盘 Top10。
 
-旧数据集、模型、审计和研究命令已经删除，不保留兼容入口。第二阶段产物、训练日历和 Top50/Top10 门控合同只见 `docs/platform-dataset-model-development-plan.md`；旧实验指标只见归档，不作为新模型晋级标准。
+旧 `limit_up_v1/v2`、审计和旧研究命令已经删除，不保留兼容入口。第二阶段产物、训练日历和
+Top50/Top10 门控合同只见 `docs/platform-dataset-model-development-plan.md`；旧实验指标只见归档，
+不作为新模型晋级标准。
 
 活动库 `data/market.duckdb` 是项目内唯一数据库文件。成功备份后自动执行 7 份 daily、3 份 monthly 的保留策略；项目内不保存备份副本、历史报告或运行日志。
 

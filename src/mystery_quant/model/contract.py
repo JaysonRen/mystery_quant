@@ -12,7 +12,7 @@ from typing import Final, Literal, cast
 
 from mystery_quant.selection.dataset_contract import FEATURE_COLUMNS, LABEL_GAIN
 
-MODEL_CONTRACT_REVISION: Final[int] = 1
+MODEL_CONTRACT_REVISION: Final[int] = 2
 VALIDATION_DAYS: Final[int] = 60
 INNER_FOLDS: Final[int] = 3
 INNER_VALIDATION_DAYS: Final[int] = 60
@@ -22,7 +22,7 @@ BOOTSTRAP_SAMPLES: Final[int] = 10_000
 NUM_BOOST_ROUND: Final[int] = 1500
 EARLY_STOPPING_ROUNDS: Final[int] = 100
 TRAINING_LOG_PERIOD: Final[int] = 25
-MODEL_PARAMETERS: Final[dict[str, object]] = {
+_TARGET_ALIGNED_PARAMETERS: Final[dict[str, object]] = {
     "objective": "lambdarank",
     "metric": "ndcg",
     "label_gain": list(LABEL_GAIN),
@@ -33,6 +33,22 @@ MODEL_PARAMETERS: Final[dict[str, object]] = {
     "lambda_l1": 0.2,
     "lambda_l2": 5.0,
     "feature_fraction": 0.8,
+    "eval_at": [50, 10],
+    "lambdarank_truncation_level": 53,
+    "deterministic": True,
+    "force_col_wise": True,
+    "num_threads": 2,
+    "seed": BOOTSTRAP_SEED,
+    "data_random_seed": 1,
+    "feature_fraction_seed": 2,
+    "bagging_seed": 3,
+    "extra_seed": 6,
+}
+MODEL_PARAMETERS: Final[dict[str, object]] = {
+    **_TARGET_ALIGNED_PARAMETERS,
+    "feature_contri": [
+        0.0 if feature == "is_one_price_limit_up_1d" else 1.0 for feature in FEATURE_COLUMNS
+    ],
 }
 
 
@@ -61,50 +77,31 @@ class ModelRecipe:
         }
 
 
-BASELINE_RECIPE: Final[ModelRecipe] = ModelRecipe("baseline", MODEL_PARAMETERS)
-
-_DETERMINISTIC_RANK50_PARAMETERS: Final[dict[str, object]] = {
-    **MODEL_PARAMETERS,
-    "eval_at": [50, 10],
-    "lambdarank_truncation_level": 53,
-    "deterministic": True,
-    "force_col_wise": True,
-    "num_threads": 2,
-    "seed": BOOTSTRAP_SEED,
-    "data_random_seed": 1,
-    "feature_fraction_seed": 2,
-    "bagging_seed": 3,
-    "extra_seed": 6,
-}
+BASELINE_RECIPE: Final[ModelRecipe] = ModelRecipe(
+    "target_aligned_label_only",
+    MODEL_PARAMETERS,
+    first_metric_only=True,
+    date_weight_half_life=252,
+)
 
 
 def stage_one_recipes() -> tuple[ModelRecipe, ...]:
-    """Return the baseline and three objective-alignment candidates."""
-    aligned = dict(_DETERMINISTIC_RANK50_PARAMETERS)
-    mild_gain = {**aligned, "label_gain": [0, 1, 2, 4, 15]}
-    strong_gain = {**aligned, "label_gain": [0, 1, 2, 3, 20]}
+    """Return label-only baseline and the one-price-feature ablation candidate."""
     return (
         BASELINE_RECIPE,
-        ModelRecipe("rank50_aligned", aligned, first_metric_only=True),
-        ModelRecipe("rank50_mild_gain", mild_gain, first_metric_only=True),
-        ModelRecipe("rank50_strong_gain", strong_gain, first_metric_only=True),
+        ModelRecipe(
+            "one_price_feature",
+            _TARGET_ALIGNED_PARAMETERS,
+            first_metric_only=True,
+            date_weight_half_life=252,
+        ),
     )
 
 
 def stage_two_recipes(parent: ModelRecipe) -> tuple[ModelRecipe, ...]:
-    """Return eight bounded structural candidates derived from ``parent``."""
+    """Return ten bounded structural candidates derived from ``parent``."""
     common = {
         **parent.parameters,
-        "eval_at": [50, 10],
-        "lambdarank_truncation_level": 53,
-        "deterministic": True,
-        "force_col_wise": True,
-        "num_threads": 2,
-        "seed": BOOTSTRAP_SEED,
-        "data_random_seed": 1,
-        "feature_fraction_seed": 2,
-        "bagging_seed": 3,
-        "extra_seed": 6,
     }
 
     def recipe(recipe_id: str, **overrides: object) -> ModelRecipe:
@@ -112,37 +109,52 @@ def stage_two_recipes(parent: ModelRecipe) -> tuple[ModelRecipe, ...]:
             recipe_id,
             {**common, **overrides},
             first_metric_only=True,
+            date_weight_half_life=parent.date_weight_half_life,
         )
 
     return (
-        recipe("compact_24", num_leaves=24, max_depth=6, min_data_in_leaf=1000),
+        recipe("compact_24_leaf_500", num_leaves=24, max_depth=6, min_data_in_leaf=500),
+        recipe("compact_24_leaf_1000", num_leaves=24, max_depth=6, min_data_in_leaf=1000),
         recipe(
-            "regularized_32",
+            "regularized_32_leaf_500",
+            num_leaves=32,
+            max_depth=7,
+            min_data_in_leaf=500,
+            lambda_l1=0.5,
+            lambda_l2=10.0,
+        ),
+        recipe(
+            "regularized_32_leaf_1000",
             num_leaves=32,
             max_depth=7,
             min_data_in_leaf=1000,
             lambda_l1=0.5,
             lambda_l2=10.0,
         ),
-        recipe("expressive_64", num_leaves=64, max_depth=8, min_data_in_leaf=750),
-        recipe(
+        recipe("expressive_64_leaf_500", num_leaves=64, max_depth=8, min_data_in_leaf=500),
+        recipe("expressive_64_leaf_1000", num_leaves=64, max_depth=8, min_data_in_leaf=1000),
+        ModelRecipe(
+            "recent_126",
+            common,
+            first_metric_only=True,
+            date_weight_half_life=126,
+        ),
+        ModelRecipe(
+            "recent_504",
+            common,
+            first_metric_only=True,
+            date_weight_half_life=504,
+        ),
+        ModelRecipe(
             "query_bagging",
-            bagging_by_query=True,
-            bagging_fraction=0.8,
-            bagging_freq=1,
-        ),
-        recipe("smoothed", path_smooth=10.0, min_gain_to_split=0.01),
-        ModelRecipe(
-            "recent_weighted",
-            common,
+            {
+                **common,
+                "bagging_by_query": True,
+                "bagging_fraction": 0.8,
+                "bagging_freq": 1,
+            },
             first_metric_only=True,
-            date_weight_half_life=252,
-        ),
-        ModelRecipe(
-            "recent_500_dates",
-            common,
-            first_metric_only=True,
-            training_window_dates=500,
+            date_weight_half_life=parent.date_weight_half_life,
         ),
         ModelRecipe(
             "slow_learning",
@@ -150,11 +162,12 @@ def stage_two_recipes(parent: ModelRecipe) -> tuple[ModelRecipe, ...]:
             num_boost_round=2500,
             early_stopping_rounds=150,
             first_metric_only=True,
+            date_weight_half_life=parent.date_weight_half_life,
         ),
     )
 
 
-DEFAULT_RECIPE: Final[ModelRecipe] = stage_two_recipes(stage_one_recipes()[2])[5]
+DEFAULT_RECIPE: Final[ModelRecipe] = BASELINE_RECIPE
 
 
 def registered_recipes() -> tuple[ModelRecipe, ...]:
@@ -202,7 +215,7 @@ class ModelPredictionResult:
 
 
 def feature_contract_fingerprint() -> str:
-    """Return the fingerprint of the ordered 63-feature contract."""
+    """Return the fingerprint of the ordered 64-feature contract."""
     return _fingerprint({"revision": MODEL_CONTRACT_REVISION, "features": FEATURE_COLUMNS})
 
 
@@ -218,28 +231,18 @@ def parameter_fingerprint(recipe: ModelRecipe = BASELINE_RECIPE) -> str:
             "parameters": dict(recipe.parameters),
             "num_boost_round": recipe.num_boost_round,
             "early_stopping_rounds": recipe.early_stopping_rounds,
-            **(
-                {
-                    "first_metric_only": recipe.first_metric_only,
-                    "training_window_dates": recipe.training_window_dates,
-                    "date_weight_half_life": recipe.date_weight_half_life,
-                }
-                if recipe != BASELINE_RECIPE
-                else {}
-            ),
+            "first_metric_only": recipe.first_metric_only,
+            "training_window_dates": recipe.training_window_dates,
+            "date_weight_half_life": recipe.date_weight_half_life,
         }
     )
 
 
 def recipe_from_metadata(metadata: Mapping[str, object]) -> ModelRecipe:
-    """Load a recipe while treating pre-optimization metadata as the baseline."""
+    """Load a registered recipe from model metadata."""
     value = metadata.get("recipe")
     if value is None:
-        if metadata.get("parameters") != MODEL_PARAMETERS:
-            raise ValueError("legacy model parameters are not the baseline recipe")
-        if metadata.get("parameter_fingerprint") != parameter_fingerprint():
-            raise ValueError("legacy model parameter fingerprint mismatch")
-        return BASELINE_RECIPE
+        raise ValueError("model recipe metadata is missing")
     if not isinstance(value, dict):
         raise ValueError("model recipe metadata is invalid")
     recipe_id = value.get("recipe_id")

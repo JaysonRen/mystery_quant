@@ -518,10 +518,23 @@ def _validate_prediction_contract(
     ):
         if metadata.get(name) != expected[name]:
             raise ModelWorkflowError(f"current model contract mismatch: {name}")
-    if metadata.get("dataset_fingerprint") == expected["dataset_fingerprint"]:
-        return
-    if metadata.get("dataset_fingerprint") != _historical_prefix_fingerprint(metadata, state):
+    if not model_dataset_history_is_compatible(metadata, state):
         raise ModelWorkflowError("current model contract mismatch: dataset_fingerprint")
+
+
+def model_dataset_history_is_compatible(
+    metadata: Mapping[str, object],
+    state: Mapping[str, object],
+) -> bool:
+    """Return whether a model matches the dataset or its unchanged historical prefix."""
+    dataset_fingerprint = state.get("dataset_fingerprint")
+    if metadata.get("dataset_fingerprint") == dataset_fingerprint:
+        return isinstance(dataset_fingerprint, str) and bool(dataset_fingerprint)
+    try:
+        historical_fingerprint = _historical_prefix_fingerprint(metadata, state)
+    except (KeyError, ModelWorkflowError, TypeError, ValueError):
+        return False
+    return metadata.get("dataset_fingerprint") == historical_fingerprint
 
 
 def _historical_prefix_fingerprint(
@@ -631,6 +644,8 @@ def _promotion_decision(
             "precision_at_10",
             "top50_recall",
             "ndcg_at_50",
+            "ineligible_sealed_top10_ratio",
+            "growth_board_top50_recall",
         )
     }
     checks = {
@@ -638,6 +653,8 @@ def _promotion_decision(
         "precision_at_10_noninferior": deltas["precision_at_10"] >= -0.005,
         "top50_recall_noninferior": deltas["top50_recall"] >= -0.005,
         "ndcg_at_50_noninferior": deltas["ndcg_at_50"] >= -0.01,
+        "ineligible_sealed_top10_nonincreasing": (deltas["ineligible_sealed_top10_ratio"] <= 0.0),
+        "growth_board_top50_recall_noninferior": (deltas["growth_board_top50_recall"] >= 0.0),
     }
     return {
         "accepted": all(checks.values()),

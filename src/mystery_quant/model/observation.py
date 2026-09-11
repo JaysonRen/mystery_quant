@@ -51,6 +51,7 @@ class ModelObservationWorkflow:
         settings: Project dataset/model/research paths.
         backend: Injectable prediction backend; observations never train.
         now: Injectable aware clock for deterministic offline boundary tests.
+
     """
 
     def __init__(
@@ -60,6 +61,14 @@ class ModelObservationWorkflow:
         backend: RankingBackend | None = None,
         now: Callable[[], datetime] | None = None,
     ) -> None:
+        """Initialize observation paths and injectable research boundaries.
+
+        Args:
+            settings: Project settings containing dataset, model, and research roots.
+            backend: Optional prediction backend; observation never trains it.
+            now: Optional timezone-aware clock used for deterministic observation IDs.
+
+        """
         self.dataset_paths = DatasetArtifactPaths(
             resolve_project_path(settings.dataset_output_dir) / "limit_up",
         )

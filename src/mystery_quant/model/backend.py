@@ -443,6 +443,13 @@ class LightGBMTuningSession:
         *,
         cache: ModelCacheResult | None = None,
     ) -> None:
+        """Initialize a tuning session over prepared model data.
+
+        Args:
+            prepared: Outer training and validation data used after selection.
+            cache: Optional cache summary retained for compatibility with callers.
+
+        """
         self.prepared = prepared
         self._active: PreparedModelData | None = None
 

@@ -110,6 +110,16 @@ class LimitUpModelTrainer:
         model_paths: ModelArtifactPaths | Path | None = None,
         progress_callback: Callable[[str], None] | None = None,
     ) -> None:
+        """Initialize a trainer around settings and injectable model boundaries.
+
+        Args:
+            settings: Project settings controlling dataset and model output paths.
+            backend: Optional ranking backend used for training and optimization.
+            dataset_paths: Optional dataset artifact paths override.
+            model_paths: Optional model artifact paths override.
+            progress_callback: Optional callback for training progress messages.
+
+        """
         self.settings = settings
         self.backend = backend or LightGBMBackend()
         self.dataset_paths = _dataset_paths(settings, dataset_paths)
@@ -489,6 +499,16 @@ class LimitUpModelPredictor:
         model_paths: ModelArtifactPaths | Path | None = None,
         prediction_root: Path | None = None,
     ) -> None:
+        """Initialize a predictor around settings and an injectable backend.
+
+        Args:
+            settings: Project settings controlling dataset and model paths.
+            backend: Optional ranking backend used only for loading and prediction.
+            dataset_paths: Optional dataset artifact paths override.
+            model_paths: Optional model artifact paths override.
+            prediction_root: Optional output directory for prediction watchlists.
+
+        """
         self.backend = backend or LightGBMBackend()
         self.dataset_paths = _dataset_paths(settings, dataset_paths)
         self.model_paths = _model_paths(settings, model_paths)

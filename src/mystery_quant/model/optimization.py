@@ -143,6 +143,15 @@ class TemporalModelOptimizer:
         progress_callback: Callable[[str], None] | None = None,
         show_progress: bool = True,
     ) -> None:
+        """Initialize the fixed recipe search over prepared temporal folds.
+
+        Args:
+            session: Tuning session that owns fold resource lifetimes.
+            folds: Expanding temporal folds available to each recipe.
+            progress_callback: Optional callback for trial progress messages.
+            show_progress: Whether the backend may display training progress.
+
+        """
         self.session = session
         self.folds = tuple(folds)
         self.progress_callback = progress_callback or (lambda message: None)

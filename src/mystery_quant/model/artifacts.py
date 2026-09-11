@@ -67,6 +67,12 @@ class ModelArtifactStore:
     """Read and atomically update the model pointer without mutating runs."""
 
     def __init__(self, paths: ModelArtifactPaths | Path) -> None:
+        """Initialize an artifact store from fixed paths or a model root.
+
+        Args:
+            paths: Existing model paths or the root directory containing them.
+
+        """
         self.paths = paths if isinstance(paths, ModelArtifactPaths) else ModelArtifactPaths(paths)
 
     def load_current(self) -> CurrentModel:

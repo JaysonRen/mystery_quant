@@ -26,6 +26,7 @@ def evaluate_saved_rankings(frame: pd.DataFrame, rank_column: str) -> dict[str, 
     Returns:
         Metrics over known labels, or a reason when a selected label is unknown.
         Missing labels outside Top50 reduce the documented recall denominator only.
+
     """
     ranks = pd.to_numeric(frame[rank_column], errors="raise")
     if (

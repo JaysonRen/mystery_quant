@@ -249,6 +249,7 @@ def prepare_model_date_split(
 
     Raises:
         ModelDataError: If dates, rows, or chunk settings are invalid.
+
     """
     if chunk_size <= 0:
         raise ModelDataError("model CSV chunk size must be positive")

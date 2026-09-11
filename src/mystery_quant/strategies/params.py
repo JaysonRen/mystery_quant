@@ -1,1 +1,1 @@
-"""策略参数占位模块。"""
+"""Placeholder module for strategy parameters."""

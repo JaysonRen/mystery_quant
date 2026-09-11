@@ -1,1 +1,1 @@
-"""信号归一和目标持仓占位模块。"""
+"""Placeholder module for signal normalization and target positions."""

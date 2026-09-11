@@ -1,1 +1,1 @@
-"""多因子打分策略占位模块。"""
+"""Placeholder module for multi-factor scoring strategies."""

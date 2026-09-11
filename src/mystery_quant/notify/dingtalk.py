@@ -1,1 +1,1 @@
-"""钉钉机器人通知占位模块。"""
+"""Placeholder module for DingTalk robot notifications."""

@@ -1,1 +1,1 @@
-"""横切工具包。"""
+"""Cross-cutting utility package."""

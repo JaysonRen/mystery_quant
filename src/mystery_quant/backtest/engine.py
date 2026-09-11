@@ -1,1 +1,1 @@
-"""回测主循环占位模块。"""
+"""Placeholder module for the backtest main loop."""

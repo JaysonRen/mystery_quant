@@ -1,1 +1,1 @@
-"""统一日志配置占位模块。"""
+"""Placeholder module for shared logging configuration."""

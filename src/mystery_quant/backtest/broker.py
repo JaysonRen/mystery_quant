@@ -1,1 +1,1 @@
-"""撮合和交易成本模型占位模块。"""
+"""Placeholder module for execution and transaction-cost models."""

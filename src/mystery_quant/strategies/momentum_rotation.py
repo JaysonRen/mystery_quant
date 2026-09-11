@@ -1,1 +1,1 @@
-"""动量轮动策略占位模块。"""
+"""Placeholder module for momentum-rotation strategies."""

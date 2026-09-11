@@ -1,1 +1,1 @@
-"""回测指标占位模块。"""
+"""Placeholder module for backtest metrics."""

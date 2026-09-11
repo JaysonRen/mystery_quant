@@ -1,4 +1,4 @@
-"""交易日历相关的纯计算工具。"""
+"""Pure calculations for trading-calendar date boundaries."""
 
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ def latest_available_trading_date(
 
     Raises:
         ValueError: If the timestamp is naive or the calendar cannot resolve a date.
+
     """
     if current_time.tzinfo is None or current_time.utcoffset() is None:
         raise ValueError("current time must be timezone-aware")
@@ -54,6 +55,7 @@ def previous_trading_date(trading_dates: Iterable[date]) -> date:
 
     Raises:
         ValueError: If fewer than two distinct trading dates are supplied.
+
     """
     ordered_dates = tuple(sorted(set(trading_dates)))
     if len(ordered_dates) < 2:

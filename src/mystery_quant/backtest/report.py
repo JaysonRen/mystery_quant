@@ -1,1 +1,1 @@
-"""回测报告输出占位模块。"""
+"""Placeholder module for backtest report output."""

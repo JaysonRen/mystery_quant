@@ -1,1 +1,1 @@
-"""策略协议占位模块。"""
+"""Placeholder module for strategy protocols."""

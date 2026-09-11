@@ -1,1 +1,1 @@
-"""通知层包。"""
+"""Notification layer package."""

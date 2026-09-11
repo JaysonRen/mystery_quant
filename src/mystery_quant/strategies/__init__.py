@@ -1,1 +1,1 @@
-"""策略层包。"""
+"""Strategy layer package."""

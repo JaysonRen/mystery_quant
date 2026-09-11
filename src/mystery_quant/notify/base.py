@@ -1,1 +1,1 @@
-"""通知器协议占位模块。"""
+"""Placeholder module for notifier protocols."""

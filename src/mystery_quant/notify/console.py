@@ -1,1 +1,1 @@
-"""本地控制台通知占位模块。"""
+"""Placeholder module for local console notifications."""

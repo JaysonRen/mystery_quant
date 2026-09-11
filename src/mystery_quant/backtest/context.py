@@ -1,1 +1,1 @@
-"""回测上下文占位模块。"""
+"""Placeholder module for backtest context objects."""

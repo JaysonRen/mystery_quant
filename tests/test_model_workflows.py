@@ -6,7 +6,7 @@ import json
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any
+from typing import cast
 
 import lightgbm
 import numpy as np
@@ -28,6 +28,7 @@ from mystery_quant.dataset.artifacts import (
 from mystery_quant.model.artifacts import ModelArtifactError, ModelArtifactPaths, ModelArtifactStore
 from mystery_quant.model.backend import (
     LightGBMBackend,
+    ModelCacheResult,
     RankingBackendError,
     RankingModel,
     RankingTrainingResult,
@@ -107,8 +108,9 @@ class FakeBackend:
         recipe: object = None,
         *,
         show_progress: bool = True,
+        cache: ModelCacheResult | None = None,
     ) -> RankingTrainingResult:
-        del recipe, show_progress
+        del recipe, show_progress, cache
         self.train_calls += 1
         self.prepared = prepared
         if self.fail_training:
@@ -120,6 +122,47 @@ class FakeBackend:
             tuple({"feature": name, "gain": 1.0, "split": 1} for name in FEATURE_COLUMNS),
         )
 
+    def prepare_cache(
+        self,
+        dataset_paths: DatasetArtifactPaths,
+        state: object,
+        cache_root: Path,
+        *,
+        progress_callback: object = None,
+        retain_datasets: bool = True,
+    ) -> ModelCacheResult:
+        del progress_callback, retain_datasets
+        prepared = prepare_model_data(dataset_paths, dict(state), cache_root)
+        return ModelCacheResult(
+            "built",
+            str(dict(state)["dataset_fingerprint"]),
+            prepared.cache_format_revision,
+            sum(prepared.train_groups),
+            sum(prepared.validation_groups),
+            prepared.train_path,
+            prepared.validation_path,
+            prepared.validation_rows_path,
+            prepared.train_path.stat().st_size,
+            prepared.validation_path.stat().st_size,
+            prepared.validation_rows_path.stat().st_size,
+            0.0,
+            prepared,
+        )
+
+    def prepare_folds(
+        self,
+        history_path: Path,
+        folds: tuple[TemporalFold, ...],
+        cache_root: Path,
+        dataset_fingerprint: str,
+        schema_fingerprint: str,
+        *,
+        progress_callback: object = None,
+    ) -> tuple[TemporalFold, ...]:
+        del history_path, cache_root, dataset_fingerprint, schema_fingerprint
+        del progress_callback
+        return folds
+
     def load(self, path: Path) -> RankingModel:
         if not path.is_file():
             raise OSError("missing fake model")
@@ -128,6 +171,22 @@ class FakeBackend:
 
 class FakeOptimizationSession:
     """Return one deterministic outer candidate without real LightGBM work."""
+
+    def prepare_fold(self, fold: TemporalFold, *, stage: str) -> int:
+        del fold, stage
+        return 0
+
+    def train_active_fold(
+        self,
+        recipe: ModelRecipe,
+        *,
+        show_progress: bool,
+    ) -> RankingTrainingResult:
+        del recipe, show_progress
+        return RankingTrainingResult(FakeModel(), 23, {}, ())
+
+    def release_fold(self) -> None:
+        return None
 
     def train_outer(
         self,
@@ -142,8 +201,13 @@ class FakeOptimizationSession:
 class FakeOptimizationBackend(FakeBackend):
     """Expose the optimization session expected by the trainer."""
 
-    def tuning_session(self, prepared: PreparedModelData) -> FakeOptimizationSession:
-        del prepared
+    def tuning_session(
+        self,
+        prepared: PreparedModelData,
+        *,
+        cache: ModelCacheResult | None = None,
+    ) -> FakeOptimizationSession:
+        del prepared, cache
         return FakeOptimizationSession()
 
 
@@ -732,6 +796,27 @@ def test_training_callbacks_log_every_twenty_five_rounds(
 ) -> None:
     observed: dict[str, object] = {}
 
+    class FakeDataset:
+        def __init__(self) -> None:
+            self.weight: object = None
+
+        def construct(self) -> None:
+            return None
+
+        def get_group(self) -> npt.NDArray[np.int64]:
+            return np.array([1], dtype="int64")
+
+        def set_weight(self, value: object) -> None:
+            self.weight = value
+
+        def get_field(self, name: str) -> object:
+            assert name == "weight"
+            return self.weight
+
+        def set_field(self, name: str, value: object) -> None:
+            assert name == "weight"
+            self.weight = value
+
     class FakeCallback:
         order = 10
         before_iteration = False
@@ -780,8 +865,8 @@ def test_training_callbacks_log_every_twenty_five_rounds(
     monkeypatch.setattr(lightgbm, "train", fake_train)
 
     result = _train_model(
-        Any,
-        Any,
+        cast(lightgbm.Dataset, FakeDataset()),
+        cast(lightgbm.Dataset, FakeDataset()),
         stage_one_recipes()[1],
         show_progress=True,
     )
@@ -792,7 +877,7 @@ def test_training_callbacks_log_every_twenty_five_rounds(
     assert result.best_iteration == 7
 
 
-def test_lightgbm_tuning_session_reuses_dataset_with_rank50_metrics(
+def test_lightgbm_tuning_session_requires_prepared_strict_fold(
     tmp_path: Path,
 ) -> None:
     groups = (4,) * 8
@@ -832,6 +917,20 @@ def test_lightgbm_tuning_session_reuses_dataset_with_rank50_metrics(
         groups[4:6],
         validation_rows_path,
     )
+    strict_train_path = tmp_path / "strict_train.csv"
+    strict_validation_path = tmp_path / "strict_validation.csv"
+    training.iloc[:16].to_csv(strict_train_path, header=False, index=False)
+    training.iloc[16:24].to_csv(strict_validation_path, header=False, index=False)
+    strict_prepared = PreparedModelData(
+        strict_train_path,
+        strict_validation_path,
+        validation_rows_path,
+        groups[:4],
+        groups[4:6],
+        dates[:4],
+        dates[4:6],
+    )
+    fold = replace(fold, prepared=strict_prepared)
     backend = LightGBMBackend()
     session = backend.tuning_session(prepared)
     aligned = replace(

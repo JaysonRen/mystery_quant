@@ -24,14 +24,27 @@ _GROWTH_RECALL_METRIC = "growth_board_top50_recall"
 class TuningSession(Protocol):
     """Backend session that reuses one constructed ranking dataset."""
 
-    def train_fold(
+    def prepare_fold(self, fold: TemporalFold, *, stage: str) -> int:
+        """Construct and retain one active fold."""
+
+    def train_active_fold(
         self,
-        fold: TemporalFold,
         recipe: ModelRecipe,
         *,
         show_progress: bool,
     ) -> RankingTrainingResult:
-        """Train one recipe on one temporal fold."""
+        """Train one recipe using the active fold."""
+
+    def release_fold(self) -> None:
+        """Release the active fold datasets."""
+
+    def train_outer(
+        self,
+        recipe: ModelRecipe,
+        *,
+        show_progress: bool,
+    ) -> RankingTrainingResult:
+        """Train the selected recipe on the outer training window."""
 
 
 @dataclass(frozen=True)
@@ -134,13 +147,12 @@ class TemporalModelOptimizer:
         self.folds = tuple(folds)
         self.progress_callback = progress_callback or (lambda message: None)
         self.show_progress = show_progress
-        self._validation_frames: dict[str, pd.DataFrame] = {}
 
     def run(self) -> OptimizationOutcome:
         """Evaluate the fixed two-stage search without using the outer window."""
         stage_one = stage_one_recipes()
         total = len(stage_one) + len(stage_two_recipes(stage_one[0]))
-        trials = list(self._run_recipes(stage_one, start_index=1, total=total))
+        trials = list(self._run_recipes(stage_one, start_index=1, total=total, stage="stage_one"))
         baseline = stage_one[0]
         stage_one_assessments = _assess_recipes(stage_one, trials, baseline, self.folds)
         stage_one_winner = _select_recipe(stage_one_assessments, baseline)
@@ -151,6 +163,7 @@ class TemporalModelOptimizer:
                 stage_two,
                 start_index=len(stage_one) + 1,
                 total=total,
+                stage="stage_two",
             )
         )
         all_recipes = (*stage_one, *stage_two)
@@ -170,56 +183,75 @@ class TemporalModelOptimizer:
         *,
         start_index: int,
         total: int,
+        stage: str,
     ) -> tuple[OptimizationTrial, ...]:
         trials: list[OptimizationTrial] = []
-        for recipe_index, recipe in enumerate(recipes, start=start_index):
-            for fold_index, fold in enumerate(self.folds, start=1):
+        for fold_index, fold in enumerate(self.folds, start=1):
+            frame: pd.DataFrame | None = None
+            try:
+                prepare_started = time.monotonic()
+                rows = self.session.prepare_fold(fold, stage=stage)
+                prepare_elapsed = time.monotonic() - prepare_started
                 self.progress_callback(
-                    f"model-optimize recipe={recipe_index}/{total} recipe_id={recipe.recipe_id} "
-                    f"fold={fold_index}/{len(self.folds)} "
-                    f"train={fold.training_dates[0]}:{fold.training_dates[-1]} "
-                    f"validation={fold.validation_dates[0]}:{fold.validation_dates[-1]}"
+                    f"model-optimize-fold-prepare stage={stage} fold={fold.fold_id} "
+                    f"rows={rows} elapsed_seconds={prepare_elapsed:.3f}"
                 )
-                started = time.monotonic()
-                trained = self.session.train_fold(
-                    fold,
-                    recipe,
-                    show_progress=self.show_progress,
-                )
-                frame = self._validation_frame(fold)
-                scores = trained.model.predict(frame.loc[:, list(FEATURE_COLUMNS)])
-                report = evaluate_rankings(frame, scores, include_diagnostics=False)
-                elapsed = time.monotonic() - started
-                model = _model_summary(report)
-                self.progress_callback(
-                    f"model-optimize-fold recipe_id={recipe.recipe_id} fold={fold.fold_id} "
-                    f"best_iteration={trained.best_iteration} elapsed_seconds={elapsed:.1f} "
-                    f"opening_gate_p10={_as_float(model[_PRIMARY_METRIC]):.6f} "
-                    f"p10={_as_float(model['precision_at_10']):.6f} "
-                    f"top50_recall={_as_float(model['top50_recall']):.6f} "
-                    f"ndcg50={_as_float(model['ndcg_at_50']):.6f} "
-                    f"ineligible_sealed_top10="
-                    f"{_as_float(model[_INELIGIBLE_SEALED_METRIC]):.6f} "
-                    f"growth_top50_recall={_as_float(model[_GROWTH_RECALL_METRIC]):.6f}"
-                )
-                trials.append(
-                    OptimizationTrial(
-                        recipe.recipe_id,
-                        fold.fold_id,
-                        trained.best_iteration,
-                        elapsed,
-                        report,
-                        trained.evaluation_history,
+                frame = pd.read_csv(fold.validation_rows_path)
+                for recipe_offset, recipe in enumerate(recipes):
+                    recipe_index = start_index + recipe_offset
+                    self.progress_callback(
+                        f"model-optimize recipe={recipe_index}/{total} "
+                        f"recipe_id={recipe.recipe_id} "
+                        f"fold={fold_index}/{len(self.folds)} "
+                        f"train={fold.training_dates[0]}:{fold.training_dates[-1]} "
+                        f"validation={fold.validation_dates[0]}:{fold.validation_dates[-1]}"
                     )
-                )
+                    started = time.monotonic()
+                    trained = self.session.train_active_fold(
+                        recipe,
+                        show_progress=self.show_progress,
+                    )
+                    prediction_started = time.monotonic()
+                    scores = trained.model.predict(frame.loc[:, list(FEATURE_COLUMNS)])
+                    prediction_seconds = time.monotonic() - prediction_started
+                    evaluation_started = time.monotonic()
+                    report = evaluate_rankings(frame, scores, include_diagnostics=False)
+                    evaluation_seconds = time.monotonic() - evaluation_started
+                    report["training_evidence"] = dict(trained.evidence)
+                    report["feature_importance"] = list(trained.feature_importance)
+                    report["timings"] = {
+                        "fold_preparation_seconds": prepare_elapsed,
+                        "prediction_seconds": prediction_seconds,
+                        "evaluation_seconds": evaluation_seconds,
+                    }
+                    elapsed = time.monotonic() - started
+                    model = _model_summary(report)
+                    self.progress_callback(
+                        f"model-optimize-fold recipe_id={recipe.recipe_id} fold={fold.fold_id} "
+                        f"best_iteration={trained.best_iteration} elapsed_seconds={elapsed:.1f} "
+                        f"opening_gate_p10={_as_float(model[_PRIMARY_METRIC]):.6f} "
+                        f"p10={_as_float(model['precision_at_10']):.6f} "
+                        f"top50_recall={_as_float(model['top50_recall']):.6f} "
+                        f"ndcg50={_as_float(model['ndcg_at_50']):.6f} "
+                        f"ineligible_sealed_top10="
+                        f"{_as_float(model[_INELIGIBLE_SEALED_METRIC]):.6f} "
+                        f"growth_top50_recall={_as_float(model[_GROWTH_RECALL_METRIC]):.6f}"
+                    )
+                    trials.append(
+                        OptimizationTrial(
+                            recipe.recipe_id,
+                            fold.fold_id,
+                            trained.best_iteration,
+                            elapsed,
+                            report,
+                            trained.evaluation_history,
+                        )
+                    )
+                    del scores, trained
+            finally:
+                frame = None
+                self.session.release_fold()
         return tuple(trials)
-
-    def _validation_frame(self, fold: TemporalFold) -> pd.DataFrame:
-        frame = self._validation_frames.get(fold.fold_id)
-        if frame is None:
-            frame = pd.read_csv(fold.validation_rows_path)
-            self._validation_frames[fold.fold_id] = frame
-        return frame
 
 
 def _assess_recipes(

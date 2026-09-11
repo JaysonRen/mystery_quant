@@ -23,6 +23,7 @@ from mystery_quant.data.readiness import ReadinessReport
 from mystery_quant.data.rebuild import RawRebuildError, RawRebuildResult
 from mystery_quant.dataset.workflow import DatasetBuildResult
 from mystery_quant.model.contract import ModelPredictionResult, ModelTrainResult
+from mystery_quant.model.data import ModelCacheResult
 from mystery_quant.platform_workflow import PlatformRunResult, PlatformWorkflowError
 
 
@@ -217,6 +218,23 @@ def echo_model_train_result(result: ModelTrainResult) -> None:
         _echo_model_optimization(result.optimization)
 
 
+def echo_model_cache_result(result: ModelCacheResult) -> None:
+    """Print a stable model-cache preparation summary."""
+    typer.echo(
+        f"model-cache status=succeeded mode={result.mode} "
+        f"dataset_fingerprint={result.dataset_fingerprint} "
+        f"cache_format_revision={result.cache_format_revision} "
+        f"train_rows={result.train_rows} validation_rows={result.validation_rows} "
+        f"train_bytes={result.train_bytes} validation_bytes={result.validation_bytes} "
+        f"validation_rows_bytes={result.validation_rows_bytes} "
+        f"elapsed_seconds={result.elapsed_seconds:.3f}"
+    )
+    typer.echo(
+        f"model-cache-files train={result.train_path} validation={result.validation_path} "
+        f"validation_rows={result.validation_rows_path}"
+    )
+
+
 def echo_model_prediction_result(result: ModelPredictionResult) -> None:
     """Print a stable model prediction summary."""
     typer.echo(
@@ -368,3 +386,22 @@ def _nested_model(value: object) -> dict[str, object]:
         return {}
     model = value.get("model")
     return model if isinstance(model, dict) else {}
+
+
+def echo_observation_result(operation: str, result: dict[str, object]) -> None:
+    """Display a research result without exposing internal model data."""
+    fields = " ".join(
+        f"{name}={result[name]}"
+        for name in (
+            "status",
+            "observation_id",
+            "signal_date",
+            "reason",
+            "window_days",
+            "paired_days",
+            "decision",
+            "path",
+        )
+        if name in result
+    )
+    typer.echo(f"model-observe-{operation} {fields}")

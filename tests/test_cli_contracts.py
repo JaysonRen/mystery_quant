@@ -55,9 +55,16 @@ def test_root_help_exposes_independent_dataset_and_model_commands() -> None:
 def test_model_commands_are_registered() -> None:
     runner = CliRunner()
 
-    for command in ("train", "predict"):
+    for command in ("prepare-cache", "train", "predict"):
         result = runner.invoke(app, ["model", command, "--help"])
         assert result.exit_code == 0, result.stdout
+    for command in ("freeze", "capture", "evaluate"):
+        result = runner.invoke(app, ["model", "observe", command, "--help"])
+        assert result.exit_code == 0, result.stdout
+    cache_help = _plain(runner.invoke(app, ["model", "prepare-cache", "--help"]).stdout)
+    assert "--progress" in cache_help
+    assert "--no-progress" in cache_help
+    assert "--include-folds" in cache_help
     train_help = _plain(runner.invoke(app, ["model", "train", "--help"]).stdout)
     assert "--optimize" in train_help
     assert "--progress" in train_help
@@ -93,6 +100,38 @@ def test_model_train_passes_optimization_and_progress_options(
         "progress_callback": None,
         "optimize": True,
         "show_progress": False,
+    }
+
+
+def test_model_prepare_cache_passes_progress_option(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings(_env_file=None, db_path=tmp_path / "market.duckdb")
+    captured: dict[str, object] = {}
+
+    class StubWorkflow:
+        def __init__(self, configured: Settings, **kwargs: object) -> None:
+            del configured
+            captured["progress_callback"] = kwargs.get("progress_callback")
+
+        def prepare_cache(self, **kwargs: object) -> object:
+            captured.update(kwargs)
+            raise DataError("stop after capture")
+
+    monkeypatch.setattr(model_cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(model_cli, "LimitUpModelTrainer", StubWorkflow)
+
+    result = CliRunner().invoke(
+        app,
+        ["model", "prepare-cache", "--no-progress"],
+    )
+
+    assert result.exit_code == 1
+    assert captured == {
+        "progress_callback": None,
+        "show_progress": False,
+        "include_folds": False,
     }
 
 
@@ -173,7 +212,7 @@ def test_model_train_prints_final_validation_and_promotion_metrics(
     assert "reasons=opening_gate_bootstrap_lower_bound_positive" in result.stdout
 
 
-@pytest.mark.parametrize("action", ("train", "predict"))
+@pytest.mark.parametrize("action", ("prepare-cache", "train", "predict"))
 def test_model_failure_is_redacted(
     action: str,
     tmp_path: Path,
@@ -185,6 +224,10 @@ def test_model_failure_is_redacted(
         def __init__(self, configured: Settings, **kwargs: object) -> None:
             del configured, kwargs
 
+        def prepare_cache(self, **kwargs: object) -> object:
+            del kwargs
+            raise DataError("sensitive model detail")
+
         def train(self, **kwargs: object) -> object:
             del kwargs
             raise DataError("sensitive model detail")
@@ -192,7 +235,9 @@ def test_model_failure_is_redacted(
         def predict(self) -> object:
             raise DataError("sensitive model detail")
 
-    workflow_name = "LimitUpModelTrainer" if action == "train" else "LimitUpModelPredictor"
+    workflow_name = (
+        "LimitUpModelTrainer" if action in ("train", "prepare-cache") else "LimitUpModelPredictor"
+    )
     monkeypatch.setattr(model_cli, "get_settings", lambda: settings)
     monkeypatch.setattr(model_cli, workflow_name, StubWorkflow)
 

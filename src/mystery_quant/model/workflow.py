@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -41,6 +42,7 @@ from mystery_quant.model.contract import (
     DEFAULT_RECIPE,
     MODEL_CONTRACT_REVISION,
     TRAINING_LOG_PERIOD,
+    TRAINING_SEMANTICS_REVISION,
     ModelPredictionResult,
     ModelRecipe,
     ModelTrainResult,
@@ -50,8 +52,9 @@ from mystery_quant.model.contract import (
     recipe_from_metadata,
 )
 from mystery_quant.model.data import (
+    ModelCacheResult,
     PreparedModelData,
-    prepare_model_data,
+    TemporalFold,
     prepare_temporal_folds,
 )
 from mystery_quant.model.evaluation import (
@@ -59,6 +62,7 @@ from mystery_quant.model.evaluation import (
     paired_bootstrap_lower_bound,
     stable_top,
 )
+from mystery_quant.model.evidence import source_evidence
 from mystery_quant.model.optimization import TemporalModelOptimizer
 from mystery_quant.selection.dataset_contract import (
     DAILY_DISPLAY_COLUMNS,
@@ -132,14 +136,20 @@ class LimitUpModelTrainer:
         if compatible is not None:
             return _existing_result(compatible, recipe)
 
-        prepared = prepare_model_data(self.dataset_paths, state, self.model_paths.cache)
+        cache = self._prepare_cache(state, show_progress=show_progress)
+        prepared = _cache_prepared(cache)
         self._report_training_start(
             prepared,
             recipe,
             dataset_fingerprint=fingerprints["dataset_fingerprint"],
         )
         try:
-            trained = self.backend.train(prepared, recipe, show_progress=show_progress)
+            trained = self.backend.train(
+                prepared,
+                recipe,
+                show_progress=show_progress,
+                cache=cache,
+            )
         except RankingBackendError as exc:
             raise ModelWorkflowError("model training failed") from exc
         validation_rows = prepared.read_validation_rows()
@@ -166,6 +176,55 @@ class LimitUpModelTrainer:
             run_id,
         )
 
+    def prepare_cache(
+        self,
+        *,
+        show_progress: bool = True,
+        include_folds: bool = False,
+    ) -> ModelCacheResult:
+        """Prepare the current model-data cache without creating model artifacts."""
+        snapshot = DatasetArtifactStore(self.dataset_paths).validate_fast()
+        state = dict(snapshot.state)
+        cache = self._prepare_cache(state, show_progress=show_progress, retain_datasets=False)
+        if include_folds:
+            self._prepare_folds(state, _cache_prepared(cache), show_progress=show_progress)
+        return cache
+
+    def _prepare_folds(
+        self,
+        state: Mapping[str, object],
+        prepared: PreparedModelData,
+        *,
+        show_progress: bool,
+    ) -> tuple[TemporalFold, ...]:
+        folds = prepare_temporal_folds(self.dataset_paths, prepared)
+        return self.backend.prepare_folds(
+            self.dataset_paths.history,
+            folds,
+            prepared.train_path.parent,
+            str(state["dataset_fingerprint"]),
+            str(state["schema_fingerprint"]),
+            progress_callback=self.progress_callback if show_progress else None,
+        )
+
+    def _prepare_cache(
+        self,
+        state: Mapping[str, object],
+        *,
+        show_progress: bool,
+        retain_datasets: bool = False,
+    ) -> ModelCacheResult:
+        try:
+            return self.backend.prepare_cache(
+                self.dataset_paths,
+                state,
+                self.model_paths.cache,
+                progress_callback=self.progress_callback if show_progress else None,
+                retain_datasets=retain_datasets,
+            )
+        except RankingBackendError as exc:
+            raise ModelWorkflowError("model cache preparation failed") from exc
+
     def _optimize(
         self,
         state: Mapping[str, object],
@@ -180,8 +239,11 @@ class LimitUpModelTrainer:
         if not callable(session_factory):
             raise ModelWorkflowError("model backend does not support optimization")
 
-        prepared = prepare_model_data(self.dataset_paths, dict(state), self.model_paths.cache)
-        folds = prepare_temporal_folds(self.dataset_paths, prepared)
+        preparation_started = time.monotonic()
+        cache = self._prepare_cache(state, show_progress=show_progress)
+        prepared = _cache_prepared(cache)
+        folds = self._prepare_folds(state, prepared, show_progress=show_progress)
+        preparation_seconds = time.monotonic() - preparation_started
         self.progress_callback(
             f"model-optimize status=started dataset={str(state['dataset_fingerprint'])[:12]} "
             f"training_dates={len(prepared.training_dates)} "
@@ -189,7 +251,7 @@ class LimitUpModelTrainer:
             f"training_rows={sum(prepared.train_groups)} "
             f"validation_rows={sum(prepared.validation_groups)}"
         )
-        session = session_factory(prepared)
+        session = session_factory(prepared, cache=cache)
         outcome = TemporalModelOptimizer(
             session,
             folds,
@@ -198,10 +260,14 @@ class LimitUpModelTrainer:
         ).run()
         optimization_id = _run_id(str(state["dataset_fingerprint"]))
         report: dict[str, object] = {
+            "training_semantics_revision": TRAINING_SEMANTICS_REVISION,
+            "source_evidence": source_evidence(),
             "optimization_id": optimization_id,
             "dataset_fingerprint": state["dataset_fingerprint"],
             "outer_validation_dates": [value.isoformat() for value in prepared.validation_dates],
+            "cache": cache.as_dict(),
             "inner": outcome.as_dict(),
+            "cache_preparation_seconds": preparation_seconds,
         }
         current_validation = self._evaluate_current(current, prepared)
 
@@ -293,6 +359,8 @@ class LimitUpModelTrainer:
     ) -> CurrentModel | None:
         if current is None:
             return None
+        if current.metadata.get("training_semantics_revision") != TRAINING_SEMANTICS_REVISION:
+            return None
         if any(current.pointer.get(name) != value for name, value in fingerprints.items()):
             return None
         return current
@@ -333,6 +401,9 @@ class LimitUpModelTrainer:
     ) -> dict[str, object]:
         return {
             "model_contract_revision": MODEL_CONTRACT_REVISION,
+            "training_semantics_revision": TRAINING_SEMANTICS_REVISION,
+            "training_evidence": dict(trained.evidence),
+            "source_evidence": source_evidence(),
             "run_id": run_id,
             **fingerprints,
             "features": list(FEATURE_COLUMNS),
@@ -522,6 +593,14 @@ def _validate_prediction_contract(
         raise ModelWorkflowError("current model contract mismatch: dataset_fingerprint")
 
 
+def validate_prediction_contract(
+    metadata: Mapping[str, object],
+    state: Mapping[str, object],
+) -> None:
+    """Validate a saved model against a current dataset, including frozen runs."""
+    _validate_prediction_contract(metadata, state)
+
+
 def model_dataset_history_is_compatible(
     metadata: Mapping[str, object],
     state: Mapping[str, object],
@@ -595,8 +674,16 @@ def _validation_report(
     trained: RankingTrainingResult,
     validation_rows: pd.DataFrame,
 ) -> dict[str, object]:
+    started = time.monotonic()
     scores = _predict(trained.model, validation_rows.loc[:, list(FEATURE_COLUMNS)])
+    prediction_seconds = time.monotonic() - started
+    started = time.monotonic()
     report = evaluate_rankings(validation_rows, scores)
+    report["training_evidence"] = dict(trained.evidence)
+    report["timings"] = {
+        "prediction_seconds": prediction_seconds,
+        "evaluation_seconds": time.monotonic() - started,
+    }
     relevance = pd.to_numeric(validation_rows["target_relevance"], errors="raise").astype(int)
     relevance_counts = relevance.value_counts().reindex(range(len(LABEL_GAIN)), fill_value=0)
     report["label_distribution"] = {
@@ -699,6 +786,12 @@ def _pointer_payload(metadata: Mapping[str, object]) -> dict[str, object]:
             "parameter_fingerprint",
         )
     }
+
+
+def _cache_prepared(cache: ModelCacheResult) -> PreparedModelData:
+    if cache.prepared is None:
+        raise ModelWorkflowError("model cache did not return prepared data")
+    return cache.prepared
 
 
 def _predict(model: RankingModel, features: pd.DataFrame) -> npt.NDArray[np.float64]:

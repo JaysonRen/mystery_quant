@@ -142,7 +142,11 @@ DailyPlatformWorkflow
 
 “可复用状态”是任一 raw 表已有业务行、存在 `rows_observed` / `empty_confirmed` 分区观测，或 checkpoint 具有成功日期/游标。判断使用 `EXISTS` 查询，不扫描完整业务表。活动库存在但 schema 不兼容时直接失败，不自动覆盖。
 
-第二阶段数据集和模型模块已经独立实现。代码合同已升级为 revision 4 CSV、64 个特征和四级标签；`history.csv` 按行排除未知标签，`usable_label_dates` 记录至少一行可训练样本的日期。股票池、标签、特征、批次计算和 CSV 生命周期分责。模型只消费 CSV，按日期分组流式准备可变大小的训练组，并独立管理训练评估、不可变模型产物和 Top50 预测；详细合同见 `docs/platform-dataset-model-development-plan.md`。正式产物仍为 revision 3，未授权重建或训练前与新代码不兼容。
+第二阶段数据集和模型模块已经独立实现。代码合同为 revision 4 CSV、64 个特征和四级标签；`history.csv` 按行排除未知标签，`usable_label_dates` 记录至少一行可训练样本的日期。股票池、标签、特征、批次计算和 CSV 生命周期分责。模型只消费 CSV，按日期分组流式准备可变大小的训练组，并独立管理训练评估、不可变模型产物和 Top50 预测；详细合同见 `docs/platform-dataset-model-development-plan.md`。正式产物身份以状态及模型元数据为准，不从历史文档日期推断。
+
+新增的正确性扩展使用严格训练期分箱：backend 顺序构建各折训练/验证二进制，验证仅引用训练分箱；每次试验重新加载，避免原生权重和参数残留。旧外层缓存 v2 保留，内层使用 `strict_folds_v1` 独立目录。训练报告记录训练语义版本、有效参数、权重摘要和代码身份。尚未完成本轮测试验收。
+
+`model.observation` 编排冻结模型、收盘捕获及后续标签评估，复用模型兼容检查和 evaluation 公共指标；`model.evidence` 记录限定范围的源码和文件指纹，不读取密钥或环境变量。`cli.model_observation` 注册独立 `model observe freeze/capture/evaluate`，结果仍由 presentation 展示。观察产物写入配置 `research_output_dir` 下的 `model_observations`，不更新模型指针，不接入平台每日流程，不构成策略或回测阶段。
 
 日期型接口按自然日执行。分页先用供应商原始页计算 offset、终止条件和重复页摘要，再按集中式代码规则过滤写入；原始有行但全部被过滤仍是 `rows_observed`。先前的空日期被标记为成功空响应；第一条非空观测作为有效起点，但不生成任何合成数据。checkpoint 按 `(dataset, scope='all')` 恢复：完成日期从下一日继续，中途失败从最后成功页游标继续，已完成日期不重复请求。成功分页立即写入；后续分页失败时保留已写分页，记录失败，达到重试上限后前进，不反复请求同一页。完整页继续请求；供应商忽略游标造成重复页时记录 `pagination_failure`。`stock_basic` 按 `L/D/P` 三段同步，使用 `<status>:<offset>` 游标并只在三段完成后写最终分区观测。每次供应商调用（包括空响应和重试）都执行请求间隔。`rebuild-raw` 默认把已校验备份复制到新临时库复用 checkpoint；若最新 `sync_run` 范围不覆盖本次请求则拒绝复用并要求 `--fresh`，只有显式 `--fresh` 才建立空库。
 
@@ -178,6 +182,8 @@ DailyPlatformWorkflow
 - `data backup` / `data restore`：使用单写锁、manifest、临时文件和原子替换；备份目录默认位于用户目录，可由 `MQ_BACKUP_DIR` 指向项目外绝对路径。
 - `dataset build`：独立全量或增量生成 revision 4 CSV 数据集。
 - `model train` / `model predict`：独立训练当前 LambdaRank 配方或生成收盘 Top50；`model train --optimize` 执行受控时间序列调参和原子晋级，不实现实时开盘 Top10。
+- `model prepare-cache --include-folds`：准备正式外层及严格内层缓存，不训练、不更新模型指针。
+- `model observe freeze/capture/evaluate`：冻结模型与两条规则、保存当日排名、匹配后续标签作研究评估；需先完成离线验收，不自动启动观察。
 
 旧 `limit_up_v1/v2`、审计和旧研究命令已经删除，不保留兼容入口。第二阶段产物、训练日历和
 Top50/Top10 门控合同只见 `docs/platform-dataset-model-development-plan.md`；旧实验指标只见归档，

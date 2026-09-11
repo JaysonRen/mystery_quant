@@ -1,4 +1,4 @@
-"""Chunked CSV preparation for file-backed LightGBM datasets."""
+"""Chunked CSV preparation and versioned LightGBM model-data caches."""
 
 from __future__ import annotations
 
@@ -6,19 +6,24 @@ import json
 import os
 import shutil
 import tempfile
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Final, cast
+from typing import Final, Literal, cast
 
 import pandas as pd
 
 from mystery_quant.dataset.artifacts import DatasetArtifactPaths
-from mystery_quant.model.contract import INNER_FOLDS, INNER_VALIDATION_DAYS
+from mystery_quant.model.contract import (
+    INNER_FOLDS,
+    INNER_VALIDATION_DAYS,
+    feature_contract_fingerprint,
+)
 from mystery_quant.selection.dataset_contract import FEATURE_COLUMNS, LABEL_COLUMNS
 
 _CHUNK_SIZE: Final[int] = 100_000
+CACHE_FORMAT_REVISION: Final[int] = 2
 _MODEL_COLUMNS: Final[tuple[str, ...]] = ("target_relevance", *FEATURE_COLUMNS)
 _VALIDATION_COLUMNS: Final[tuple[str, ...]] = (
     "signal_date",
@@ -43,10 +48,64 @@ class PreparedModelData:
     validation_groups: tuple[int, ...]
     training_dates: tuple[date, ...]
     validation_dates: tuple[date, ...]
+    cache_format_revision: int = 1
 
     def read_validation_rows(self) -> pd.DataFrame:
         """Read the bounded 60-day validation frame."""
         return pd.read_csv(self.validation_rows_path)
+
+
+@dataclass(frozen=True)
+class ModelDataSource:
+    """Prepared text or binary data and the directory that owns its files."""
+
+    prepared: PreparedModelData
+    cache_dir: Path
+    source_root: Path
+    is_temporary: bool
+
+
+@dataclass(frozen=True)
+class ModelCacheResult:
+    """Prepared model-cache evidence and optional native Dataset handles."""
+
+    mode: Literal["built", "upgraded", "reused"]
+    dataset_fingerprint: str
+    cache_format_revision: int
+    train_rows: int
+    validation_rows: int
+    train_path: Path
+    validation_path: Path
+    validation_rows_path: Path
+    train_bytes: int
+    validation_bytes: int
+    validation_rows_bytes: int
+    elapsed_seconds: float
+    prepared: PreparedModelData | None = field(repr=False, compare=False, default=None)
+    train_dataset: object | None = field(repr=False, compare=False, default=None)
+    validation_dataset: object | None = field(repr=False, compare=False, default=None)
+
+    @property
+    def training_rows(self) -> int:
+        """Return the training row count using the long-form name."""
+        return self.train_rows
+
+    def as_dict(self) -> dict[str, object]:
+        """Return the JSON-compatible cache evidence without native handles."""
+        return {
+            "mode": self.mode,
+            "dataset_fingerprint": self.dataset_fingerprint,
+            "cache_format_revision": self.cache_format_revision,
+            "train_rows": self.train_rows,
+            "validation_rows": self.validation_rows,
+            "train_path": str(self.train_path),
+            "validation_path": str(self.validation_path),
+            "validation_rows_path": str(self.validation_rows_path),
+            "train_bytes": self.train_bytes,
+            "validation_bytes": self.validation_bytes,
+            "validation_rows_bytes": self.validation_rows_bytes,
+            "elapsed_seconds": self.elapsed_seconds,
+        }
 
 
 @dataclass(frozen=True)
@@ -63,6 +122,7 @@ class TemporalFold:
     train_groups: tuple[int, ...]
     validation_groups: tuple[int, ...]
     validation_rows_path: Path
+    prepared: PreparedModelData | None = None
 
 
 def prepare_model_data(
@@ -70,39 +130,99 @@ def prepare_model_data(
     state: dict[str, object],
     cache_root: Path,
 ) -> PreparedModelData:
-    """Prepare or reuse deterministic file-backed data for one dataset fingerprint."""
-    usable_dates = _usable_dates(state)
-    if len(usable_dates) < 61:
-        raise ModelDataError("at least 61 usable labelled trading dates are required")
-    training_dates = usable_dates[:-60]
-    validation_dates = usable_dates[-60:]
-    dataset_fingerprint = state.get("dataset_fingerprint")
-    if not isinstance(dataset_fingerprint, str) or not dataset_fingerprint:
-        raise ModelDataError("dataset fingerprint is missing")
+    """Prepare or reuse the legacy text cache for one dataset fingerprint.
 
+    The public function remains the text-cache compatibility entry point. The
+    LightGBM backend uses :func:`prepare_model_data_source` for v2 caches.
+    """
+    training_dates, validation_dates, dataset_fingerprint = _split_dates(state)
     cache_dir = cache_root / dataset_fingerprint
-    metadata_path = cache_dir / "metadata.json"
-    cached = _load_cached(metadata_path, training_dates, validation_dates)
+    cached_binary = _load_binary_cached(
+        cache_dir / "metadata.json",
+        training_dates,
+        validation_dates,
+        dataset_fingerprint,
+    )
+    if cached_binary is not None:
+        return cached_binary
+    cached = _load_cached(cache_dir / "metadata.json", training_dates, validation_dates)
     if cached is not None:
         return cached
 
-    cache_root.mkdir(parents=True, exist_ok=True)
-    build_dir = Path(tempfile.mkdtemp(prefix=".model-data-", dir=cache_root))
+    source = _build_text_source(
+        dataset_paths.history,
+        cache_dir,
+        training_dates,
+        validation_dates,
+    )
     try:
-        prepared = _write_cache(
-            dataset_paths.history,
-            build_dir,
+        _replace_cache_directory(source.source_root, cache_dir)
+    except Exception:
+        shutil.rmtree(source.source_root, ignore_errors=True)
+        raise
+    return _prepared_from_metadata(
+        cache_dir,
+        _read_object(cache_dir / "metadata.json", "model cache metadata"),
+    )
+
+
+def prepare_model_data_source(
+    dataset_paths: DatasetArtifactPaths,
+    state: Mapping[str, object],
+    cache_root: Path,
+    *,
+    backend_version: str,
+    progress_callback: Callable[[int], None] | None = None,
+    force_rebuild: bool = False,
+) -> ModelDataSource:
+    """Find a compatible cache or build a temporary v1 text source.
+
+    No existing cache is modified by this function. A temporary source is
+    installed only after the backend has converted and validated its binaries.
+    """
+    training_dates, validation_dates, dataset_fingerprint = _split_dates(state)
+    schema_fingerprint = _state_fingerprint(state, "schema_fingerprint")
+    feature_fingerprint = feature_contract_fingerprint()
+    cache_dir = cache_root / dataset_fingerprint
+    if not force_rebuild:
+        cached = _load_v2_cached(
+            cache_dir / "metadata.json",
+            training_dates,
+            validation_dates,
+            dataset_fingerprint=dataset_fingerprint,
+            schema_fingerprint=schema_fingerprint,
+            feature_fingerprint=feature_fingerprint,
+            backend_version=backend_version,
+        )
+        if cached is not None:
+            return ModelDataSource(cached, cache_dir, cache_dir, False)
+        legacy = _load_cached(cache_dir / "metadata.json", training_dates, validation_dates)
+        if legacy is not None:
+            return ModelDataSource(legacy, cache_dir, cache_dir, False)
+        retained_text = _load_retained_text_cache(
+            cache_dir / "metadata.json",
             training_dates,
             validation_dates,
         )
-        _write_metadata(build_dir / "metadata.json", prepared)
-        if cache_dir.exists():
-            shutil.rmtree(cache_dir)
-        os.replace(build_dir, cache_dir)
-    except Exception:
-        shutil.rmtree(build_dir, ignore_errors=True)
-        raise
-    return _prepared_from_metadata(cache_dir, json.loads(metadata_path.read_text(encoding="utf-8")))
+        if retained_text is not None:
+            return ModelDataSource(retained_text, cache_dir, cache_dir, False)
+    else:
+        retained_text = _load_retained_text_cache(
+            cache_dir / "metadata.json",
+            training_dates,
+            validation_dates,
+        )
+        if retained_text is not None:
+            return ModelDataSource(retained_text, cache_dir, cache_dir, False)
+
+    source = _build_text_source(
+        dataset_paths.history,
+        cache_dir,
+        training_dates,
+        validation_dates,
+        progress_callback=progress_callback,
+    )
+    return source
 
 
 def prepare_model_date_split(
@@ -193,6 +313,48 @@ def prepare_temporal_folds(
     return tuple(folds)
 
 
+def _split_dates(state: Mapping[str, object]) -> tuple[tuple[date, ...], tuple[date, ...], str]:
+    usable_dates = _usable_dates(state)
+    if len(usable_dates) < 61:
+        raise ModelDataError("at least 61 usable labelled trading dates are required")
+    dataset_fingerprint = state.get("dataset_fingerprint")
+    if not isinstance(dataset_fingerprint, str) or not dataset_fingerprint:
+        raise ModelDataError("dataset fingerprint is missing")
+    return usable_dates[:-60], usable_dates[-60:], dataset_fingerprint
+
+
+def _state_fingerprint(state: Mapping[str, object], name: str) -> str:
+    value = state.get(name)
+    if not isinstance(value, str) or not value:
+        raise ModelDataError(f"{name} is missing")
+    return value
+
+
+def _build_text_source(
+    history_path: Path,
+    cache_dir: Path,
+    training_dates: tuple[date, ...],
+    validation_dates: tuple[date, ...],
+    *,
+    progress_callback: Callable[[int], None] | None = None,
+) -> ModelDataSource:
+    cache_dir.parent.mkdir(parents=True, exist_ok=True)
+    build_root = Path(tempfile.mkdtemp(prefix=".model-data-", dir=cache_dir.parent))
+    try:
+        prepared = _write_cache(
+            history_path,
+            build_root,
+            training_dates,
+            validation_dates,
+            progress_callback=progress_callback,
+        )
+        _write_metadata(build_root / "metadata.json", prepared)
+    except Exception:
+        shutil.rmtree(build_root, ignore_errors=True)
+        raise
+    return ModelDataSource(prepared, cache_dir, build_root, True)
+
+
 def _prepare_fold_validation_rows(
     history_path: Path,
     cache_root: Path,
@@ -251,9 +413,7 @@ def _prepare_fold_validation_rows(
             json.dumps(expected, ensure_ascii=True, sort_keys=True) + "\n",
             encoding="utf-8",
         )
-        if cache_root.exists():
-            shutil.rmtree(cache_root)
-        os.replace(build_root, cache_root)
+        _replace_cache_directory(build_root, cache_root)
     except Exception:
         shutil.rmtree(build_root, ignore_errors=True)
         raise
@@ -269,7 +429,7 @@ def _optimization_cache_matches(
         return False
     try:
         payload = json.loads(metadata_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, json.JSONDecodeError):
+    except (OSError, ValueError, TypeError):
         return False
     return bool(payload == expected)
 
@@ -360,7 +520,7 @@ def _add_group_counts(counts: dict[date, int], frame: pd.DataFrame) -> None:
         counts[cast(date, value)] += int(count)
 
 
-def _usable_dates(state: dict[str, object]) -> tuple[date, ...]:
+def _usable_dates(state: Mapping[str, object]) -> tuple[date, ...]:
     values = state.get("usable_label_dates")
     if not isinstance(values, list):
         raise ModelDataError("usable labelled dates are missing")
@@ -391,16 +551,168 @@ def _load_cached(
     if not metadata_path.is_file():
         return None
     try:
-        payload = json.loads(metadata_path.read_text(encoding="utf-8"))
+        payload = _read_object(metadata_path, "model cache metadata")
         prepared = _prepared_from_metadata(metadata_path.parent, payload)
     except (OSError, ValueError, KeyError, TypeError):
         return None
     required = (prepared.train_path, prepared.validation_path, prepared.validation_rows_path)
-    if not all(path.is_file() for path in required):
-        return None
-    if prepared.training_dates != training_dates or prepared.validation_dates != validation_dates:
+    if (
+        prepared.cache_format_revision != 1
+        or not all(path.is_file() for path in required)
+        or prepared.training_dates != training_dates
+        or prepared.validation_dates != validation_dates
+    ):
         return None
     return prepared
+
+
+def _load_binary_cached(
+    metadata_path: Path,
+    training_dates: tuple[date, ...],
+    validation_dates: tuple[date, ...],
+    dataset_fingerprint: str,
+) -> PreparedModelData | None:
+    """Keep the legacy public preparation API from replacing a valid v2 cache."""
+    try:
+        payload = _read_object(metadata_path, "model cache metadata")
+        if payload.get("cache_format_revision") != CACHE_FORMAT_REVISION:
+            return None
+        backend_version = payload.get("lightgbm_version")
+        schema_value = payload.get("schema_fingerprint") or payload.get(
+            "dataset_schema_fingerprint"
+        )
+        if not isinstance(backend_version, str) or not isinstance(schema_value, str):
+            return None
+        return _load_v2_cached(
+            metadata_path,
+            training_dates,
+            validation_dates,
+            dataset_fingerprint=dataset_fingerprint,
+            schema_fingerprint=schema_value,
+            feature_fingerprint=feature_contract_fingerprint(),
+            backend_version=backend_version,
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _load_retained_text_cache(
+    metadata_path: Path,
+    training_dates: tuple[date, ...],
+    validation_dates: tuple[date, ...],
+) -> PreparedModelData | None:
+    """Load text files retained beside an incompatible v2 binary cache."""
+    if not metadata_path.is_file():
+        return None
+    try:
+        payload = _read_object(metadata_path, "model cache metadata")
+        if payload.get("cache_format_revision") != CACHE_FORMAT_REVISION:
+            return None
+        train_groups = _integer_tuple(payload, "train_groups")
+        validation_groups = _integer_tuple(payload, "validation_groups")
+        stored_training_dates = _date_tuple(payload, "training_dates")
+        stored_validation_dates = _date_tuple(payload, "validation_dates")
+        if (
+            stored_training_dates != training_dates
+            or stored_validation_dates != validation_dates
+            or len(train_groups) != len(training_dates)
+            or len(validation_groups) != len(validation_dates)
+        ):
+            return None
+        prepared = PreparedModelData(
+            metadata_path.parent / "train.csv",
+            metadata_path.parent / "validation.csv",
+            metadata_path.parent / "validation_rows.csv",
+            train_groups,
+            validation_groups,
+            training_dates,
+            validation_dates,
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not all(
+        path.is_file()
+        for path in (prepared.train_path, prepared.validation_path, prepared.validation_rows_path)
+    ):
+        return None
+    return prepared
+
+
+def _load_v2_cached(
+    metadata_path: Path,
+    training_dates: tuple[date, ...],
+    validation_dates: tuple[date, ...],
+    *,
+    dataset_fingerprint: str,
+    schema_fingerprint: str,
+    feature_fingerprint: str,
+    backend_version: str,
+) -> PreparedModelData | None:
+    if not metadata_path.is_file():
+        return None
+    try:
+        payload = _read_object(metadata_path, "model cache metadata")
+        prepared = _prepared_from_metadata(metadata_path.parent, payload)
+        if payload.get("cache_format_revision") != CACHE_FORMAT_REVISION:
+            return None
+        if payload.get("lightgbm_version") != backend_version:
+            return None
+        if payload.get("dataset_fingerprint") != dataset_fingerprint:
+            return None
+        schema_values = (
+            payload.get("schema_fingerprint"),
+            payload.get("dataset_schema_fingerprint"),
+        )
+        if all(value is None for value in schema_values) or any(
+            value is not None and value != schema_fingerprint for value in schema_values
+        ):
+            return None
+        if payload.get("feature_contract_fingerprint") != feature_fingerprint:
+            return None
+        if payload.get("feature_count") != len(FEATURE_COLUMNS):
+            return None
+        if payload.get("features") != list(FEATURE_COLUMNS):
+            return None
+        if (
+            prepared.training_dates != training_dates
+            or prepared.validation_dates != validation_dates
+        ):
+            return None
+        if len(prepared.train_groups) != len(prepared.training_dates) or len(
+            prepared.validation_groups
+        ) != len(prepared.validation_dates):
+            return None
+        files = payload.get("files")
+        if not isinstance(files, dict):
+            return None
+        expected = {
+            "train": (prepared.train_path, sum(prepared.train_groups)),
+            "validation": (prepared.validation_path, sum(prepared.validation_groups)),
+            "validation_rows": (prepared.validation_rows_path, sum(prepared.validation_groups)),
+        }
+        for name, (path, rows) in expected.items():
+            info = files.get(name)
+            if not isinstance(info, dict):
+                return None
+            stored_rows = info.get("rows")
+            stored_bytes = info.get("bytes")
+            if (
+                info.get("path") != path.name
+                or not isinstance(stored_rows, int)
+                or isinstance(stored_rows, bool)
+                or stored_rows != rows
+                or not isinstance(stored_bytes, int)
+                or isinstance(stored_bytes, bool)
+                or stored_bytes < 0
+            ):
+                return None
+            if stored_bytes != path.stat().st_size:
+                return None
+        if any(not path.is_file() for path, _ in expected.values()):
+            return None
+        return prepared
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def _prepared_from_metadata(root: Path, payload: dict[str, object]) -> PreparedModelData:
@@ -408,14 +720,19 @@ def _prepared_from_metadata(root: Path, payload: dict[str, object]) -> PreparedM
     validation_groups = _integer_tuple(payload, "validation_groups")
     training_dates = _date_tuple(payload, "training_dates")
     validation_dates = _date_tuple(payload, "validation_dates")
+    revision = payload.get("cache_format_revision", 1)
+    if not isinstance(revision, int) or isinstance(revision, bool) or revision not in (1, 2):
+        raise ModelDataError("model cache format revision is invalid")
+    suffix = ".bin" if revision == CACHE_FORMAT_REVISION else ".csv"
     return PreparedModelData(
-        root / "train.csv",
-        root / "validation.csv",
+        root / f"train{suffix}",
+        root / f"validation{suffix}",
         root / "validation_rows.csv",
         train_groups,
         validation_groups,
         training_dates,
         validation_dates,
+        revision,
     )
 
 
@@ -436,3 +753,108 @@ def _date_tuple(payload: dict[str, object], name: str) -> tuple[date, ...]:
     if result != tuple(sorted(set(result))):
         raise ModelDataError(f"model cache dates are invalid: {name}")
     return result
+
+
+def write_v2_metadata(
+    path: Path,
+    prepared: PreparedModelData,
+    *,
+    dataset_fingerprint: str,
+    schema_fingerprint: str,
+    feature_fingerprint: str,
+    backend_version: str,
+) -> None:
+    """Write the structural metadata for an already validated binary pair."""
+    root = path.parent
+    files = {
+        "train": {
+            "path": prepared.train_path.relative_to(root).as_posix(),
+            "rows": sum(prepared.train_groups),
+            "bytes": prepared.train_path.stat().st_size,
+        },
+        "validation": {
+            "path": prepared.validation_path.relative_to(root).as_posix(),
+            "rows": sum(prepared.validation_groups),
+            "bytes": prepared.validation_path.stat().st_size,
+        },
+        "validation_rows": {
+            "path": prepared.validation_rows_path.relative_to(root).as_posix(),
+            "rows": sum(prepared.validation_groups),
+            "bytes": prepared.validation_rows_path.stat().st_size,
+        },
+    }
+    payload = {
+        "cache_format_revision": CACHE_FORMAT_REVISION,
+        "lightgbm_version": backend_version,
+        "dataset_fingerprint": dataset_fingerprint,
+        "schema_fingerprint": schema_fingerprint,
+        "dataset_schema_fingerprint": schema_fingerprint,
+        "feature_contract_fingerprint": feature_fingerprint,
+        "feature_count": len(FEATURE_COLUMNS),
+        "features": list(FEATURE_COLUMNS),
+        "training_dates": [value.isoformat() for value in prepared.training_dates],
+        "validation_dates": [value.isoformat() for value in prepared.validation_dates],
+        "train_groups": list(prepared.train_groups),
+        "validation_groups": list(prepared.validation_groups),
+        "files": files,
+    }
+    path.write_text(json.dumps(payload, ensure_ascii=True, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def install_binary_cache(cache_dir: Path, staging_dir: Path) -> None:
+    """Install binary files and metadata while retaining rollback files on error."""
+    names = ("train.bin", "validation.bin", "metadata.json")
+    backup_dir = Path(tempfile.mkdtemp(prefix=".model-cache-backup-", dir=cache_dir.parent))
+    moved: list[str] = []
+    installed: list[str] = []
+    try:
+        try:
+            for name in names:
+                target = cache_dir / name
+                if target.exists():
+                    os.replace(target, backup_dir / name)
+                    moved.append(name)
+            for name in names:
+                os.replace(staging_dir / name, cache_dir / name)
+                installed.append(name)
+        except Exception:
+            for name in installed:
+                target = cache_dir / name
+                if target.exists():
+                    target.unlink()
+            for name in moved:
+                old = backup_dir / name
+                if old.exists():
+                    os.replace(old, cache_dir / name)
+            raise
+    finally:
+        shutil.rmtree(backup_dir, ignore_errors=True)
+
+
+def _replace_cache_directory(source: Path, target: Path) -> None:
+    if not target.exists():
+        os.replace(source, target)
+        return
+    backup_dir = Path(tempfile.mkdtemp(prefix=".model-cache-backup-", dir=target.parent))
+    shutil.rmtree(backup_dir)
+    os.replace(target, backup_dir)
+    try:
+        os.replace(source, target)
+    except Exception:
+        if target.exists():
+            shutil.rmtree(target, ignore_errors=True)
+        os.replace(backup_dir, target)
+        raise
+    shutil.rmtree(backup_dir, ignore_errors=True)
+
+
+def install_cache_directory(source: Path, target: Path) -> None:
+    """Atomically replace one exact cache directory with a prepared directory."""
+    _replace_cache_directory(source, target)
+
+
+def _read_object(path: Path, kind: str) -> dict[str, object]:
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise ModelDataError(f"{kind} must be an object")
+    return value

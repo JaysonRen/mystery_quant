@@ -13,6 +13,7 @@ from typing import Final, Literal, cast
 from mystery_quant.selection.dataset_contract import FEATURE_COLUMNS, LABEL_GAIN
 
 MODEL_CONTRACT_REVISION: Final[int] = 2
+TRAINING_SEMANTICS_REVISION: Final[int] = 1
 VALIDATION_DAYS: Final[int] = 60
 INNER_FOLDS: Final[int] = 3
 INNER_VALIDATION_DAYS: Final[int] = 60

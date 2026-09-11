@@ -15,6 +15,85 @@ from mystery_quant.model.contract import (
 )
 from mystery_quant.selection.dataset_contract import LABEL_GAIN
 
+
+def evaluate_saved_rankings(frame: pd.DataFrame, rank_column: str) -> dict[str, object]:
+    """Evaluate frozen ranks without replacing selected rows with later-labelled rows.
+
+    Args:
+        frame: Captured universe joined to nullable next-session labels.
+        rank_column: Unique, positive capture-time rank within each signal date.
+
+    Returns:
+        Metrics over known labels, or a reason when a selected label is unknown.
+        Missing labels outside Top50 reduce the documented recall denominator only.
+    """
+    ranks = pd.to_numeric(frame[rank_column], errors="raise")
+    if (
+        ranks.isna().any()
+        or not np.isfinite(ranks).all()
+        or ranks.le(0).any()
+        or ranks.ne(np.floor(ranks)).any()
+        or frame.duplicated(["signal_date", rank_column]).any()
+    ):
+        raise ValueError("saved ranks must be unique positive integers per date")
+    ordered = frame.assign(**{rank_column: ranks}).sort_values(
+        ["signal_date", rank_column],
+        kind="mergesort",
+    )
+    required = [
+        "target_relevance",
+        "target_effective_limit_up",
+        "target_open_eligible",
+        "target_close_sealed",
+        "target_one_price_limit_up",
+    ]
+    selected = ordered.groupby("signal_date", sort=False).head(50)
+    if selected.loc[:, required].isna().any().any():
+        return {"status": "labels_pending", "reason": "selected_top50_labels_unknown"}
+    known = ordered.dropna(subset=required)
+    if known.empty:
+        return {"status": "labels_pending", "reason": "no_known_labels"}
+    # 前五十标签完整，因此移除后排未知标签不会改变任何选中名额
+    report = evaluate_rankings(known, -pd.to_numeric(known[rank_column]), include_diagnostics=False)
+    report.update(
+        {
+            "status": "evaluated",
+            "captured_candidates": len(frame.index),
+            "known_label_candidates": len(known.index),
+            "label_coverage": len(known.index) / len(frame.index),
+            "recall_scope": "complete_universe"
+            if len(known) == len(frame)
+            else "known_labels_only",
+            "ndcg_scope": "complete_universe" if len(known) == len(frame) else "known_labels_only",
+        }
+    )
+    return report
+
+
+def paired_moving_block_lower_bound(
+    values: Iterable[float],
+    *,
+    block_days: int = 5,
+    quantile: float = 0.10,
+) -> float | None:
+    """Return a non-circular moving-block mean bound, or None for short samples."""
+    samples = np.asarray(tuple(values), dtype="float64")
+    if block_days <= 0 or not 0.0 < quantile < 1.0 or not np.isfinite(samples).all():
+        raise ValueError("invalid moving-block bootstrap inputs")
+    if samples.size < block_days:
+        return None
+    generator = np.random.default_rng(BOOTSTRAP_SEED)
+    blocks = (len(samples) + block_days - 1) // block_days
+    starts = generator.integers(
+        0,
+        len(samples) - block_days + 1,
+        size=(BOOTSTRAP_SAMPLES, blocks),
+    )
+    indices = (starts[:, :, None] + np.arange(block_days)).reshape(BOOTSTRAP_SAMPLES, -1)
+    means = samples[indices[:, : len(samples)]].mean(axis=1)
+    return float(np.quantile(means, quantile))
+
+
 _NDCG_LIMITS: Final[tuple[int, ...]] = (1, 3, 10, 50)
 
 

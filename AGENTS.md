@@ -93,7 +93,9 @@ raw / meta 表清单、主键和同步范围见 `docs/architecture.md`。自动�
 - `platform_workflow.DailyPlatformWorkflow` 顺序编排已实现的数据、数据集和模型工作流；各阶段仍通过既有公共边界工作，不复制供应商、DuckDB、特征或模型算法。`cli.platform_workflows` 只注册和展示根级 `run` 命令。
 - `cli.presentation` 只负责结果展示和脱敏错误文本，命令模块负责参数、配置和工作流装配，不复制数据或模型算法。
 
-根 CLI 当前注册 `run`、`data`、`dataset` 和 `model`；`dataset build`、`model train`、`model train --optimize`、`model predict` 继续作为独立操作入口，前三阶段同时已接入根级 `run`。代码级默认模型配方是 `target_aligned_label_only`；正式 revision 3 数据集和 `recent_weighted` 权重尚未获授权替换。优化候选未同时通过内层时间折、外层配对 bootstrap、非劣与结构门槛时不得更新 `current.json`。策略、回测、通知和工具空壳仍不实现新业务；第二阶段不得改变 raw schema、checkpoint 或数据库平台合同。
+根 CLI 当前注册 `run`、`data`、`dataset` 和 `model`；`dataset build`、`model train`、`model train --optimize`、`model predict` 继续作为独立操作入口，前三阶段同时已接入根级 `run`。代码级默认模型配方是 `target_aligned_label_only`；正式产物身份以状态文件和当前模型元数据为准。优化候选未同时通过内层时间折、外层配对 bootstrap、非劣与结构门槛时不得更新 `current.json`。策略、回测、通知和工具空壳仍不实现新业务；第二阶段不得改变 raw schema、checkpoint 或数据库平台合同。
+
+第二阶段正确性与前瞻观察扩展：内层分箱只使用本折训练日期，使用独立版本的折二进制缓存；每个 trial 创建新的原生 Dataset，构造后再设置日期权重。`model prepare-cache --include-folds` 仅准备缓存。训练语义版本参与训练跳过判断，不使已有兼容预测权重失效。独立 `model observe freeze/capture/evaluate` 只做冻结排序研究，不接入根级 `run`、不训练、不晋级，不实现策略或成交模拟。新增代码尚待验收，交接见 `docs/model-correctness-observation-acceptance.md`；不可将开发完成当作验证通过。
 
 ## Git：中文提交，按需推送
 

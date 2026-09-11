@@ -1,24 +1,89 @@
-# 阶段 B/C：GPT Luna Max 测试与验收交接
+# 阶段 B/C：模型正确性验收、运行记录与观察操作
 
-> 状态：业务代码已交付，尚未测试验收。本轮没有运行测试、静态检查、验证脚本、正式缓存构建、训练、优化或真实观察。
-> 分工：GPT Luna Max 编写/调整测试并负责验收；所有长时间运行步骤提供命令，由用户手动执行。历史通过记录不能计入本轮验收。
+> 2026-09-11 状态更新：业务代码和相关测试已入库，新语义正式训练、三个严格折缓存及一次冻结观察已有产物。原交接时的“未执行”不是当前状态。本文区分现存运行证据、测试要求和未来观察，不把训练完成写成全部验收通过。
+> 后续分工：GPT Luna Max 负责测试与验收，长时间任务由用户手动运行。本次文档同步不重跑四项代码检查、正式训练或观察。
+
+## 0. 本次只读核对的运行快照
+
+### 0.1 代码与离线证据
+
+文档整理依据的源码 HEAD 为 `5918682`。提交 `5e1284e` 的说明为“完成模型正确性验收与前瞻观察流程”，仓库中已有观察、原生权重和严格折等相关测试。提交标题和测试函数存在只能证明已交付内容；没有附带可引用的四项命令完整退出记录，本次不补写通过数量，也不重新宣称“全部尚未测试”。下方矩阵是后续回归要求，未勾选表示本文尚未登记相应完整证据。
+
+训练产物记录源码 SHA-256 为 `6b93447d3f5aff5927d62d8b18f0186f641e41b37cc7aa41357ff873bea66412`，当时 Git HEAD 为 `957a1de` 且记录了源码工作树修改。不能把当前源码 HEAD 当成该次训练源码快照。
+
+### 0.2 当前数据集和模型
+
+| 项目 | 本次读取值 | 证据路径 |
+| --- | --- | --- |
+| CSV 合同 | revision 4；64 特征；四级标签 | `outputs/datasets/limit_up/state.json`、特征注册表 |
+| 历史 CSV | 10,454,885 行，截至 2026-09-09 | 同上 |
+| 每日 CSV | 5,005 行，信号日 2026-09-10 | 同上 |
+| 当前数据指纹 | `33938dfe7dcbca7cf5dfb15dee9b3fc0436d7fc2b58a086982968e7c76433df0` | 同上 |
+| 当前模型 | `20260911T053240446671Z-1203733a8c44` | `outputs/models/limit_up/current.json` |
+| 模型训练时数据指纹 | `1203733a8c44baf350d79dd92d014080baba9fa7b1c80b8faff4c01290210ec4` | 当前运行 `metadata.json` |
+| 模型/训练语义 | model revision 2 / semantics revision 1 | 同上 |
+| 配方 | `target_aligned_label_only`；日期半衰期 252 | 同上 |
+| LightGBM / best iteration | 4.7.0 / 415 | 同上 |
+| 训练范围 | 2016-01-04 至 2026-06-12，2,535 日，10,145,516 行 | 元数据日期、组大小 |
+| 外层研究范围 | 2026-06-15 至 2026-09-07，60 日，299,358 行 | 元数据日期、组大小 |
+
+当前 CSV 比模型训练快照新增历史日期。代码通过 `model_dataset_history_is_compatible` 重算截至模型验证末日的历史前缀指纹，而不是仅比较两个全量指纹。本次按其序列化规则从状态元数据重算的前缀与模型训练指纹相同；这不是重新扫描 10 GB 历史 CSV 的内容验收。
+
+### 0.3 当前模型研究指标
+
+以下来自当前运行 `validation.json`，不能用旧 9 月 8 日模型数字替代。
+
+| 指标 | 当前结果 |
+| --- | ---: |
+| 门控 P@10 | 13.83%，83/600；60 日均有 10 个门控名额 |
+| 原始 P@10 | 12.83%，77/600 |
+| Top50 总体召回 | 8.42%，283/3,360 |
+| Top50 日均召回 | 9.16%，60 个逐日召回率的算术平均 |
+| Top10 至少命中日比例 | 75.00%，45/60 |
+| 创业板/科创板 Top50 覆盖 | 2/3,000 个名额；1/333 个有效目标命中 |
+| 主板 Top50 命中 | 282/3,027 个有效目标 |
+| NDCG@50 | 0.120619 |
+
+`model.top50_recall` 是总体命中/总体正样本，日均召回应从 `daily` 的逐日召回单独计算。一般情况下，门控 P@10 是逐日精度均值，不是总命中/总名额；本窗口各日恰好 10 个名额，两者相同。当前结果只是历史研究验证，没有独立测试或收益账户；普通训练安装当前模型不等于优化候选通过晋级门槛。
+
+元数据记录原生权重 10,145,516 个，范围约 0.000939672—1.0；分箱来源 `outer_training_dates`。准备耗时约 2.85 秒，训练约 2,467.21 秒；验证报告记录预测约 9.77 秒、评估约 6.54 秒。这些是分步骤计时，不是完整命令墙钟，也不足以断言整体加速。
+
+### 0.4 严格折缓存与优化
+
+旧训练数据指纹 `1203733a8c44…` 下的三个 `strict_folds_v1` 元数据已存在，均记录 `binning_source=fold_training_dates_only`、strict fold revision 1、training semantics revision 1。
+
+| 折 | 缓存身份 |
+| --- | --- |
+| fold_1 | `4c01b9aca3b837f310126cb2cddd599ba98ff17599bf08441bc1d04df5962f1b` |
+| fold_2 | `38784e507c1baf51292f433e1454b5317e7b5e8c860805f541921170f2e16f6b` |
+| fold_3 | `c521dd281d1af91ee2f27c69010e03ec5f294b067272ecec010ee8d09df036c6` |
+
+本次读取元数据和目录，不重新加载或训练二进制。当前数据已经追加，旧折存在不表示新数据指纹也已准备缓存。
+
+现存最近两份优化报告仍为 `20260909T123443523488Z-1203733a8c44` 和 `20260910T211524442864Z-1203733a8c44`，均在内层被拒绝；没有发现使用新严格折语义完成的后续优化报告。新普通训练的成功不能替代这项证据，也不要求再次运行 36 trials。
+
+### 0.5 观察已冻结，样本尚未积累
+
+观察 ID 为 `20260911T062103488838Z-4419586adfcd`，冻结模型就是上述当前运行。北京时间冻结日为 2026-09-11；本次目录中成功捕获数为 0、评估报告数为 0。
+
+冻结 manifest 数据指纹属于冻结当时的旧快照，当前数据随后追加。这是正常身份记录，不应重写 manifest。继续使用该 ID，冻结日之后有当天 daily 时按第 7 节捕获；不要默认再次冻结。60 日观察尚未完成，没有最终研究判断。
 
 ## 1. 交付内容与验收范围
 
 业务开发包含：严格训练折分箱、每 trial 原生 Dataset 隔离、构造后权重设置、训练语义版本、研究证据，以及独立前瞻观察入口。保持 64 特征、四级标签、12 配方/36 trials、NDCG@50 早停和现有正式晋级门槛。
 
-| 子系统 | 主要入口 | 本轮状态 |
+| 子系统 | 主要入口 | 当前可核对状态 |
 | --- | --- | --- |
-| 严格折缓存 | `LightGBMBackend.prepare_folds`、`TemporalFold.prepared` | 已编码，未执行 |
-| 训练隔离 | `LightGBMTuningSession`、`_set_date_weights`、`_train_model` | 已编码，未测试 |
-| 语义与证据 | `TRAINING_SEMANTICS_REVISION=1`、`RankingTrainingResult.evidence`、`model.evidence` | 已编码，未测试 |
-| 冻结观察 | `ModelObservationWorkflow.freeze/capture/evaluate` | 已编码，未运行观察 |
-| 固定排名/统计 | `evaluate_saved_rankings`、`paired_moving_block_lower_bound` | 已编码，未验证数学结果 |
-| CLI | `model prepare-cache --include-folds`、`model observe` | 已注册，未运行帮助或烟测 |
+| 严格折缓存 | `LightGBMBackend.prepare_folds`、`TemporalFold.prepared` | 已实现；旧输入指纹已有三个折缓存 |
+| 训练隔离 | `LightGBMTuningSession`、`_set_date_weights`、`_train_model` | 已实现；测试已入库，逐项证据按矩阵登记 |
+| 语义与证据 | `TRAINING_SEMANTICS_REVISION=1`、`RankingTrainingResult.evidence`、`model.evidence` | 已实现；当前模型已有训练证据 |
+| 冻结观察 | `ModelObservationWorkflow.freeze/capture/evaluate` | 已冻结；尚无每日捕获 |
+| 固定排名/统计 | `evaluate_saved_rankings`、`paired_moving_block_lower_bound` | 已实现；相关合成测试已入库 |
+| CLI | `model prepare-cache --include-folds`、`model observe` | 已注册；本次静态核对入口，未重跑烟测 |
 
-建议沿用 `tests/test_model_cpu_optimization.py`、`tests/test_model_workflows.py`、`tests/test_cli_contracts.py` 并新增 `tests/test_model_observation.py`。本轮未新增或修改测试文件，已有未提交测试属于此前工作，不能假设已经适配新接口。
+测试位置为 `tests/test_model_cpu_optimization.py`、`tests/test_model_workflows.py`、`tests/test_cli_contracts.py` 和已存在的 `tests/test_model_observation.py`。后续按矩阵补缺或回归，不重复创建同职责模块。本次文档任务未修改测试。
 
-公共接口变化须由 Luna 调整 fake：backend `prepare_cache` 新增 `retain_datasets`；backend 新增 `prepare_folds`；trainer `prepare_cache` 新增 `include_folds`；`TemporalFold.prepared` 保存严格折描述；`RankingTrainingResult.evidence` 有默认空映射。旧直接从全量 Dataset 调用 `train_fold` 的测试须显式准备严格折，不能通过恢复旧路径让测试通过。
+公共接口和 fake 的回归范围：backend `prepare_cache` 的 `retain_datasets`、backend `prepare_folds`、trainer `prepare_cache` 的 `include_folds`、`TemporalFold.prepared` 严格折描述、`RankingTrainingResult.evidence` 默认空映射。直接调用 `train_fold` 的测试须显式准备严格折，不能通过恢复旧全量分箱路径让测试通过。
 
 ## 2. 验收原则和执行顺序
 
@@ -41,7 +106,7 @@
 - 对 126/252/504 半衰期逐行比较 `0.5 ** (age / half_life)`；同日权重相同，最新日期为 1，日期年龄按组而非股票行数计算。
 - 配方从加权切换无权重，原生字段应为空；切回加权正确重设。
 - 覆盖普通训练、严格内层、外层及训练窗口 subset；确保外层验证没有被赋训练日期权重。
-- `weight_count/min/max/sha256` 与原生数组一致；无权重报告使用空值，不伪造全一数组摘要。
+- `weight_count/min/max/sha256` 与原生数组一致；无权重时数量为 0，范围和摘要为空，不伪造全一数组摘要。
 
 ### 3.2 配方状态与一字板开关
 
@@ -133,7 +198,7 @@ uv run --no-sync mypy src
 uv run --no-sync pytest
 ```
 
-CLI 帮助烟测也由 Luna 执行，不在开发回合运行：
+后续 CLI 帮助烟测由 Luna 执行；本次文档任务按注册源码核对命令：
 
 ```powershell
 uv run --no-sync mystery-quant model prepare-cache --help
@@ -159,7 +224,7 @@ uv run --no-sync pytest
 
 用户运行并等待真实进程结束，将输出交 Luna。不要仅凭出现部分通过点就认定完成。
 
-### 6.2 首次严格折缓存构建（可能很长）
+### 6.2 新输入的严格折缓存构建或已有缓存复用（可能很长）
 
 ```powershell
 uv run --no-sync mystery-quant model prepare-cache --include-folds --progress
@@ -169,9 +234,9 @@ uv run --no-sync mystery-quant model prepare-cache --include-folds --progress
 
 Luna 后续只读核对三个严格折的 identity、日期、分组、内容指纹与当前数据版本，确认临时目录清理和 current 未变。再次运行用于正式缓存复用验收也由用户手动执行，不由 Luna 自动启动。
 
-### 6.3 必要时生成新语义基线（有正式写入）
+### 6.3 必要时训练新数据版本（有正式写入）
 
-仅在 Luna 完成正确性验收且用户决定生成新基线后运行：
+新语义基线已经生成。仅当用户决定为更新后的数据训练模型时运行，不因本文刷新而重跑：
 
 ```powershell
 uv run --no-sync mystery-quant model train --progress
@@ -183,9 +248,9 @@ uv run --no-sync mystery-quant model train --progress
 
 ## 7. 验收后开启真实前瞻观察
 
-### 7.1 冻结一次
+### 7.1 选择已有观察，或为新的独立研究冻结一次
 
-先由用户确定已验收且希望观察的 current 模型，再运行：
+已有第 0.5 节的冻结记录，继续该观察无需再次执行 freeze。只有开始另一个明确的研究时，先确定希望观察的 current，再运行：
 
 ```powershell
 uv run --no-sync mystery-quant model observe freeze
@@ -209,9 +274,9 @@ uv run --no-sync mystery-quant model observe evaluate --observation-id <ID>
 
 评估需要扫描 history，正式运行由用户手动执行，可在阶段节点运行而非每次捕获后全量扫描。产物写 `evaluations/<新ID>/report.json`，保留每次快照。窗口未满或配对不完整时 `insufficient_evidence` 是正常研究状态，不是要求无限补洞。
 
-实际 60 日需要未来数据，不可能在当前开发回合宣称完成。本流程评估历史日线开盘门控代理，不验证实时成交或盈利。
+实际 60 日需要未来数据；截至本次文档快照尚无成功捕获，不得宣称完成。本流程评估历史日线开盘门控代理，不验证实时成交或盈利。
 
-## 8. 最终验收勾选项
+## 8. 验收证据登记清单（不是自动通过状态）
 
 - [ ] 小型原生权重、配方隔离和严格分箱通过。
 - [ ] 文本/二进制等价、失败恢复和缓存身份通过。
@@ -220,7 +285,7 @@ uv run --no-sync mystery-quant model observe evaluate --observation-id <ID>
 - [ ] 两种 bootstrap、双规则决策和计数分母通过。
 - [ ] 原平台/训练/预测回归及四项检查完成，或准确注明待用户运行。
 - [ ] 中文、链接和 CLI 文档一致性完成。
-- [ ] 用户正式缓存/模型任务已另行记录真实结果，未运行则保持未勾选。
+- [x] 已登记旧输入严格折缓存、新语义当前模型与冻结产物元数据；见第 0 节，未替代二进制和全量 CSV 重验。
 - [ ] 真正新增日期观察完成；此前始终保持未勾选。
 
 出现问题时先定位并处理确定性故障，不放宽原模型晋级门槛，不重新搜索旧窗口来挽救研究结果。

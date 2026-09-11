@@ -27,7 +27,7 @@
 这些才是硬约束，其余从宽：
 
 - 依赖单向：数据层 -> 因子层 -> 策略层 -> 选股/回测层；通知层不依赖业务层。
-- 业务代码不直接访问 Tushare 或 DuckDB，只通过 `data.repository` 读数据。Tushare 只出现在 `data.fetcher`，DuckDB 只由数据层访问。
+- 业务代码不直接访问 Tushare 或 DuckDB，只通过 `data.repository` 读数据。供应商调用由 `data.fetcher` 及其内部 `data.provider_client` 承载，DuckDB 只由数据层访问。
 - 密钥只存在根目录 `.env`，仓库只提交 `.env.example`。密钥不得进入代码、配置、日志、测试、审计或 commit。
 - 量化计算不得使用未来数据；回测只读数据库并计入交易成本。
 - 派生训练/预测数据集只通过 `data.repository` 读取 raw 数据，只写 `outputs/`，不得回写数据库。
@@ -95,7 +95,7 @@ raw / meta 表清单、主键和同步范围见 `docs/architecture.md`。自动�
 
 根 CLI 当前注册 `run`、`data`、`dataset` 和 `model`；`dataset build`、`model train`、`model train --optimize`、`model predict` 继续作为独立操作入口，前三阶段同时已接入根级 `run`。代码级默认模型配方是 `target_aligned_label_only`；正式产物身份以状态文件和当前模型元数据为准。优化候选未同时通过内层时间折、外层配对 bootstrap、非劣与结构门槛时不得更新 `current.json`。策略、回测、通知和工具空壳仍不实现新业务；第二阶段不得改变 raw schema、checkpoint 或数据库平台合同。
 
-第二阶段正确性与前瞻观察扩展：内层分箱只使用本折训练日期，使用独立版本的折二进制缓存；每个 trial 创建新的原生 Dataset，构造后再设置日期权重。`model prepare-cache --include-folds` 仅准备缓存。训练语义版本参与训练跳过判断，不使已有兼容预测权重失效。独立 `model observe freeze/capture/evaluate` 只做冻结排序研究，不接入根级 `run`、不训练、不晋级，不实现策略或成交模拟。新增代码尚待验收，交接见 `docs/model-correctness-observation-acceptance.md`；不可将开发完成当作验证通过。
+第二阶段正确性与前瞻观察扩展：内层分箱只使用本折训练日期，使用独立版本的折二进制缓存；每个 trial 创建新的原生 Dataset，构造后再设置日期权重。`model prepare-cache --include-folds` 仅准备缓存。训练语义版本参与训练跳过判断，不使已有兼容预测权重失效。独立 `model observe freeze/capture/evaluate` 只做冻结排序研究，不接入根级 `run`、不训练、不晋级，不实现策略或成交模拟。相关实现与离线测试已入库，新语义正式训练及冻结记录已生成；各项运行与验收证据见 `docs/model-correctness-observation-acceptance.md`。训练完成不等于前瞻观察完成，测试文件或提交标题不代替实际检查记录。
 
 ## Git：中文提交，按需推送
 
@@ -120,7 +120,7 @@ raw / meta 表清单、主键和同步范围见 `docs/architecture.md`。自动�
 
 新增或修改功能用离线 fake SDK 和临时 DuckDB 测试。不要把离线测试说成真实供应商已成功。
 第二阶段数据集测试只使用合成 DataFrame、fake repository 和临时 DuckDB；活动库仅允许另行批准的只读生成验收，CSV 写入已忽略的 `outputs/`。历史 CSV 正常新增日期采用校验后可回滚追加；内部缺口和契约变化使用同目录临时文件原子归并，失败不得破坏旧文件。模型测试只用合成 DataFrame 和临时 CSV，不读取活动历史 CSV 或真实权重；详细验收矩阵见 `docs/platform-dataset-model-development-plan.md`。
-完成代码后依次运行：
+功能代码修改后依次运行以下检查；用户明确委派验收时按该分工执行并记录未执行项。纯文档修改检查 UTF-8 中文、链接、命令与源码一致性，不触发正式数据或模型任务：
 
 ```text
 uv run --no-sync ruff check .

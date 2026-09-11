@@ -1,10 +1,10 @@
-# mystery_quant 项目结构规划
+# mystery_quant 当前架构
 
 ## 1. 项目边界
 
 本项目是非商用个人 A 股量化研究平台。目标主流程按固定顺序执行：数据库拉取 -> CSV 数据集 -> 模型训练或预测 -> 交易策略 -> 回测。根级 `mystery-quant run` 是每日一次性入口，由外部任务计划触发；数据库、数据集和模型阶段已经接入，策略与回测暂缓。
 
-旧 `limit_up_v1`、`limit_up_v2` 和审计研究链路已经归档并清场。历史结论保存在 `docs/archive/limit-up-experiment-history.md`；旧代码、CLI、专用文档和忽略产物不再属于架构。新 CSV 数据集和模型按 `docs/platform-dataset-model-development-plan.md` 提供并接入平台主线。
+旧 `limit_up_v1`、`limit_up_v2` 和其审计研究链路已经归档并清场；当前独立冻结观察是第二阶段新增能力。历史结论保存在 `docs/archive/limit-up-experiment-history.md`；旧代码、CLI、专用文档和忽略产物不再属于架构。新 CSV 数据集和模型按 `docs/platform-dataset-model-development-plan.md` 提供并接入平台主线。
 
 数据库不保存 core 业务表、申万分类、指数权重、公共备用源、字段修复结果或过滤证据。raw 数据允许空行、空字段和空分区；数据层不以业务完整性推断供应商成功，也不因空数据让同步停在一个日期或接口上循环。
 
@@ -12,7 +12,7 @@
 
 ## 2. 设计原则
 
-1. Tushare 只出现在 `data/fetcher.py`，DuckDB 只由数据层访问。上层只通过 `data.repository` 读数。
+1. 供应商调用由 `data.fetcher` 和内部 `data.provider_client` 承载，DuckDB 只由数据层访问。上层只通过 `data.repository` 读数。
 2. raw 表字段等于接口显式请求字段和必要主键，不混入本地审计或派生字段。
 3. 每张股票 raw 表主键必须包含 `ts_code` 和日期字段；停复牌表额外使用 `suspend_type`。
 4. 除主键外的源字段全部可空；统一证券宇宙只保留 `00/30*.SZ` 与 `60/68*.SH`，
@@ -58,22 +58,33 @@ mystery_quant/
 │   │   ├── readiness.py
 │   │   ├── rebuild.py
 │   │   └── backup.py
-│   ├── factors/
+│   ├── factors/                 # platform_features：第二阶段技术特征
+│   ├── dataset/                 # workflow、batch、artifacts
+│   ├── model/                   # contract、data、backend、evaluation、optimization
+│   │                           # workflow、artifacts、evidence、observation
 │   ├── strategies/
 │   ├── selection/
 │   ├── backtest/
 │   ├── notify/
 │   └── cli/
+│       ├── main.py
+│       ├── dataset_workflows.py
+│       ├── model_workflows.py
+│       ├── model_observation.py
 │       ├── data_workflows.py
 │       ├── platform_workflows.py
 │       └── presentation.py
 ├── tests/
 ├── data/market.duckdb
+├── outputs/                     # datasets、models、predictions、research
 └── docs/
     ├── architecture.md
     ├── coding-standard.md
     ├── data-layer-acceptance.md
     ├── platform-dataset-model-development-plan.md
+    ├── platform-dataset-model-cpu-optimization-plan.md
+    ├── model-correctness-observation-acceptance.md
+    ├── lightgbm_limit_up_optimization.md
     ├── archive/limit-up-experiment-history.md
     └── archive/multi-factor-resonance-failure-lessons.md
 ```
@@ -144,7 +155,7 @@ DailyPlatformWorkflow
 
 第二阶段数据集和模型模块已经独立实现。代码合同为 revision 4 CSV、64 个特征和四级标签；`history.csv` 按行排除未知标签，`usable_label_dates` 记录至少一行可训练样本的日期。股票池、标签、特征、批次计算和 CSV 生命周期分责。模型只消费 CSV，按日期分组流式准备可变大小的训练组，并独立管理训练评估、不可变模型产物和 Top50 预测；详细合同见 `docs/platform-dataset-model-development-plan.md`。正式产物身份以状态及模型元数据为准，不从历史文档日期推断。
 
-新增的正确性扩展使用严格训练期分箱：backend 顺序构建各折训练/验证二进制，验证仅引用训练分箱；每次试验重新加载，避免原生权重和参数残留。旧外层缓存 v2 保留，内层使用 `strict_folds_v1` 独立目录。训练报告记录训练语义版本、有效参数、权重摘要和代码身份。尚未完成本轮测试验收。
+新增的正确性扩展使用严格训练期分箱：backend 顺序构建各折训练/验证二进制，验证仅引用训练分箱；每次试验重新加载，避免原生权重和参数残留。旧外层缓存 v2 保留，内层使用 `strict_folds_v1` 独立目录。训练报告记录训练语义版本、有效参数、权重摘要和代码身份。实现和相关测试已经入库，已有新语义正式模型和三个严格折缓存；具体输入身份及证据边界见 [模型验收与运行记录](model-correctness-observation-acceptance.md)。
 
 `model.observation` 编排冻结模型、收盘捕获及后续标签评估，复用模型兼容检查和 evaluation 公共指标；`model.evidence` 记录限定范围的源码和文件指纹，不读取密钥或环境变量。`cli.model_observation` 注册独立 `model observe freeze/capture/evaluate`，结果仍由 presentation 展示。观察产物写入配置 `research_output_dir` 下的 `model_observations`，不更新模型指针，不接入平台每日流程，不构成策略或回测阶段。
 
@@ -162,33 +173,33 @@ DailyPlatformWorkflow
 - 初始化失败不安装临时库；增量失败保留已成功分页和 checkpoint，并以非零退出码结束。
 - 数据成功后构建或增量更新 CSV；目标数据日等于运行日时加载现有权重预测 Top50，否则训练或按相同指纹跳过。任何上游失败停止下游，平台不自动运行模型优化。
 
-可行性结论：数据库阶段可直接复用现有交易日历、分区观测、分页续传和原子重建边界，新增编排成本较低；CSV 全量加增量方案可行，但大文件必须保留校验追加和原子重建两条路径；按交易日切换训练/预测在技术上可行，但单一 60 日验证窗口没有独立最终测试集，不能解释为无偏的样本外成绩。
+可行性结论：数据库阶段可直接复用现有交易日历、分区观测、分页续传和原子重建边界，新增编排成本较低；CSV 全量加增量方案可行，但大文件必须保留校验追加和原子重建两条路径；按目标日与运行日关系切换训练/预测已实现，但单一 60 日验证窗口没有独立最终测试集，不能解释为无偏的样本外成绩。
 
 开发阶段按以下顺序推进：
 
 1. **数据库（已接入平台）**：完成自动全量初始化、增量补缺和根级运行入口。
-2. **CSV 数据集（独立能力已实现）**：revision 4 固定 64 特征和四级标签；无兼容数据集时流式全量制作，已有数据集时只增加新取得标签的交易日。大 CSV 使用校验后追加，内部缺口、源分区变化或契约变化使用同目录临时文件原子替换。
-3. **模型（独立能力已实现）**：普通训练使用标签对齐 LightGBM LambdaRank 配方；显式 `--optimize` 在外层 60 日之前用三个扩展时间折顺序比较两阶段 12 个配方，只允许一个内层优胜者进入外层验证。交易日只用兼容权重预测 Top50，非交易日训练并保存权重。外层仍没有独立测试集，优化结果仅属研究验证。交易日缺少兼容权重时明确失败，不回退到临时训练。
+2. **CSV 数据集（已接入平台）**：revision 4 固定 64 特征和四级标签；无兼容数据集时流式全量制作，已有数据集时只增加新取得标签的交易日。大 CSV 使用校验后追加，内部缺口、源分区变化或契约变化使用同目录临时文件原子替换。
+3. **模型（已接入平台）**：普通训练沿用兼容当前模型的注册配方，无兼容指针时使用标签对齐默认配方；显式 `--optimize` 在外层 60 日之前用三个扩展时间折顺序比较两阶段 12 个配方，只允许一个内层优胜者进入外层验证。根级平台目标数据日等于运行日时只用兼容权重预测 Top50，否则普通训练或跳过；独立训练命令按显式请求执行。外层仍没有独立测试集，优化结果仅属研究验证。预测分支缺少兼容权重时明确失败，不回退到临时训练。
 4. **交易策略（暂缓）**：只保留流程位置，不做实现或详细设计。
 5. **回测（暂缓）**：只保留流程位置，不做实现或详细设计。
 
-当前 CLI 注册以下命令；根级 `run` 编排数据库、数据集和模型阶段：
+CLI 选项由 `cli` 各命令模块注册，详尽日常用法见 [README](../README.md)。当前 CLI 注册以下命令；根级 `run` 编排数据库、数据集和模型阶段：
 
 - `run`：平台每日一次性入口，上游失败停止下游；自动运行不触发受控模型优化。
 - `data sync-daily-all`：独立 raw-only 增量同步，根据 SSE 交易日历补齐从配置起点到北京时间数据可用日的缺失分区，运行前默认对 8 个 raw 接口各做一次无写入预检。
-- `data rebuild-raw`：默认从已校验备份复制活动库到临时 DuckDB，预检通过后按 checkpoint 回补；完成同步、`CHECKPOINT`、连接关闭、schema 和 WAL 校验后原子替换活动库；没有活动库时直接安装临时库。`--validate-only` 不替换活动库。
+- `data rebuild-raw`：默认从已校验备份复制活动库到临时 DuckDB，预检通过后按 checkpoint 回补；`--fresh` 使用空临时库，`--resume-path` 继续指定临时库，`--refresh-stock-basic` 请求刷新末日快照。支持显式起止日。完成同步、`CHECKPOINT`、连接关闭、schema 和 WAL 校验后原子安装；`--validate-only` 仍可请求供应商和写临时库，只禁止安装活动库。
 - `data govern-stock-universe`：不访问供应商；从项目外备份复制临时库，逐表删除目标沪深 A 股之外的 raw 行，校验后原子替换。`--validate-only` 只保留候选库。
 - `data check-readiness`：只读检查显式失败运行；空数据、空库和覆盖不完整只输出提示并返回成功。
 - `data backup` / `data restore`：使用单写锁、manifest、临时文件和原子替换；备份目录默认位于用户目录，可由 `MQ_BACKUP_DIR` 指向项目外绝对路径。
 - `dataset build`：独立全量或增量生成 revision 4 CSV 数据集。
 - `model train` / `model predict`：独立训练当前 LambdaRank 配方或生成收盘 Top50；`model train --optimize` 执行受控时间序列调参和原子晋级，不实现实时开盘 Top10。
-- `model prepare-cache --include-folds`：准备正式外层及严格内层缓存，不训练、不更新模型指针。
-- `model observe freeze/capture/evaluate`：冻结模型与两条规则、保存当日排名、匹配后续标签作研究评估；需先完成离线验收，不自动启动观察。
+- `model prepare-cache`：默认只准备正式外层 v2；带 `--include-folds` 额外准备严格内层缓存，不训练、不更新模型指针。
+- `model observe freeze/capture/evaluate`：冻结模型与两条规则、保存当日排名、匹配后续标签作研究评估；不自动启动观察；已有冻结和捕获状态见模型验收记录。
 
 旧 `limit_up_v1/v2`、审计和旧研究命令已经删除，不保留兼容入口。第二阶段产物、训练日历和
 Top50/Top10 门控合同只见 `docs/platform-dataset-model-development-plan.md`；旧实验指标只见归档，
 不作为新模型晋级标准。
 
-活动库 `data/market.duckdb` 是项目内唯一数据库文件。成功备份后自动执行 7 份 daily、3 份 monthly 的保留策略；项目内不保存备份副本、历史报告或运行日志。
+活动库 `data/market.duckdb` 是项目内唯一数据库文件。成功备份后自动执行 7 份 daily、3 份 monthly 的保留策略；数据库备份放在项目外；模型运行、优化报告、预测和观察记录按配置保存于项目内 `outputs/`，不提交 Git。
 
 readiness 固定检查每个数据集最新的 `sync_run`；最新失败才阻断，无运行、空库和 schema 不匹配只给 warning。重建或恢复的历史分页失败若已完成安全 checkpoint、schema/WAL 校验，则保留临时主文件并输出 `resume_path`；配置、初始化、非法 schema 或无法安全 checkpoint 的失败清理临时主文件、`.wal` 和锁文件，并恢复旧活动库 sidecar。真实回补必须先备份现有库，再在临时库完成全量同步和只读结构校验；任何失败都保持旧库不变。离线验收使用 fake SDK 和临时 DuckDB，不能把离线测试描述成真实供应商成功。

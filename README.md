@@ -1,101 +1,132 @@
 # mystery_quant
 
-面向 A 股量化研究的个人平台。目标日流程为：数据库拉取 -> CSV 数据集 -> 模型训练或预测 -> 交易策略 -> 回测。根级 `run` 已接入数据库、数据集和模型阶段；交易策略与回测暂缓。
+非商用个人 A 股研究平台，使用 Tushare、DuckDB、CSV 和 LightGBM。数据库同步、数据集构建、模型训练与预测，以及独立冻结排序观察已经实现；交易策略、成交模拟、回测和通知业务暂缓。
 
-此前第三阶段多因子共振开发计划已失败并归档，经验记录见 `docs/archive/multi-factor-resonance-failure-lessons.md`。
+## 当前能力
 
-## 平台入口
+| 项目 | 当前实现 |
+| --- | --- |
+| 数据库 | 8 张股票 raw 表、3 张最小审计表；空响应记录后继续 |
+| 数据集 | revision 4；64 特征；四级标签；历史与每日 CSV |
+| 模型 | model contract revision 2、training semantics revision 1；LambdaRank |
+| 普通训练 | 沿用兼容当前模型的注册配方，无兼容模型时使用 `target_aligned_label_only` |
+| 受控优化 | 显式启动两阶段 12 配方、3 折、36 trials；严格训练折分箱 |
+| 输出 | 收盘 Top50 相对排序候选；历史开盘门控 Top10 用于离线评价 |
+| 前瞻观察 | 冻结模型与两条固定规则，捕获当日排名，后续匹配标签；不自动晋级 |
 
-`mystery-quant run` 是每日一次性入口，由 Windows 任务计划或 cron 在供应商当日数据发布后调用，不是常驻调度器：
+截至 2026-09-11 文档核对，当前模型为 `20260911T053240446671Z-1203733a8c44`，已完成新训练语义的普通训练。数据集已增量更新；预测通过合同与历史前缀检查接受合法追加，不要求数据指纹永远与训练时相同。快照和指标集中记录在[模型验收与运行记录](docs/model-correctness-observation-acceptance.md)，后续以实际状态文件和运行元数据为准。
 
-```text
-uv run --no-sync mystery-quant run
-uv run --no-sync mystery-quant run --request-interval 0.75
-uv run --no-sync mystery-quant run --no-preflight
-```
+score 是当日截面排序分数，不是涨停概率。命中率、历史开盘过滤不等于成交或盈利证据；外层 60 日参与早停与研究观察，不是独立测试集。
 
-活动库不存在，或 raw-only schema 合法但没有 raw 行、成功分区观测和可恢复 checkpoint 时，入口从配置起始日全量同步至北京时间数据可用日，在临时 DuckDB 校验后原子安装。交易日当天严格晚于 `20:00:00` 才使用当天，20 点前使用上一交易日；周末或节假日使用最近交易日。已有可复用状态时，只检查该范围内的交易日历和分区观测并补缺失分区。schema 不兼容时非破坏性失败，不自动覆盖活动库。
+## 安装与配置
 
-数据库阶段成功后，平台按 revision 4 合同构建 CSV；`history.csv` 逐行排除未知标签并保留同日其余可训练行。目标日等于运行日时只加载兼容权重预测，否则执行普通训练或按相同指纹跳过。平台不会自动运行受控优化。任一阶段失败都会停止后续阶段并保留已有正式产物。当前正式 CSV 和模型仍是 revision 3，必须另行授权重建与训练后才能恢复模型阶段。
+需要 Python 3.11+ 和 uv。在项目根目录执行：
 
-## 当前范围
-
-数据库只包含以下股票 raw 表和三张 meta 审计表：
-
-| 层 | 表 | 说明 |
-| --- | --- | --- |
-| raw | `stock_basic` | 北京时间数据可用日的一次股票基础信息快照 |
-| raw | `stock_daily` | 日线源数据 |
-| raw | `stock_daily_basic` | 每日基本指标源数据 |
-| raw | `stock_adj_factor` | 每日复权因子源数据 |
-| raw | `stock_st` | 每日 ST 源数据 |
-| raw | `stock_suspend` | 每日停复牌源数据 |
-| raw | `stock_limit` | 每日涨跌停价格源数据 |
-| raw | `stock_factor_pro` | 每日技术因子源数据 |
-| meta | `sync_run` | 接口运行状态和计数 |
-| meta | `sync_checkpoint` | 数据集和日期范围断点 |
-| meta | `dataset_partition_observation` | 每个接口分区的返回观测 |
-
-raw 表只保留接口显式请求的源字段和组成主键所需的键。股票 raw 表的主键至少包含 `ts_code` 与日期字段，`stock_suspend` 另含 `suspend_type`。非键源字段允许 `NULL`，不填充默认值，不写本地审计列；只保留 `00/30*.SZ` 与 `60/68*.SH`，ST、暂停上市和已退市历史保留，B 股、北交所、新三板及其他证券排除。
-
-## 独立数据命令
-
-`sync-daily-all` 是保留兼容的 raw-only 增量同步入口，按 SSE 交易日补齐从配置起始日至北京时间数据可用日的缺失分区：
-
-```text
-uv run --no-sync mystery-quant data sync-daily-all
-uv run --no-sync mystery-quant data sync-daily-all --request-interval 0.75
-```
-
-同步默认按 `(dataset, scope='all')` 从 `meta.sync_checkpoint` 续跑：完成日期从下一自然日开始，中途失败从 `last_success_cursor` 继续，已完成日期不重复请求。`rebuild-raw --validate-only` 可先完成真实临时库验收而不替换活动库，`--resume-path` 用于显式续跑已批准的临时重建文件；历史分页失败且临时 schema/checkpoint 安全时保留临时库并输出恢复路径，配置、初始化、非法 schema 或无法安全 checkpoint 的失败才清理临时文件和 sidecar。
-
-同步器按自然日请求各接口。空响应、空字段和覆盖不完整只记录观测，推进 checkpoint，不阻断运行；接口没有数据的日期不生成伪造行，并记录该接口首次取得非空数据的日期。无法组成主键的行丢弃且不伪造键，其余合法行照常写入。接口明确失败且重试耗尽、响应类型错误或分页协议无法继续时，记录当前请求失败并保留已写入分页，然后继续后续日期或后续接口，避免在同一节点死循环。完整页继续请求，只有明确允许短页终止的端点才能结束；供应商忽略游标导致重复页时记录 `pagination_failure`。每次供应商调用（包括空响应、异常和重试）都执行请求间隔，HTTP 请求期间不持有 DuckDB 连接或写锁。
-
-`stock_basic` 不伪造历史状态，只在解析后的数据可用日请求一次并写入 `raw.stock_basic`。其他日期型接口从可请求的最早日期开始，直到同一目标日；显式结束日期优先于自动时间判断。
-
-## Readiness
-
-```text
-uv run --no-sync mystery-quant data check-readiness
-```
-
-readiness 只把 `meta.sync_run` 中明确失败的接口运行列为错误。空响应、空字段、没有业务行、没有执行记录或尚未达到完整覆盖范围只作为提示，不能使命令失败。
-
-## 数据库安全
-
-正式重建前必须为现有 `data/market.duckdb` 创建独立并校验过的备份。在临时 DuckDB 中创建全新 raw-only schema，不迁移旧 core 表、旧业务行、派生字段或旧质量审计。临时库必须完成同步、`CHECKPOINT`、连接关闭以及 schema/WAL 校验，之后才在活动库单写锁下替换主文件并同步处理 `.wal`；没有活动库时直接安装临时库。离线 fake SDK、临时库和 schema/主键校验全部通过后，才允许执行真实供应商回补；任一接口失败时保留旧活动库不变，可安全恢复的临时库按 checkpoint 保留，其余失败产物清理，全部校验通过后才原子替换。
-
-备份默认写入用户目录下的 `mystery_quant_backups`，也可通过根目录 `.env` 的 `MQ_BACKUP_DIR` 指向项目外的绝对路径。`data/` 只保留活动库，不保存备份副本、报告或运行日志。每次成功备份后自动执行保留策略，最多保留 7 份 daily 和 3 份 monthly；manifest 中只记录文件大小、SHA-256 和时间，不记录密钥或请求信息。
-
-## 第二阶段：数据集与模型
-
-旧 `limit_up_v1/v2`、审计、研究、数据集、权重和预测产物已经永久删除，不再提供旧 CLI。实验过程、失败原因和关键指标固化在 `docs/archive/limit-up-experiment-history.md`。
-
-新链路使用 revision 4 固定 64 个 `t` 日特征、四级 LambdaRank 标签和受控 LightGBM 配方注册表。默认 `target_aligned_label_only` 配方先只调整标签效用并禁用新增一字板特征；`model train --optimize` 先做一字板增量消融，再展开有限参数搜索，总计顺序比较 12 个配方。候选只有同时满足时间折、配对 bootstrap、非劣和板块/不可交易封板约束才原子晋级。收盘输出 Top50 候选，未来取得真实 `t+1` 开盘数据后再按 3% 上限、停牌和可成交性门控至最多 Top10；当前不实现实时开盘门控或回测。完整合同见 `docs/platform-dataset-model-development-plan.md`。
-
-```text
-uv run --no-sync mystery-quant dataset build
-uv run --no-sync mystery-quant model train
-uv run --no-sync mystery-quant model train --optimize --progress
-uv run --no-sync mystery-quant model predict
-```
-
-## 配置与开发
-
-- 非敏感配置：`config/settings.yaml`
-- 真实密钥：根目录 `.env`，不写入代码、配置、日志或测试
-- 密钥模板：`.env.example`
-- 项目外备份目录：`.env` 中的 `MQ_BACKUP_DIR`
-- 数据集输出目录：`config/settings.yaml` 中的 `dataset_output_dir`
-- 模型与预测输出目录：`config/settings.yaml` 中的 `model_output_dir`、`prediction_output_dir`
-- 依赖管理：`uv`
-
-```text
+```powershell
 uv sync --extra dev
+```
+
+参考 `.env.example` 创建根目录 `.env` 并填写凭据。密钥不进入 YAML、日志、测试、报告或 Git。非敏感默认值见 [settings.yaml](config/settings.yaml)，配置实现见 [config.py](src/mystery_quant/config.py)。优先级为构造参数、`MQ_` 环境变量、根目录 `.env`、YAML、secret-file 配置、字段默认值；相对路径按项目根目录解析。
+
+| 配置 | 默认值或作用 |
+| --- | --- |
+| `db_path` | `data/market.duckdb` |
+| `backup_dir` | 用户目录下 `mystery_quant_backups`；可用 `MQ_BACKUP_DIR` 指定项目外目录 |
+| `dataset_output_dir` / `dataset_batch_size` | `outputs/datasets` / 20 个信号日 |
+| `model_output_dir` | `outputs/models` |
+| `prediction_output_dir` | `outputs/predictions` |
+| `research_output_dir` | `outputs/research` |
+| `initial_backfill_date` / `final_backfill_date` | 2016-01-01 / 空值时自动解析目标日 |
+| `request_interval_seconds` | 0.5 秒；`stk_factor_pro` 实际不低于 2 秒 |
+| `request_timeout_seconds` / `max_retries` | 30 秒 / 3 |
+
+## 每日平台入口
+
+```powershell
+uv run --no-sync mystery-quant run
+```
+
+由 Windows 任务计划或 cron 在供应商数据发布后调用一次；仓库没有常驻调度器。支持 `--request-interval` 和 `--preflight/--no-preflight`，默认预检。
+
+流程为数据库 → CSV → 模型，上游失败停止下游：
+
+- 无活动库，或合法空库且无可复用状态：临时库全量同步、校验后原子安装；非法 schema 非破坏性失败。
+- 已有可复用状态：通过交易日历和成功分区观测补缺，不反复请求已确认空分区。
+- 模型阶段：目标数据日等于北京时间运行日时只预测；否则普通训练或按相同训练身份跳过。没有兼容权重时预测明确失败，平台不自动优化。
+
+自动数据可用日按北京时间与 SSE 日历解析：交易日严格晚于 `20:00:00` 才使用当天，恰好 20 点或之前用上一交易日；周末、节假日用最近交易日。显式结束日/配置结束日优先。因此交易日 20 点前执行根命令也可能进入训练分支。独立 `model train` 是显式训练操作。
+
+## 独立命令
+
+以下是操作参考，不要求顺序执行所有命令。正式同步、首次缓存构建和训练可能耗时很长，由用户手动运行。
+
+| 命令（统一前缀 `uv run --no-sync mystery-quant`） | 用途和副作用 |
+| --- | --- |
+| `data sync-daily-all` | 按配置范围补齐缺失交易日分区，访问供应商并写 raw/meta |
+| `data rebuild-raw` | 默认复制已校验备份到临时库续传；`--fresh` 从空库重建；`--validate-only` 不安装 |
+| `data govern-stock-universe` | 在备份派生临时库中清除非目标证券；`--validate-only` 只保留候选库 |
+| `data check-readiness` | 只读检查每个数据集最新运行的明确失败；空库、schema 提示、空数据不构成失败 |
+| `data backup --kind daily` | 创建校验备份，保留 7 份 daily、3 份 monthly |
+| `data restore --backup-path <PATH>` | 校验指定备份后恢复活动库 |
+| `dataset build --progress` | 全量、增量或必要的原子归并；`--fresh` 显式重建 |
+| `model prepare-cache --progress` | 准备正式外层 v2 缓存，不训练、不更新指针 |
+| `model prepare-cache --include-folds --progress` | 额外准备 3 个严格内层折缓存 |
+| `model train --progress` | 普通训练，成功更新指针；身份未变化时跳过 |
+| `model train --optimize --progress` | 36 次内层试验及必要外层比较；全部晋级门槛通过才更新指针 |
+| `model predict` | 加载兼容权重，原子写收盘 Top50 名单 |
+
+缓存格式升级不要求 `dataset build --fresh`。研究拒绝是正常结果，不是要求立即重跑或放宽门槛。数据库操作的参数与恢复边界见[架构](docs/architecture.md)和[数据层验收](docs/data-layer-acceptance.md)。
+
+## 冻结排序观察
+
+```powershell
+uv run --no-sync mystery-quant model observe freeze
+uv run --no-sync mystery-quant model observe capture --observation-id <ID>
+uv run --no-sync mystery-quant model observe evaluate --observation-id <ID>
+```
+
+`<ID>` 替换为真实观察 ID。选定模型后冻结一次；已有观察时继续使用其 ID。捕获须在冻结日之后、北京时间当天 15:00 至自然日结束前完成，且 daily 属于当天；命令不会同步数据。重复调用不覆盖，错过日期不能回填。评估只匹配后来标签与已保存排名，不重新预测历史。
+
+窗口固定为冻结日后首 60 个数据集可用标签信号日，缺失捕获不延长窗口。完整 60 日配对观察才给最终研究判断。当前已有冻结记录，但尚无捕获样本，不能把训练完成当成观察完成。操作与验收见[交接文档](docs/model-correctness-observation-acceptance.md)。观察不接入根级 `run`。
+
+## 输出布局
+
+```text
+outputs/
+├── datasets/limit_up/                 # history.csv、daily.csv、state.json
+├── models/limit_up/
+│   ├── current.json                   # 当前模型指针
+│   ├── runs/<run_id>/                 # 不可变模型、元数据、验证与训练历史
+│   ├── optimizations/<id>/report.json
+│   └── cache/<dataset_fingerprint>/   # 外层 v2 与 strict_folds_v1
+├── predictions/limit_up/              # YYYYMMDD_watchlist.csv
+└── research/model_observations/<id>/  # 冻结副本、每日捕获、评估快照
+```
+
+这些是本地产物，不提交 Git。历史运行与当前模型可共存，不能从目录存在推断已晋级。
+
+## 文档导航与检查
+
+| 文档 | 职责 |
+| --- | --- |
+| [AGENTS.md](AGENTS.md) / [编码规范](docs/coding-standard.md) | 工作约定与开发规范 |
+| [架构](docs/architecture.md) | 实际模块、依赖、CLI、数据库与文件生命周期 |
+| [数据集与模型合同](docs/platform-dataset-model-development-plan.md) | 唯一第二阶段合同：股票池、64 特征、标签、指标与晋级 |
+| [CPU 缓存实现](docs/platform-dataset-model-cpu-optimization-plan.md) | 当前缓存、旧方案替代关系、性能证据边界 |
+| [模型验收与运行记录](docs/model-correctness-observation-acceptance.md) | 正确性矩阵、运行快照、人工长任务和观察 |
+| [数据层验收](docs/data-layer-acceptance.md) | raw-only 回归与人工数据库验收 |
+| [revision 4 优化背景](docs/lightgbm_limit_up_optimization.md) | 标签对齐背景，不另立开发合同 |
+| [旧涨停实验](docs/archive/limit-up-experiment-history.md) / [共振策略失败](docs/archive/multi-factor-resonance-failure-lessons.md) | 历史归档，旧入口不恢复 |
+| [9 月 9 日审计](docs/tmp-dataset-model-audit-20260909.md) / [9 月 11 日复盘](docs/tmp-optimization-review-20260911.md) | 临时研究快照，不替代当前状态 |
+| [因子模块](src/mystery_quant/factors/README.md) | 技术特征实现与未来财务因子边界 |
+
+功能修改的离线检查顺序：
+
+```powershell
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
 uv run --no-sync mypy src
 uv run --no-sync pytest
 ```
 
-规范以根目录 `AGENTS.md`、`docs/coding-standard.md` 和 `docs/architecture.md` 为准；`docs/data-layer-acceptance.md` 是 raw 数据层验收口径。Git 提交说明使用中文。
+测试使用合成数据、fake SDK 和临时文件，不代表真实供应商或盈利验证。纯文档修改检查 UTF-8 中文、链接、命令和源码一致性，不启动正式训练。未明确要求时不提交或推送 Git。

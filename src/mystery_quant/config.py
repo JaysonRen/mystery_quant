@@ -1,4 +1,4 @@
-"""项目配置。"""
+"""Project configuration and path resolution."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ SETTINGS_FILE = PROJECT_ROOT / "config" / "settings.yaml"
 
 
 class Settings(BaseSettings):
-    """raw-only 数据同步和存储配置。"""
+    """Configure raw-data, dataset, model, and research paths."""
 
     timezone: str = DEFAULT_TIMEZONE
     db_path: Path = Path("data/market.duckdb")
@@ -58,7 +58,19 @@ class Settings(BaseSettings):
         dotenv_settings: PydanticBaseSettingsSource,
         file_secret_settings: PydanticBaseSettingsSource,
     ) -> tuple[PydanticBaseSettingsSource, ...]:
-        """设置初始化参数、环境变量、dotenv 和 YAML 的优先级。"""
+        """Select the precedence of initialization, environment, and file sources.
+
+        Args:
+            settings_cls: Settings class being constructed.
+            init_settings: Values supplied directly to the constructor.
+            env_settings: Values supplied by environment variables.
+            dotenv_settings: Values supplied by the project dotenv file.
+            file_secret_settings: Values supplied by secret-file settings.
+
+        Returns:
+            Configuration sources ordered from highest to lowest precedence.
+
+        """
         yaml_settings = YamlConfigSettingsSource(
             settings_cls,
             yaml_file=SETTINGS_FILE,
@@ -69,28 +81,28 @@ class Settings(BaseSettings):
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    """读取带根目录 dotenv 的运行配置。"""
+    """Load cached runtime settings, including the root dotenv file."""
     return Settings()
 
 
 def get_local_settings() -> Settings:
-    """读取不加载 dotenv 的本地配置。"""
+    """Load local settings without reading the dotenv file."""
     settings_class = cast(Callable[..., Settings], Settings)
     return settings_class(_env_file=None)
 
 
 def resolve_project_path(path: Path) -> Path:
-    """将相对项目路径解析为绝对路径。"""
+    """Resolve a relative path against the project root."""
     if path.is_absolute():
         return path
     return PROJECT_ROOT / path
 
 
 def settings_with_database(settings: Settings, db_path: Path) -> Settings:
-    """为临时数据库复制配置，保留原始配置对象不变。"""
+    """Return a settings copy pointed at a temporary database."""
     return settings.model_copy(update={"db_path": db_path})
 
 
 def as_provider_date(value: date) -> str:
-    """格式化供应商日期参数。"""
+    """Format a date for provider request parameters."""
     return value.strftime("%Y%m%d")

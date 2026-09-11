@@ -36,11 +36,18 @@ class TqdmProgressReporter:
     """Render supplier-redacted synchronization progress in the terminal."""
 
     def __init__(self, stream: TextIO | None = None) -> None:
+        """Initialize a reporter writing progress bars to the selected stream.
+
+        Args:
+            stream: Optional text stream; stderr is used when omitted.
+
+        """
         self._stream = stream if stream is not None else sys.stderr
         self._bars: dict[str, tqdm] = {}
         self._completed: dict[str, int] = {}
 
     def __call__(self, progress: SyncProgress) -> None:
+        """Render one synchronization progress update."""
         bar = self._bars.get(progress.dataset)
         if bar is None:
             bar = tqdm(

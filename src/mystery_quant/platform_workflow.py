@@ -1,4 +1,4 @@
-"""One-shot platform workflow for the currently implemented daily stages."""
+"""One-shot workflow for the currently implemented daily platform stages."""
 
 from __future__ import annotations
 
@@ -80,6 +80,13 @@ class PlatformWorkflowError(DataError):
         stage: Literal["dataset", "model"],
         result: PlatformRunResult,
     ) -> None:
+        """Create an error containing the failed stage and partial result.
+
+        Args:
+            stage: Platform stage that failed.
+            result: Aggregate result available before the failure.
+
+        """
         super().__init__(f"platform {stage} stage failed")
         self.stage = stage
         self.result = replace(result, failed_stage=stage)
@@ -103,6 +110,25 @@ class DailyPlatformWorkflow:
         today: Callable[[], date] | None = None,
         now: Callable[[], datetime] | None = None,
     ) -> None:
+        """Configure the ordered platform stages and optional test seams.
+
+        Args:
+            settings: Runtime configuration for all platform stages.
+            fetcher: Optional provider fetcher, primarily for dependency injection.
+            storage: Optional raw database storage boundary.
+            progress_callback: Optional raw synchronization progress renderer.
+            dataset_workflow: Optional dataset workflow implementation.
+            trainer: Optional model trainer implementation.
+            predictor: Optional model predictor implementation.
+            model_progress_callback: Optional model progress renderer.
+            show_progress: Whether dataset and model workflows should render progress.
+            today: Optional date-only clock for compatibility with older callers.
+            now: Optional aware datetime clock used for date-boundary tests.
+
+        Raises:
+            ValueError: If both clock injection arguments are provided.
+
+        """
         self.settings = settings
         self.storage = storage or DuckDBStorage.from_settings(settings)
         self._fetcher = fetcher
@@ -145,6 +171,7 @@ class DailyPlatformWorkflow:
         Raises:
             DataError: If schema validation, supplier access, or synchronization fails.
             ValueError: If the configured historical range is invalid.
+
         """
         current_time = self._now()
         if current_time.tzinfo is None or current_time.utcoffset() is None:

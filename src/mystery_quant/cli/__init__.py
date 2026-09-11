@@ -1,1 +1,1 @@
-"""命令行入口包。"""
+"""Command-line entry point package."""

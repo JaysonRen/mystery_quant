@@ -1,4 +1,4 @@
-"""mystery_quant CLI。"""
+"""Command-line entry points for the mystery_quant platform."""
 
 from __future__ import annotations
 

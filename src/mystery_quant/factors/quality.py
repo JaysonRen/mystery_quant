@@ -1,1 +1,1 @@
-"""质量与盈利因子占位模块。"""
+"""Placeholder module for quality and profitability factors."""

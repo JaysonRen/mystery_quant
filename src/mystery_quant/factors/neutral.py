@@ -1,1 +1,1 @@
-"""行业市值中性化与截面标准化占位模块。"""
+"""Placeholder module for industry, market-cap, and cross-sectional neutralization."""

@@ -91,6 +91,16 @@ class LimitUpDatasetWorkflow:
         show_progress: bool = False,
         progress_callback: ProgressCallback | None = None,
     ) -> None:
+        """Initialize the dataset workflow and its output boundary.
+
+        Args:
+            repository: Read-only raw repository used to build source frames.
+            settings: Project settings controlling dates, batches, and output paths.
+            output_paths: Optional artifact paths or output root override.
+            show_progress: Whether to display batch progress on the console.
+            progress_callback: Optional callback receiving batch progress events.
+
+        """
         self.repository = repository
         self.settings = settings
         self.show_progress = show_progress
@@ -109,6 +119,7 @@ class LimitUpDatasetWorkflow:
         Raises:
             DataError: If raw reads or artifact installation fail.
             ValueError: If the configured date range or batch size is invalid.
+
         """
         self._validate_settings()
         self.paths.root.mkdir(parents=True, exist_ok=True)

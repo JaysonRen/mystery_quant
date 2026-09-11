@@ -1,1 +1,1 @@
-"""因子层包。"""
+"""Factor-layer package."""

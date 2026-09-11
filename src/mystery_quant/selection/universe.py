@@ -32,6 +32,7 @@ def select_eligible_signals(
 
     Returns:
         A two-column frame with ``signal_date`` and ``ts_code``.
+
     """
     if "ts_code" not in daily.columns or "trade_date" not in daily.columns:
         return _empty_signals()

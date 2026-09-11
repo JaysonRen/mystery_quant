@@ -34,6 +34,7 @@ def attach_next_day_labels(
 
     Returns:
         Signal keys followed by the registered nullable label columns.
+
     """
     if not set(SIGNAL_KEY_COLUMNS).issubset(signal_rows.columns):
         return _empty_labeled()

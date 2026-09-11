@@ -1,1 +1,1 @@
-"""动量与反转因子占位模块。"""
+"""Placeholder module for momentum and reversal factors."""

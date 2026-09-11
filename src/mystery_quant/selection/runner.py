@@ -1,1 +1,1 @@
-"""选股运行编排占位模块。"""
+"""Placeholder module for selection-run orchestration."""

@@ -1,1 +1,1 @@
-"""估值因子占位模块。"""
+"""Placeholder module for valuation factors."""

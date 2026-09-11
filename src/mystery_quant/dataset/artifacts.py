@@ -87,6 +87,12 @@ class DatasetArtifactStore:
     """Validate and describe fixed CSV artifacts without touching raw data."""
 
     def __init__(self, paths: DatasetArtifactPaths | Path) -> None:
+        """Initialize an artifact store from fixed paths or an output root.
+
+        Args:
+            paths: Existing artifact paths or the root directory containing them.
+
+        """
         self.paths = (
             paths if isinstance(paths, DatasetArtifactPaths) else DatasetArtifactPaths(paths)
         )
@@ -103,6 +109,7 @@ class DatasetArtifactStore:
 
         Raises:
             ArtifactValidationError: If any artifact is missing or incompatible.
+
         """
         candidate = paths or self.paths
         return self.validate_files(candidate.history, candidate.daily, candidate.state)

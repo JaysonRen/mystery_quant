@@ -1,1 +1,1 @@
-"""因子抽象与注册表占位模块。"""
+"""Placeholder module for factor abstractions and registries."""

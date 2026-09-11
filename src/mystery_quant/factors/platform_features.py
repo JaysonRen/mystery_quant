@@ -54,6 +54,7 @@ def build_signal_features(
 
     Returns:
         A stable ``(signal_date, ts_code)`` frame followed by ``FEATURE_COLUMNS``.
+
     """
     eligible = _prepare_signal_keys(eligible_signals)
     daily = _prepare_daily(source_frames.daily)

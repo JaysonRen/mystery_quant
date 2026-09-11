@@ -1,1 +1,1 @@
-"""组合约束占位模块。"""
+"""Placeholder module for portfolio constraints."""

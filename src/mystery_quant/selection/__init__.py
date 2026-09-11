@@ -1,1 +1,1 @@
-"""选股输出层包。"""
+"""Selection-output layer package."""

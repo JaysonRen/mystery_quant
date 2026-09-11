@@ -108,6 +108,7 @@ class DatasetSourceFrames:
         stock_basic: The registered stock-basic snapshot.
         factor_pro: Supplier technical-factor rows.
         stock_suspend: Daily suspension rows used by next-day labels.
+
     """
 
     daily: pd.DataFrame
@@ -128,6 +129,7 @@ def price_to_cents(value: object) -> int | None:
 
     Returns:
         The rounded integer cents, or ``None`` for missing and non-finite input.
+
     """
     if value is None:
         return None
@@ -152,6 +154,7 @@ def prices_to_cents(values: pd.Series) -> pd.Series:
 
     Returns:
         A nullable integer series aligned to ``values``.
+
     """
     text = values.astype("string").str.strip()
     unique_values = text.dropna().unique()

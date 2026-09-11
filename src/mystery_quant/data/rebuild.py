@@ -6,6 +6,7 @@ import shutil
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from typing import cast
 from uuid import uuid4
 
 from mystery_quant.config import Settings, resolve_project_path, settings_with_database
@@ -34,6 +35,13 @@ class RawRebuildError(DataError):
     """Temporary raw-only rebuild failed; the activity database was not replaced."""
 
     def __init__(self, message: str, *, resume_path: Path | None = None) -> None:
+        """Initialize a rebuild failure and an optional resumable database path.
+
+        Args:
+            message: Safe failure message.
+            resume_path: Temporary database that can be resumed, when available.
+
+        """
         super().__init__(message)
         self.resume_path = resume_path
 
@@ -52,6 +60,12 @@ class RawDatabaseRebuilder:
     """Build a new raw-only database and atomically replace the activity file."""
 
     def __init__(self, settings: Settings) -> None:
+        """Initialize a rebuilder from resolved project settings.
+
+        Args:
+            settings: Project settings containing the active database location.
+
+        """
         self.settings = settings
         self.active_path = resolve_project_path(settings.db_path)
 
@@ -284,7 +298,7 @@ def _assert_no_failed_runs(storage: DuckDBStorage) -> None:
             'FROM "meta"."sync_run") WHERE row_number = 1 AND status <> ?',
             ["succeeded"],
         ).fetchone()
-    if row is not None and int(row[0]) != 0:
+    if row is not None and cast(int, row[0]) != 0:
         raise RawRebuildError("temporary raw-only database has incomplete latest runs")
 
 

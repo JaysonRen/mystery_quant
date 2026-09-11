@@ -3,14 +3,23 @@
 from __future__ import annotations
 
 import importlib
-from typing import Any
+from collections.abc import Callable
+from typing import Protocol, cast
 from urllib.parse import urlparse
 
 from mystery_quant.config import Settings
 from mystery_quant.data.exceptions import DataConfigurationError
 
 
-def create_tushare_client(settings: Settings) -> Any:
+class TushareClient(Protocol):
+    """Dynamic endpoint interface exposed by the Tushare SDK client."""
+
+    def __getattr__(self, name: str) -> Callable[..., object]:
+        """Resolve a provider endpoint by name."""
+        ...
+
+
+def create_tushare_client(settings: Settings) -> TushareClient:
     """Create the SDK client using only the root dotenv token.
 
     The SDK has implementation-specific initialization failures, so this
@@ -28,7 +37,7 @@ def create_tushare_client(settings: Settings) -> Any:
         client = pro_api(settings.tushare_token, timeout=int(settings.request_timeout_seconds))
         if api_url is not None:
             client._DataApi__http_url = api_url
-        return client
+        return cast(TushareClient, client)
     except Exception:
         raise DataConfigurationError("Tushare SDK initialization failed") from None
 

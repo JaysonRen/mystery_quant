@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
-from typing import Any
 
 import pandas as pd
 
@@ -32,7 +31,7 @@ from mystery_quant.data.exceptions import (
     SyncError,
     classify_provider_exception,
 )
-from mystery_quant.data.provider_client import create_tushare_client
+from mystery_quant.data.provider_client import TushareClient, create_tushare_client
 from mystery_quant.data.schemas import get_table_schema
 from mystery_quant.data.source_frames import normalize_source_frame
 
@@ -59,14 +58,22 @@ class DateRequest:
 class TushareFetcher:
     """Convert Tushare responses to the registered raw schemas."""
 
-    def __init__(self, client: Any) -> None:
+    def __init__(self, client: TushareClient) -> None:
+        """Initialize a fetcher around a Tushare-compatible client.
+
+        Args:
+            client: SDK client exposing endpoint methods that return DataFrames.
+
+        """
         self.client = client
 
     @classmethod
     def from_settings(cls, settings: Settings) -> TushareFetcher:
+        """Create a fetcher using the configured provider token and endpoint."""
         return cls(create_tushare_client(settings))
 
     def fetch_stock_basic(self, request: StockBasicRequest) -> pd.DataFrame:
+        """Fetch and normalize one paginated stock-basic snapshot page."""
         schema = get_table_schema(STOCK_BASIC_DATASET)
         response = self._call(
             "stock_basic",
@@ -82,24 +89,31 @@ class TushareFetcher:
         return result.loc[:, list(schema.column_names)]
 
     def fetch_daily(self, request: DateRequest) -> pd.DataFrame:
+        """Fetch and normalize one daily-bar page."""
         return self._fetch_date(STOCK_DAILY_DATASET, "daily", request)
 
     def fetch_daily_basic(self, request: DateRequest) -> pd.DataFrame:
+        """Fetch and normalize one daily-basic page."""
         return self._fetch_date(STOCK_DAILY_BASIC_DATASET, "daily_basic", request)
 
     def fetch_adj_factor(self, request: DateRequest) -> pd.DataFrame:
+        """Fetch and normalize one adjustment-factor page."""
         return self._fetch_date(STOCK_ADJ_FACTOR_DATASET, "adj_factor", request)
 
     def fetch_stock_st(self, request: DateRequest) -> pd.DataFrame:
+        """Fetch and normalize one stock-status page."""
         return self._fetch_date(STOCK_ST_DATASET, "stock_st", request)
 
     def fetch_suspend(self, request: DateRequest) -> pd.DataFrame:
+        """Fetch and normalize one suspension page."""
         return self._fetch_date(STOCK_SUSPEND_DATASET, "suspend_d", request)
 
     def fetch_limit(self, request: DateRequest) -> pd.DataFrame:
+        """Fetch and normalize one price-limit page."""
         return self._fetch_date(STOCK_LIMIT_DATASET, "stk_limit", request)
 
     def fetch_factor_pro(self, request: DateRequest) -> pd.DataFrame:
+        """Fetch and normalize one factor-pro page."""
         return self._fetch_date(STOCK_FACTOR_PRO_DATASET, "stk_factor_pro", request)
 
     def fetch_open_trade_dates(self, start_date: date, end_date: date) -> tuple[date, ...]:

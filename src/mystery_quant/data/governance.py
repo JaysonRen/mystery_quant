@@ -5,7 +5,7 @@ from __future__ import annotations
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import cast
 from uuid import uuid4
 
 from mystery_quant.config import (
@@ -17,6 +17,7 @@ from mystery_quant.config import (
 from mystery_quant.constants import META_DATASETS, RAW_DATASETS, SYNC_CHECKPOINT_DATASET
 from mystery_quant.data.backup import BackupResult, DuckDBBackupService
 from mystery_quant.data.database_files import (
+    DuckDBConnection,
     database_lock_path,
     database_wal_path,
     replace_database_file,
@@ -63,6 +64,12 @@ class StockUniverseGovernor:
     """Govern all raw tables in a validated temporary DuckDB copy."""
 
     def __init__(self, settings: Settings) -> None:
+        """Initialize governance paths from resolved project settings.
+
+        Args:
+            settings: Project settings containing the active database and backup paths.
+
+        """
         self.settings = settings
         self.active_path = resolve_project_path(settings.db_path)
         self.backup_dir = resolve_project_path(settings.backup_dir)
@@ -144,7 +151,7 @@ def _validate_candidate(storage: DuckDBStorage, meta_before: _MetaState) -> None
                 "WHERE ts_code IS NULL OR NOT regexp_full_match(ts_code, ?)",
                 [TARGET_STOCK_CODE_PATTERN],
             ).fetchone()
-            if row is None or int(row[0]) != 0:
+            if row is None or cast(int, row[0]) != 0:
                 raise StockUniverseGovernanceError(
                     f"candidate contains out-of-universe rows: dataset={dataset}"
                 )
@@ -177,11 +184,11 @@ def _read_meta_state(storage: DuckDBStorage) -> _MetaState:
     return _MetaState(tuple(counts), checkpoints)
 
 
-def _count_rows(connection: Any, table: str) -> int:
+def _count_rows(connection: DuckDBConnection, table: str) -> int:
     row = connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
     if row is None:
         raise StockUniverseGovernanceError("database row count could not be read")
-    return int(row[0])
+    return cast(int, row[0])
 
 
 def _assert_external_backup_dir(backup_dir: Path) -> None:

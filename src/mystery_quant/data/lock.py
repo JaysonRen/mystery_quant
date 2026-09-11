@@ -1,4 +1,4 @@
-"""数据层单写者文件锁。"""
+"""Single-writer file lock used by data-layer file operations."""
 
 from __future__ import annotations
 
@@ -13,16 +13,17 @@ from mystery_quant.data.lock_process import is_process_alive as _process_is_aliv
 
 
 class LockError(DataError):
-    """无法取得或释放单写者锁。"""
+    """A single-writer lock could not be acquired or released."""
 
 
 class SingleWriterLock:
-    """使用独占创建语义保护一个需要单写者访问的资源。
+    """Protect a resource with exclusive file creation semantics.
 
     Attributes:
         path: 锁文件路径。
         timeout_seconds: 等待已有锁释放的最长时间。
         poll_interval_seconds: 重试之间的等待时间。
+
     """
 
     def __init__(
@@ -32,6 +33,14 @@ class SingleWriterLock:
         timeout_seconds: float = 0.0,
         poll_interval_seconds: float = 0.1,
     ) -> None:
+        """Initialize a lock with bounded polling.
+
+        Args:
+            path: Lock file path.
+            timeout_seconds: Maximum time to wait for an existing lock.
+            poll_interval_seconds: Delay between acquisition attempts.
+
+        """
         if timeout_seconds < 0:
             raise ValueError("timeout_seconds must be non-negative")
         if poll_interval_seconds <= 0:
@@ -42,16 +51,16 @@ class SingleWriterLock:
         self._held = False
 
     def __enter__(self) -> SingleWriterLock:
-        """取得锁并返回当前上下文。"""
+        """Acquire the lock and return this context manager."""
         self.acquire()
         return self
 
     def __exit__(self, exc_type: object, exc_value: object, traceback: object) -> None:
-        """释放当前上下文持有的锁。"""
+        """Release the lock held by this context manager."""
         self.release()
 
     def acquire(self) -> None:
-        """以阻塞等待方式取得锁，超时后抛出锁异常。"""
+        """Acquire the lock, waiting until the configured timeout."""
         if self._held:
             raise LockError("single writer lock is already held by this context")
 
@@ -66,7 +75,7 @@ class SingleWriterLock:
             time.sleep(self.poll_interval_seconds)
 
     def release(self) -> None:
-        """释放当前上下文创建的锁文件。"""
+        """Release the lock file created by this context."""
         if not self._held:
             return
         try:
@@ -77,7 +86,7 @@ class SingleWriterLock:
             self._held = False
 
     def _try_create_lock_file(self) -> bool:
-        """原子创建锁文件并写入非敏感所有者标记。"""
+        """Atomically create the lock file and write a non-sensitive owner marker."""
         try:
             descriptor = os.open(
                 self.path,

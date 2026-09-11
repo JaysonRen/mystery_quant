@@ -1,4 +1,4 @@
-"""DuckDB 一致性备份、校验恢复和备份保留策略。"""
+"""Consistent DuckDB backup, restore, validation, and retention operations."""
 
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class BackupResult:
-    """一次成功备份的脱敏结果。"""
+    """Redacted result for one successful backup."""
 
     path: Path
     manifest_path: Path
@@ -69,7 +69,7 @@ class BackupResult:
 
 @dataclass(frozen=True)
 class RestoreResult:
-    """一次成功恢复的脱敏结果。"""
+    """Redacted result for one successful restore."""
 
     backup_path: Path
     database_path: Path
@@ -81,7 +81,7 @@ _RETENTION_LIMITS: Final[Mapping[str, int]] = {"daily": 7, "monthly": 3}
 
 
 class DuckDBBackupService:
-    """对单个 DuckDB 文件执行受锁保护的备份和恢复。"""
+    """Perform lock-protected backup and restore operations for one DuckDB file."""
 
     def __init__(
         self,
@@ -91,6 +91,15 @@ class DuckDBBackupService:
         timezone: str = "Asia/Shanghai",
         lock_path: Path | None = None,
     ) -> None:
+        """Initialize backup paths and the associated single-writer lock.
+
+        Args:
+            database_path: Active DuckDB main-file path.
+            backup_dir: Directory containing backup artifact directories.
+            timezone: Timezone used for backup timestamps and DuckDB sessions.
+            lock_path: Optional lock path; defaults to the database sidecar path.
+
+        """
         self.database_path = database_path
         self.backup_dir = backup_dir
         self.timezone = timezone
@@ -102,7 +111,7 @@ class DuckDBBackupService:
         kind: str = "daily",
         created_at: datetime | None = None,
     ) -> BackupResult:
-        """生成一致性备份并执行已配置的保留策略。"""
+        """Create a consistent backup and apply the configured retention policy."""
         _validate_kind(kind)
         timestamp = _normalize_datetime(created_at, self.timezone)
         self.backup_dir.mkdir(parents=True, exist_ok=True)
@@ -142,7 +151,7 @@ class DuckDBBackupService:
         return checksum
 
     def restore(self, backup_path: Path) -> RestoreResult:
-        """校验备份后原子恢复，任何校验失败都不覆盖目标数据库。"""
+        """Validate a backup and restore it atomically without clobbering on failure."""
         artifact_path = _resolve_artifact_path(backup_path)
         with SingleWriterLock(self.lock_path):
             manifest = _read_manifest(artifact_path / _MANIFEST_NAME)
@@ -172,13 +181,13 @@ class DuckDBBackupService:
         return RestoreResult(artifact_path, self.database_path, created_at, checksum)
 
     def prune(self) -> tuple[Path, ...]:
-        """删除超出日/月保留数量的已识别备份。"""
+        """Delete recognized daily or monthly backups beyond retention limits."""
         self.backup_dir.mkdir(parents=True, exist_ok=True)
         with SingleWriterLock(self.lock_path):
             return self._prune_locked()
 
     def _snapshot_database(self, temporary_path: Path) -> tuple[str, int]:
-        """在连接关闭后复制已 checkpoint 的数据库文件。"""
+        """Checkpoint the database, close connections, and copy its main file."""
         if not self.database_path.is_file():
             raise BackupError("database file does not exist")
         try:
@@ -198,7 +207,7 @@ class DuckDBBackupService:
             raise BackupError("database snapshot failed") from exc
 
     def _new_artifact_path(self, kind: str, timestamp: datetime) -> Path:
-        """生成不会覆盖已有备份的目标目录。"""
+        """Generate a target directory path that cannot overwrite an artifact."""
         stamp = timestamp.strftime("%Y%m%dT%H%M%S%f")
         base = self.backup_dir / f"{kind}-{stamp}"
         if not base.exists():
@@ -206,7 +215,7 @@ class DuckDBBackupService:
         return self.backup_dir / f"{kind}-{stamp}-{uuid4().hex[:8]}"
 
     def _prune_locked(self, *, protected_path: Path | None = None) -> tuple[Path, ...]:
-        """在已经持有写锁时执行安全的日/月保留清理。"""
+        """Apply daily and monthly retention while the write lock is held."""
         removed: list[Path] = []
         for kind, limit in _RETENTION_LIMITS.items():
             artifacts = self._artifacts(kind)
@@ -228,7 +237,7 @@ class DuckDBBackupService:
         return tuple(removed)
 
     def _artifacts(self, kind: str) -> list[tuple[Path, datetime]]:
-        """读取指定类型且 manifest 有效的直接子目录。"""
+        """Read direct child artifacts of one kind with valid manifests."""
         artifacts: list[tuple[Path, datetime]] = []
         if not self.backup_dir.is_dir():
             return artifacts
@@ -247,13 +256,13 @@ class DuckDBBackupService:
 
 
 def _validate_kind(kind: str) -> None:
-    """验证备份类型只允许日备份或月备份。"""
+    """Validate that the backup kind is daily or monthly."""
     if kind not in _RETENTION_LIMITS:
         raise ValueError("backup kind must be daily or monthly")
 
 
 def _normalize_datetime(value: datetime | None, timezone: str) -> datetime:
-    """将备份时间规范化到项目时区。"""
+    """Normalize a backup timestamp to the project timezone."""
     zone = ZoneInfo(timezone)
     resolved = value or datetime.now(zone)
     if resolved.tzinfo is None:
@@ -262,12 +271,12 @@ def _normalize_datetime(value: datetime | None, timezone: str) -> datetime:
 
 
 def _validate_manifest(manifest: Mapping[str, object]) -> tuple[datetime, str, int]:
-    """验证 manifest 字段和安全文件名。"""
+    """Validate manifest fields and the artifact filename."""
     return _validate_manifest_artifact(manifest, _RETENTION_LIMITS)
 
 
 def _validate_duckdb_file(path: Path) -> None:
-    """用只读 DuckDB 连接验证恢复暂存文件可打开。"""
+    """Open a staged restore file read-only to validate it can be queried."""
     duckdb = load_duckdb()
     try:
         connection = duckdb.connect(str(path), read_only=True)
@@ -280,7 +289,7 @@ def _validate_duckdb_file(path: Path) -> None:
 
 
 def _fsync_file(path: Path) -> None:
-    """将已写文件刷新到操作系统。"""
+    """Flush a written file to the operating system."""
     try:
         with path.open("r+b") as stream:
             os.fsync(stream.fileno())

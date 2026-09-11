@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any
 from uuid import uuid4
 
 import pandas as pd
@@ -21,6 +20,7 @@ from mystery_quant.constants import (
     SYNC_RUN_DATASET,
 )
 from mystery_quant.data.database_files import (
+    DuckDBConnection,
     checkpoint_database,
     configure_connection_timezone,
     database_lock_path,
@@ -58,6 +58,13 @@ class DuckDBStorage:
     """Single-writer DuckDB storage."""
 
     def __init__(self, db_path: Path, *, timezone: str = DEFAULT_TIMEZONE) -> None:
+        """Initialize storage for one database path.
+
+        Args:
+            db_path: Database main-file path.
+            timezone: DuckDB session timezone used for timestamp interpretation.
+
+        """
         self.db_path = db_path
         self.timezone = timezone
 
@@ -72,7 +79,7 @@ class DuckDBStorage:
         return self.db_path.is_file()
 
     @contextmanager
-    def connect(self, *, read_only: bool = False) -> Iterator[Any]:
+    def connect(self, *, read_only: bool = False) -> Iterator[DuckDBConnection]:
         """Open a connection and protect writes with the single-writer lock.
 
         Args:
@@ -83,11 +90,12 @@ class DuckDBStorage:
 
         Raises:
             DataError: If the connection cannot be opened or closed.
+
         """
         if not read_only:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         lock = self._new_lock(read_only)
-        connection: Any | None = None
+        connection: DuckDBConnection | None = None
         body_error: BaseException | None = None
         close_error: BaseException | None = None
         release_error: BaseException | None = None
@@ -146,7 +154,7 @@ class DuckDBStorage:
         with self.connect() as connection:
             connection.execute("CHECKPOINT")
 
-    def validate_schema(self, connection: Any | None = None) -> None:
+    def validate_schema(self, connection: DuckDBConnection | None = None) -> None:
         """Validate tables, columns, types, nullability, and primary keys.
 
         Args:
@@ -154,6 +162,7 @@ class DuckDBStorage:
 
         Raises:
             DataError: If the physical schema is not the raw-only schema.
+
         """
         if connection is None:
             with self.connect(read_only=True) as read_connection:
@@ -181,6 +190,7 @@ class DuckDBStorage:
 
         Raises:
             DataError: If an existing database does not match the raw-only schema.
+
         """
         if not self.exists:
             return False
@@ -203,7 +213,7 @@ class DuckDBStorage:
             ).fetchone()
         return bool(row and row[0])
 
-    def upsert_frame(self, connection: Any, dataset: str, frame: pd.DataFrame) -> int:
+    def upsert_frame(self, connection: DuckDBConnection, dataset: str, frame: pd.DataFrame) -> int:
         """Idempotently upsert a raw frame while allowing NULL overwrites.
 
         Args:
@@ -216,6 +226,7 @@ class DuckDBStorage:
 
         Raises:
             DataError: If columns, natural keys, or the database write is invalid.
+
         """
         schema = TABLE_SCHEMAS.get(dataset)
         if schema is None:
@@ -262,7 +273,7 @@ class DuckDBStorage:
 
 
 @contextmanager
-def transaction(connection: Any) -> Iterator[Any]:
+def transaction(connection: DuckDBConnection) -> Iterator[DuckDBConnection]:
     """Execute a transaction that rolls back on failure."""
     connection.execute("BEGIN TRANSACTION")
     try:
@@ -275,7 +286,9 @@ def transaction(connection: Any) -> Iterator[Any]:
         connection.execute("COMMIT")
 
 
-def upsert_records(connection: Any, dataset: str, rows: Sequence[Sequence[object]]) -> int:
+def upsert_records(
+    connection: DuckDBConnection, dataset: str, rows: Sequence[Sequence[object]]
+) -> int:
     """Write metadata records with parameterized idempotent SQL."""
     schema = TABLE_SCHEMAS.get(dataset)
     if schema is None:
@@ -304,22 +317,22 @@ def upsert_records(connection: Any, dataset: str, rows: Sequence[Sequence[object
     return len(rows)
 
 
-def write_sync_run(connection: Any, row: Sequence[object]) -> None:
+def write_sync_run(connection: DuckDBConnection, row: Sequence[object]) -> None:
     """Upsert one ``meta.sync_run`` record."""
     upsert_records(connection, SYNC_RUN_DATASET, [row])
 
 
-def write_checkpoint(connection: Any, row: Sequence[object]) -> None:
+def write_checkpoint(connection: DuckDBConnection, row: Sequence[object]) -> None:
     """Upsert one ``meta.sync_checkpoint`` record."""
     upsert_records(connection, SYNC_CHECKPOINT_DATASET, [row])
 
 
-def write_partition_observation(connection: Any, row: Sequence[object]) -> None:
+def write_partition_observation(connection: DuckDBConnection, row: Sequence[object]) -> None:
     """Upsert one partition observation record."""
     upsert_records(connection, DATASET_PARTITION_OBSERVATION_DATASET, [row])
 
 
-def _list_tables(connection: Any) -> list[str]:
+def _list_tables(connection: DuckDBConnection) -> list[str]:
     """List user tables in deterministic order."""
     rows = connection.execute(
         "SELECT table_schema, table_name FROM information_schema.tables "
@@ -330,7 +343,7 @@ def _list_tables(connection: Any) -> list[str]:
     return [f"{row[0]}.{row[1]}" for row in rows]
 
 
-def _validate_columns(connection: Any, schema: TableSchema) -> None:
+def _validate_columns(connection: DuckDBConnection, schema: TableSchema) -> None:
     """Compare physical columns with the registered schema."""
     schema_name, table_name = schema.dataset.split(".", maxsplit=1)
     actual = tuple(
@@ -349,7 +362,7 @@ def _validate_columns(connection: Any, schema: TableSchema) -> None:
         raise DataError(f"database columns do not match schema: dataset={schema.dataset}")
 
 
-def _validate_primary_key(connection: Any, schema: TableSchema) -> None:
+def _validate_primary_key(connection: DuckDBConnection, schema: TableSchema) -> None:
     """Compare the physical primary key with the registered key order."""
     schema_name, table_name = schema.dataset.split(".", maxsplit=1)
     actual_keys = tuple(

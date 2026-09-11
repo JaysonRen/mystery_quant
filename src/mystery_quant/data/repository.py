@@ -1,4 +1,4 @@
-"""raw 数据只读仓储。"""
+"""Read-only repository for registered raw datasets."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from mystery_quant.data.storage import DuckDBStorage
 
 
 class DataRepository(Protocol):
-    """因子和上层业务可依赖的只读接口。"""
+    """Read-only raw-data interface available to factor and business layers."""
 
     def get_raw(
         self,
@@ -39,35 +39,51 @@ class DataRepository(Protocol):
         start_date: date,
         end_date: date,
         ts_code: str | None = None,
-    ) -> pd.DataFrame: ...
+    ) -> pd.DataFrame:
+        """Return registered raw rows in an inclusive date range."""
+        ...
 
-    def get_date_bounds(self, dataset: str) -> tuple[date | None, date | None]: ...
+    def get_date_bounds(self, dataset: str) -> tuple[date | None, date | None]:
+        """Return the earliest and latest observed dates for a raw dataset."""
+        ...
 
     def get_trading_dates(
         self,
         start_date: date | None = None,
         end_date: date | None = None,
-    ) -> tuple[date, ...]: ...
+    ) -> tuple[date, ...]:
+        """Return sorted market dates observed in daily raw data."""
+        ...
 
     def get_partition_dates(
         self,
         dataset: str,
         start_date: date | None = None,
         end_date: date | None = None,
-    ) -> tuple[date, ...]: ...
+    ) -> tuple[date, ...]:
+        """Return sorted dates with observed rows or partition observations."""
+        ...
 
     def get_raw_tail(
         self,
         dataset: str,
         before_date: date,
         rows_per_symbol: int,
-    ) -> pd.DataFrame: ...
+    ) -> pd.DataFrame:
+        """Return the latest raw rows before a date for each symbol."""
+        ...
 
 
 class DuckDBRepository:
-    """通过 DuckDBStorage 读取 raw 表，不执行过滤或派生写入。"""
+    """Read raw tables through DuckDBStorage without derived writes."""
 
     def __init__(self, storage: DuckDBStorage) -> None:
+        """Initialize a repository backed by one storage instance.
+
+        Args:
+            storage: Storage boundary used for read-only database connections.
+
+        """
         self.storage = storage
 
     def get_raw(
@@ -77,6 +93,7 @@ class DuckDBRepository:
         end_date: date,
         ts_code: str | None = None,
     ) -> pd.DataFrame:
+        """Return one registered raw dataset within an inclusive date range."""
         if start_date > end_date:
             raise ValueError("start_date must not exceed end_date")
         schema = _validate_raw_dataset(dataset)
@@ -85,10 +102,7 @@ class DuckDBRepository:
             return pd.DataFrame(columns=list(schema.column_names))
         with self.storage.connect(read_only=True) as connection:
             try:
-                return cast(
-                    pd.DataFrame,
-                    connection.execute(query.sql, query.parameters).fetchdf(),
-                )
+                return connection.execute(query.sql, query.parameters).fetchdf()
             except Exception as exc:
                 raise DataError("raw repository query failed") from exc
 
@@ -161,14 +175,12 @@ class DuckDBRepository:
         query = build_raw_tail_query(schema, before_date, rows_per_symbol)
         with self.storage.connect(read_only=True) as connection:
             try:
-                return cast(
-                    pd.DataFrame,
-                    connection.execute(query.sql, query.parameters).fetchdf(),
-                )
+                return connection.execute(query.sql, query.parameters).fetchdf()
             except Exception as exc:
                 raise DataError("raw repository tail query failed") from exc
 
     def get_stock_basic_snapshot(self, snapshot_date: date | None = None) -> pd.DataFrame:
+        """Return a stock-basic snapshot, defaulting to the latest observed date."""
         if snapshot_date is None:
             if not self.storage.exists:
                 return pd.DataFrame(
@@ -181,42 +193,49 @@ class DuckDBRepository:
                 return pd.DataFrame(
                     columns=list(get_table_schema(STOCK_BASIC_DATASET).column_names)
                 )
-            snapshot_date = row[0]
+            snapshot_date = cast(date, row[0])
         return self.get_raw(STOCK_BASIC_DATASET, snapshot_date, snapshot_date)
 
     def get_stock_daily(
         self, start_date: date, end_date: date, ts_code: str | None = None
     ) -> pd.DataFrame:
+        """Return raw daily bars for the requested range and optional symbol."""
         return self.get_raw(STOCK_DAILY_DATASET, start_date, end_date, ts_code)
 
     def get_stock_daily_basic(
         self, start_date: date, end_date: date, ts_code: str | None = None
     ) -> pd.DataFrame:
+        """Return raw daily-basic rows for the requested range and optional symbol."""
         return self.get_raw(STOCK_DAILY_BASIC_DATASET, start_date, end_date, ts_code)
 
     def get_stock_adj_factor(
         self, start_date: date, end_date: date, ts_code: str | None = None
     ) -> pd.DataFrame:
+        """Return raw adjustment factors for the requested range and optional symbol."""
         return self.get_raw(STOCK_ADJ_FACTOR_DATASET, start_date, end_date, ts_code)
 
     def get_stock_st(
         self, start_date: date, end_date: date, ts_code: str | None = None
     ) -> pd.DataFrame:
+        """Return raw stock-status rows for the requested range and optional symbol."""
         return self.get_raw(STOCK_ST_DATASET, start_date, end_date, ts_code)
 
     def get_stock_suspend(
         self, start_date: date, end_date: date, ts_code: str | None = None
     ) -> pd.DataFrame:
+        """Return raw suspension rows for the requested range and optional symbol."""
         return self.get_raw(STOCK_SUSPEND_DATASET, start_date, end_date, ts_code)
 
     def get_stock_limit(
         self, start_date: date, end_date: date, ts_code: str | None = None
     ) -> pd.DataFrame:
+        """Return raw price-limit rows for the requested range and optional symbol."""
         return self.get_raw(STOCK_LIMIT_DATASET, start_date, end_date, ts_code)
 
     def get_stock_factor_pro(
         self, start_date: date, end_date: date, ts_code: str | None = None
     ) -> pd.DataFrame:
+        """Return raw factor-pro rows for the requested range and optional symbol."""
         return self.get_raw(STOCK_FACTOR_PRO_DATASET, start_date, end_date, ts_code)
 
 

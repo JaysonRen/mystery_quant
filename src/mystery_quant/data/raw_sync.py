@@ -102,6 +102,12 @@ class RawPreflightError(DataError):
     """At least one raw interface failed its non-writing preflight probe."""
 
     def __init__(self, failed_datasets: tuple[str, ...]) -> None:
+        """Initialize an error listing datasets that failed preflight.
+
+        Args:
+            failed_datasets: Dataset identifiers whose non-writing probes failed.
+
+        """
         super().__init__("raw interface preflight failed")
         self.failed_datasets = failed_datasets
 
@@ -143,6 +149,14 @@ class RawSynchronizer:
         settings: Settings,
         progress_callback: ProgressCallback | None = None,
     ) -> None:
+        """Initialize synchronization helpers for one storage and settings pair.
+
+        Args:
+            storage: Raw-only storage used for checkpoints and writes.
+            settings: Runtime settings controlling dates, retries, and request pacing.
+            progress_callback: Optional callback receiving per-partition progress.
+
+        """
         self.storage = storage
         self.settings = settings
         self.progress_callback = progress_callback
@@ -860,6 +874,7 @@ class RawHistorySynchronizer:
 
         Raises:
             DataError: If the local checkpoint cannot be read.
+
         """
         _validate_range(start_date, end_date)
         effective_snapshot_date = snapshot_date

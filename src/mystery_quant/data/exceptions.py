@@ -1,4 +1,4 @@
-"""数据层异常。"""
+"""Exceptions shared by the data layer."""
 
 from __future__ import annotations
 
@@ -15,15 +15,15 @@ ProviderErrorCategory: TypeAlias = Literal[
 
 
 class DataError(Exception):
-    """数据层异常基类。"""
+    """Base class for data-layer failures."""
 
 
 class DataConfigurationError(DataError):
-    """数据层配置无效或不完整。"""
+    """Configuration required by the data layer is invalid or incomplete."""
 
 
 class SyncError(DataError):
-    """数据同步失败。"""
+    """A raw-data synchronization operation failed."""
 
     def __init__(
         self,
@@ -31,12 +31,19 @@ class SyncError(DataError):
         *,
         provider_error_category: ProviderErrorCategory | None = None,
     ) -> None:
+        """Initialize a synchronization error with an optional redacted category.
+
+        Args:
+            message: Safe message intended for logs and callers.
+            provider_error_category: Normalized provider failure category, if known.
+
+        """
         super().__init__(message)
         self.provider_error_category = provider_error_category
 
 
 class PaginationError(SyncError):
-    """分页协议失败。"""
+    """A provider pagination contract could not be continued."""
 
 
 def classify_provider_exception(exc: BaseException) -> ProviderErrorCategory:

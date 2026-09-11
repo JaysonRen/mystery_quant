@@ -4,24 +4,83 @@ from __future__ import annotations
 
 import importlib
 import os
+from collections.abc import Sequence
 from contextlib import suppress
 from pathlib import Path
-from typing import Any
+from typing import Protocol, cast
 from uuid import uuid4
+
+import pandas as pd
 
 from mystery_quant.constants import DEFAULT_TIMEZONE
 from mystery_quant.data.exceptions import DataError
 
 
-def load_duckdb() -> Any:
+class DuckDBQueryResult(Protocol):
+    """Minimal query-result interface used by the data layer."""
+
+    def fetchone(self) -> tuple[object, ...] | None:
+        """Return the first result row, or ``None`` when no row exists."""
+        ...
+
+    def fetchall(self) -> list[tuple[object, ...]]:
+        """Return all result rows in query order."""
+        ...
+
+    def fetchdf(self) -> pd.DataFrame:
+        """Return the query result as a pandas DataFrame."""
+        ...
+
+
+class DuckDBConnection(Protocol):
+    """Minimal DuckDB connection interface used by storage workflows."""
+
+    def execute(
+        self,
+        query: str,
+        parameters: Sequence[object] | None = None,
+    ) -> DuckDBQueryResult:
+        """Execute one SQL statement and return its query result."""
+        ...
+
+    def executemany(
+        self,
+        query: str,
+        parameters: Sequence[Sequence[object]],
+    ) -> DuckDBQueryResult:
+        """Execute one parameterized SQL statement for many rows."""
+        ...
+
+    def register(self, view_name: str, value: object) -> object:
+        """Register a Python object as a temporary relation."""
+        ...
+
+    def unregister(self, view_name: str) -> object:
+        """Remove a previously registered temporary relation."""
+        ...
+
+    def close(self) -> None:
+        """Close the connection and flush pending file state."""
+        ...
+
+
+class DuckDBModule(Protocol):
+    """Minimal lazily imported DuckDB module interface."""
+
+    def connect(self, database: str, *, read_only: bool = False) -> DuckDBConnection:
+        """Open a DuckDB connection for a database path."""
+        ...
+
+
+def load_duckdb() -> DuckDBModule:
     """Load DuckDB lazily so missing runtime dependencies stay actionable."""
     try:
-        return importlib.import_module("duckdb")
+        return cast(DuckDBModule, importlib.import_module("duckdb"))
     except ModuleNotFoundError as exc:
         raise DataError("duckdb dependency is not installed") from exc
 
 
-def configure_connection_timezone(connection: Any, timezone: str) -> None:
+def configure_connection_timezone(connection: DuckDBConnection, timezone: str) -> None:
     """Set a DuckDB session timezone using an escaped literal."""
     escaped = timezone.replace("'", "''")
     connection.execute(f"SET TimeZone = '{escaped}'")
@@ -49,11 +108,12 @@ def checkpoint_database(database_path: Path, *, timezone: str = DEFAULT_TIMEZONE
 
     Raises:
         DataError: If DuckDB cannot checkpoint or close the file.
+
     """
     if not database_path.is_file():
         return
     duckdb = load_duckdb()
-    connection: Any | None = None
+    connection: DuckDBConnection | None = None
     close_error: BaseException | None = None
     try:
         connection = duckdb.connect(str(database_path), read_only=False)
@@ -90,6 +150,7 @@ def replace_database_file(
 
     Raises:
         DataError: If the source is missing or the replacement fails.
+
     """
     if not source_path.is_file():
         raise DataError("replacement database does not exist")

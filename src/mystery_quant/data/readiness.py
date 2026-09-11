@@ -1,4 +1,4 @@
-"""只基于 sync_run 失败状态的 raw-only readiness。"""
+"""Raw-only readiness based on the latest sync-run failure state."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from mystery_quant.data.storage import DuckDBStorage
 
 @dataclass(frozen=True)
 class ReadinessCheck:
-    """单项 readiness 结果。"""
+    """Result for one readiness check."""
 
     name: str
     status: str
@@ -20,7 +20,7 @@ class ReadinessCheck:
 
 @dataclass(frozen=True)
 class ReadinessReport:
-    """readiness 汇总。"""
+    """Summary of raw-data readiness checks."""
 
     status: str
     ready: bool
@@ -29,12 +29,19 @@ class ReadinessReport:
 
 
 class ReadinessChecker:
-    """明确失败才阻断；空数据和未执行只是提示。"""
+    """Block only on explicit failures; empty or unstarted data is a warning."""
 
     def __init__(self, storage: DuckDBStorage) -> None:
+        """Initialize a checker for one database storage instance.
+
+        Args:
+            storage: Storage used for schema and synchronization-state queries.
+
+        """
         self.storage = storage
 
     def check(self) -> ReadinessReport:
+        """Return readiness based on schema and latest per-dataset sync status."""
         if not self.storage.exists:
             return ReadinessReport(
                 STATUS_SUCCEEDED,

@@ -32,6 +32,13 @@ class SyncRunAudit:
     """Write redacted run lifecycle records through the storage boundary."""
 
     def __init__(self, storage: DuckDBStorage, now: Callable[[], datetime]) -> None:
+        """Initialize audit persistence with storage and an injectable clock.
+
+        Args:
+            storage: Raw-only storage where audit rows are written.
+            now: Callable returning the current timezone-aware timestamp.
+
+        """
         self.storage = storage
         self.now = now
 

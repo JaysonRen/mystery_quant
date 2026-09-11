@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from functools import partial
 from time import sleep
-from typing import TypeVar
+from typing import TypeVar, cast
 
 import pandas as pd
 
@@ -472,7 +472,13 @@ def _read_checkpoint(storage: DuckDBStorage, dataset: str) -> _CheckpointState:
             f"FROM {SYNC_CHECKPOINT_DATASET} WHERE dataset = ? AND scope = ?",
             [dataset, SCOPE_ALL],
         ).fetchone()
-    return _CheckpointState(*row) if row is not None else _empty_checkpoint()
+    if row is None:
+        return _empty_checkpoint()
+    return _CheckpointState(
+        cast(date | None, row[0]),
+        cast(str | None, row[1]),
+        cast(str | None, row[2]),
+    )
 
 
 def _record_completed(

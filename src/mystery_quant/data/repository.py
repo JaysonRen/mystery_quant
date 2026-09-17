@@ -75,6 +75,15 @@ class DataRepository(Protocol):
         """Return the latest raw rows before a date for each symbol."""
         ...
 
+    def get_partition_observations(
+        self,
+        dataset: str,
+        start_date: date,
+        end_date: date,
+    ) -> pd.DataFrame:
+        """Return the latest recorded observations for each requested partition."""
+        ...
+
 
 class DuckDBRepository:
     """Read raw tables through DuckDBStorage without derived writes."""

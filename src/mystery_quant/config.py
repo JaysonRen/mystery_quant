@@ -6,8 +6,9 @@ from collections.abc import Callable
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -19,6 +20,140 @@ from mystery_quant.constants import DEFAULT_START_DATE, DEFAULT_TIMEZONE
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SETTINGS_FILE = PROJECT_ROOT / "config" / "settings.yaml"
+
+
+class _SwingModel(BaseModel):
+    """Strict base for nested swing settings."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class SwingUniverseSettings(_SwingModel):
+    """Historical eligibility and liquidity settings for the swing universe."""
+
+    board: Literal["main"] = "main"
+    minimum_price_cents: int = Field(default=300, gt=0)
+    minimum_observed_bars: int = Field(default=120, gt=0)
+    median_amount_20_yuan: int = Field(default=50_000_000, ge=0)
+    signal_amount_yuan: int = Field(default=20_000_000, ge=0)
+    distance_to_upper_min: float = Field(default=0.02, ge=0, le=1)
+    market_return_coverage_min: float = Field(default=0.95, ge=0, le=1)
+
+
+class SwingEntrySettings(_SwingModel):
+    """Next-open entry settings."""
+
+    gap_min: float = Field(default=-0.02, ge=-1, le=1)
+    gap_max: float = Field(default=0.02, ge=-1, le=1)
+    lot_size: int = Field(default=100, gt=0)
+    pool_size: int = Field(default=5, gt=0)
+    max_new_positions_per_day: int = Field(default=2, gt=0)
+    recycle_same_open_proceeds: bool = False
+
+    @model_validator(mode="after")
+    def validate_gap_bounds(self) -> SwingEntrySettings:
+        """Ensure the configured entry interval is ordered."""
+        if self.gap_min > self.gap_max:
+            raise ValueError("swing entry gap_min must not exceed gap_max")
+        return self
+
+
+class SwingPortfolioSettings(_SwingModel):
+    """Five万元 account limits."""
+
+    initial_cash_cents: int = Field(default=5_000_000, gt=0)
+    max_positions: int = Field(default=4, gt=0)
+    per_position_cash_cap_cents: int = Field(default=1_000_000, gt=0)
+    per_position_nav_fraction: float = Field(default=0.20, gt=0, le=1)
+    max_entry_exposure_fraction: float = Field(default=0.80, gt=0, le=1)
+    reserve_nav_fraction: float = Field(default=0.20, ge=0, le=1)
+
+
+class SwingExitSettings(_SwingModel):
+    """Fixed close-decision exit policy."""
+
+    policy_id: Literal["swing_123_v1"] = "swing_123_v1"
+    close_stop_return: float = -0.025
+    close_take_return: float = 0.04
+    no_progress_after_one_night: float = 0.0
+    maximum_planned_nights: int = Field(default=3, gt=0)
+
+
+class SwingCostSettings(_SwingModel):
+    """Integer fee and impact assumptions."""
+
+    policy_id: Literal["current_cost_normalized_v1"] = "current_cost_normalized_v1"
+    commission_ppm: int = Field(default=300, ge=0)
+    minimum_commission_cents: int = Field(default=500, ge=0)
+    transfer_ppm: int = Field(default=10, ge=0)
+    sell_stamp_ppm: int = Field(default=500, ge=0)
+    impact_bps: int = Field(default=10, ge=0)
+    stress_impact_bps: tuple[int, int] = (25, 50)
+    commission_includes_exchange_and_regulator: bool = True
+
+    @model_validator(mode="after")
+    def validate_stress_impacts(self) -> SwingCostSettings:
+        """Keep stress impacts non-negative and ordered."""
+        if any(value < 0 for value in self.stress_impact_bps):
+            raise ValueError("swing stress impacts must be non-negative")
+        return self
+
+
+class SwingMarketGateSettings(_SwingModel):
+    """Common market gate applied before new entries."""
+
+    breadth_min: float = Field(default=0.35, ge=0, le=1)
+    daily_market_return_min: float = Field(default=-0.02, ge=-1, le=1)
+
+
+class SwingModelSettings(_SwingModel):
+    """Registered future model settings kept separate from the old rank model."""
+
+    recipe: Literal["rule_trend_pullback_v1", "linear_pair_v1", "lgbm_pair_v1"] = "linear_pair_v1"
+    train_sessions: int = Field(default=756, gt=0)
+    early_stop_sessions: int = Field(default=60, gt=0)
+    calibration_sessions: int = Field(default=60, gt=0)
+    evaluation_sessions: int = Field(default=60, gt=0)
+    minimum_gap_sessions: int = Field(default=4, ge=0)
+    date_weight_half_life: int = Field(default=252, gt=0)
+    probability_min: float = Field(default=0.58, ge=0, le=1)
+    expected_net_return_min: float = Field(default=0.003, ge=-1, le=1)
+    calibration_q10_min: float = Field(default=-0.04, ge=-1, le=1)
+    calibration_min_trades: int = Field(default=200, ge=0)
+    calibration_min_signal_dates: int = Field(default=40, ge=0)
+    seed: int = 20260917
+
+
+class SwingResearchSettings(_SwingModel):
+    """Research evidence thresholds and fixed resampling settings."""
+
+    minimum_oof_sessions: int = Field(default=252, gt=0)
+    minimum_oof_trades: int = Field(default=200, ge=0)
+    drawdown_budget: float = Field(default=0.12, ge=0, le=1)
+    random_control_seeds: int = Field(default=200, gt=0)
+    bootstrap_samples: int = Field(default=2_000, gt=0)
+    bootstrap_block_sessions: int = Field(default=20, gt=0)
+    forward_minimum_sessions: int = Field(default=120, gt=0)
+    forward_minimum_trades: int = Field(default=200, ge=0)
+
+
+class SwingSettings(_SwingModel):
+    """Configuration for the independent ``short_swing`` profile."""
+
+    enabled: bool = False
+    selector: Literal["rule", "linear", "lgbm"] = "rule"
+    contract_id: Literal["short_swing_v1"] = "short_swing_v1"
+    output_root: Path = Path("outputs/short_swing")
+    batch_sessions: int = Field(default=20, gt=0)
+    first_signal_date: date = date(2017, 1, 1)
+    universe: SwingUniverseSettings = Field(default_factory=SwingUniverseSettings)
+    entry: SwingEntrySettings = Field(default_factory=SwingEntrySettings)
+    portfolio: SwingPortfolioSettings = Field(default_factory=SwingPortfolioSettings)
+    exit: SwingExitSettings = Field(default_factory=SwingExitSettings)
+    cost: SwingCostSettings = Field(default_factory=SwingCostSettings)
+    market_gate: SwingMarketGateSettings = Field(default_factory=SwingMarketGateSettings)
+    model: SwingModelSettings = Field(default_factory=SwingModelSettings)
+    research: SwingResearchSettings = Field(default_factory=SwingResearchSettings)
 
 
 class Settings(BaseSettings):
@@ -33,6 +168,7 @@ class Settings(BaseSettings):
     prediction_output_dir: Path = Path("outputs/predictions")
     research_output_dir: Path = Path("outputs/research")
     research_export_batch_days: int = 20
+    swing: SwingSettings = Field(default_factory=SwingSettings)
     initial_backfill_date: date = DEFAULT_START_DATE
     final_backfill_date: date | None = None
     request_timeout_seconds: float = 30.0

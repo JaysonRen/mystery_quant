@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from mystery_quant.config import Settings
+from mystery_quant.data.exceptions import DataError
 from mystery_quant.data.repository import DuckDBRepository
 from mystery_quant.data.schemas import get_table_schema
 from mystery_quant.data.storage import DuckDBStorage, transaction, write_partition_observation
@@ -79,6 +80,19 @@ def source(tmp_path):
                 datetime(2024, 2, 2, tzinfo=UTC),
             ),
         )
+        for run_id in ("tie-1", "tie-2"):
+            write_partition_observation(
+                connection,
+                (
+                    "raw.stock_st",
+                    dates[14].date(),
+                    run_id,
+                    1,
+                    1,
+                    "rows_observed",
+                    datetime(2024, 2, 3, tzinfo=UTC),
+                ),
+            )
     return DuckDBRepository(storage), dates
 
 
@@ -91,6 +105,27 @@ def test_latest_observation_does_not_reuse_older_success(source):
     assert repository.get_partition_observations(
         "raw.stock_st", date(2020, 1, 1), date(2020, 1, 2)
     ).empty
+
+
+def test_partition_observations_are_range_bounded_and_tie_break_by_run_id(source):
+    repository, dates = source
+
+    evidence = repository.get_partition_observations(
+        "raw.stock_st", dates[10].date(), dates[14].date()
+    )
+
+    assert tuple(pd.to_datetime(evidence.partition_date).dt.date) == tuple(
+        day.date() for day in dates[10:15]
+    )
+    partition_dates = pd.to_datetime(evidence.partition_date).dt.date
+    assert evidence.loc[partition_dates == dates[13].date(), "observation_status"].item() == (
+        "failed"
+    )
+    assert evidence.loc[partition_dates == dates[14].date(), "run_id"].item() == "tie-2"
+    with pytest.raises(ValueError):
+        repository.get_partition_observations("raw.stock_st", dates[14].date(), dates[10].date())
+    with pytest.raises(DataError):
+        repository.get_partition_observations("meta.sync_run", dates[10].date(), dates[14].date())
 
 
 def test_batched_export_pool_warmup_suspension_and_identity(source, tmp_path, monkeypatch):

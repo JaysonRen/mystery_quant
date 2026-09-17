@@ -15,3 +15,74 @@ max_retries: 3
 backoff_base_seconds: 1
 backoff_max_seconds: 30
 request_interval_seconds: 0.5
+
+swing:
+  enabled: false
+  selector: rule
+  contract_id: short_swing_v1
+  output_root: outputs/short_swing
+  batch_sessions: 20
+  first_signal_date: 2017-01-01
+  universe:
+    board: main
+    minimum_price_cents: 300
+    minimum_observed_bars: 120
+    median_amount_20_yuan: 50000000
+    signal_amount_yuan: 20000000
+    distance_to_upper_min: 0.02
+    market_return_coverage_min: 0.95
+  entry:
+    gap_min: -0.02
+    gap_max: 0.02
+    lot_size: 100
+    pool_size: 5
+    max_new_positions_per_day: 2
+    recycle_same_open_proceeds: false
+  portfolio:
+    initial_cash_cents: 5000000
+    max_positions: 4
+    per_position_cash_cap_cents: 1000000
+    per_position_nav_fraction: 0.20
+    max_entry_exposure_fraction: 0.80
+    reserve_nav_fraction: 0.20
+  exit:
+    policy_id: swing_123_v1
+    close_stop_return: -0.025
+    close_take_return: 0.04
+    no_progress_after_one_night: 0.0
+    maximum_planned_nights: 3
+  cost:
+    policy_id: current_cost_normalized_v1
+    commission_ppm: 300
+    minimum_commission_cents: 500
+    transfer_ppm: 10
+    sell_stamp_ppm: 500
+    impact_bps: 10
+    stress_impact_bps: [25, 50]
+    commission_includes_exchange_and_regulator: true
+  market_gate:
+    breadth_min: 0.35
+    daily_market_return_min: -0.02
+  model:
+    recipe: linear_pair_v1
+    train_sessions: 756
+    early_stop_sessions: 60
+    calibration_sessions: 60
+    evaluation_sessions: 60
+    minimum_gap_sessions: 4
+    date_weight_half_life: 252
+    probability_min: 0.58
+    expected_net_return_min: 0.003
+    calibration_q10_min: -0.04
+    calibration_min_trades: 200
+    calibration_min_signal_dates: 40
+    seed: 20260917
+  research:
+    minimum_oof_sessions: 252
+    minimum_oof_trades: 200
+    drawdown_budget: 0.12
+    random_control_seeds: 200
+    bootstrap_samples: 2000
+    bootstrap_block_sessions: 20
+    forward_minimum_sessions: 120
+    forward_minimum_trades: 200

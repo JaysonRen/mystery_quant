@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     model_output_dir: Path = Path("outputs/models")
     prediction_output_dir: Path = Path("outputs/predictions")
     research_output_dir: Path = Path("outputs/research")
+    research_export_batch_days: int = 20
     initial_backfill_date: date = DEFAULT_START_DATE
     final_backfill_date: date | None = None
     request_timeout_seconds: float = 30.0

@@ -203,3 +203,5 @@ Top50/Top10 门控合同只见 `docs/platform-dataset-model-development-plan.md`
 活动库 `data/market.duckdb` 是项目内唯一数据库文件。成功备份后自动执行 7 份 daily、3 份 monthly 的保留策略；数据库备份放在项目外；模型运行、优化报告、预测和观察记录按配置保存于项目内 `outputs/`，不提交 Git。
 
 readiness 固定检查每个数据集最新的 `sync_run`；最新失败才阻断，无运行、空库和 schema 不匹配只给 warning。重建或恢复的历史分页失败若已完成安全 checkpoint、schema/WAL 校验，则保留临时主文件并输出 `resume_path`；配置、初始化、非法 schema 或无法安全 checkpoint 的失败清理临时主文件、`.wal` 和锁文件，并恢复旧活动库 sidecar。真实回补必须先备份现有库，再在临时库完成全量同步和只读结构校验；任何失败都保持旧库不变。离线验收使用 fake SDK 和临时 DuckDB，不能把离线测试描述成真实供应商成功。
+
+独立短持有事件研究提供 `research short-holding`：`research.short_holding` 保留日期对齐和基础价格统计，`research.rules` 实现三条固定规则及可复现随机参考，`research.execution` 计算复权后的理想化执行状态和收益，`research.reporting` 负责分组统计与按交易日配对区块区间，`research.workflow` 编排 CSV 输入、显式研究区间隔离及产物输出。`research.export/inputs` 经 repository 读取 raw 与最新分区观测，分批构建研究股票池、因子和行情；`research.artifacts/run` 保存冻结合同、输入身份及独立运行记录。`data.repository.get_partition_observations` 只读已有meta，不改变schema/checkpoint。`cli.research_workflows` 注册 `short-holding-export/evaluate` 及原CSV命令，`cli.presentation` 展示结果。输出仅限配置 `research_output_dir` 下的 `outputs/` 路径；不训练、不改模型指针、不接入 `run`。策略、资金、订单与组合回测仍暂缓。合同与实际验收见 [短持有研究开发记录](short-holding-research-development.md)。

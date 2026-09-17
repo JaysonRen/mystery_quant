@@ -122,6 +122,22 @@ def build_raw_tail_query(
     )
 
 
+def build_partition_observations_query(
+    schema: TableSchema, dataset: str, start_date: date, end_date: date
+) -> QuerySpec:
+    """Select the latest audit evidence per date, including failed observations."""
+    return QuerySpec(
+        sql=(
+            f"SELECT {_selected_columns(schema)} FROM {quote_table(schema.dataset)} "
+            "WHERE dataset = ? AND partition_date BETWEEN ? AND ? "
+            "QUALIFY ROW_NUMBER() OVER (PARTITION BY dataset, partition_date "
+            "ORDER BY observed_at DESC NULLS LAST, run_id DESC) = 1 "
+            "ORDER BY partition_date"
+        ),
+        parameters=(dataset, start_date, end_date),
+    )
+
+
 def _date_column(schema: TableSchema) -> str:
     if schema.date_index_column is None:
         raise ValueError(f"raw schema has no date column: dataset={schema.dataset}")

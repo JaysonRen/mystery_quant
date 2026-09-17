@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Mapping
 from datetime import date
+from pathlib import Path
 from typing import TextIO
 
 import typer
@@ -412,3 +413,11 @@ def echo_observation_result(operation: str, result: dict[str, object]) -> None:
         if name in result
     )
     typer.echo(f"model-observe-{operation} {fields}")
+
+
+def echo_research_result(output: Path | None = None, error: Exception | None = None) -> None:
+    """Display short-holding completion or a redacted failure type."""
+    if error is not None:
+        typer.echo(f"short-holding status=failed error_type={type(error).__name__}", err=True)
+        return
+    typer.echo(f"short-holding status=succeeded output={output}")

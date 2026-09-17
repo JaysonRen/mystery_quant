@@ -130,3 +130,35 @@ uv run --no-sync pytest
 ```
 
 测试使用合成数据、fake SDK 和临时文件，不代表真实供应商或盈利验证。纯文档修改检查 UTF-8 中文、链接、命令和源码一致性，不启动正式训练。未明确要求时不提交或推送 Git。
+
+## 短持有事件研究
+
+流程1—5已实现并完成小样本验收：新增 `research short-holding-export` 从 repository 分批导出冻结研究输入，`research short-holding-evaluate` 验证输入身份后写入独立运行目录。冻结股票池、阶段、门槛、验收证据和全历史长任务命令见 [短持有研究开发记录](docs/short-holding-research-development.md)。下述直接CSV命令仍保留用于自备输入。
+
+`research short-holding` 已实现独立 CSV 研究：T日收盘固定 Top10，前5为买入候选、后5为观察候选，分别统计且不替补。主期限为 T+1 开盘至 T+3 收盘，辅助期限为 T+2/T+4 收盘。三个期限独立报告，不事后选最佳期限。
+
+```powershell
+# 使用给定的时点有效评分
+uv run --no-sync mystery-quant research short-holding scores.csv prices.csv --score score
+# 使用三条固定规则与随机参考；periods.csv 必须是事先明确的研究区间
+uv run --no-sync mystery-quant research short-holding factors.csv prices.csv --rules --periods-csv periods.csv
+```
+
+输入合同：
+
+- 评分 CSV：`signal_date,ts_code,score`。`--rules` 改用 `turnover_rate_free,limit_up_count_10d`，分别降序排序及按当日平均秩百分位等权组合，另报告固定种子的随机参考；缺失因子排最后。同分按股票代码升序，不足十只保留实际数量。评分/因子必须在信号日收盘时已知。
+- 行情 CSV：`trade_date,ts_code,open,close,adj_factor,up_limit,down_limit,is_full_day_suspended`。日期支持 `YYYY-MM-DD` 与 `YYYYMMDD`，日期/股票键须唯一。价格和复权因子使用供应商同一口径；不自行把缺失复权因子填为1。
+- `is_full_day_suspended` 为 `true/false` 或 `1/0`，未知留空。只有确认事件源覆盖后才可填 false；没有停牌行不能直接当作无停牌，盘中停牌也不能等同全天停牌。缺少这些非键字段仍可运行，但相应收益保留未知。
+- 行情日期的全市场并集用作市场交易日轴，须覆盖信号日至最晚退出日。个股缺行情不顺延日期；整个市场缺一天无法从 CSV 自动识别。不要只提供入选股票自身的稀疏行情。
+- 可选区间 CSV：`period,start_date,end_date`，命名唯一、日期范围不重叠且首尾包含。三个期限共同按 T+4 退出日隔离跨界或出口未知事件，单独输出 `excluded.csv`。不提供时只作未划分样本的描述统计，不声称独立历史核验。repository导出入口已采用冻结历史池、阶段和继续门槛；当前只完成小样本验收，未运行全历史收益研究。
+
+执行与成本口径：
+
+- 买入全天停牌或开盘不低于涨停价，记为未买入；缺开盘、涨停价或全天停牌覆盖，记为执行未知。退出全天停牌或收盘不高于跌停价，记为受阻；不延期、不删除。
+- 可比价格比 `G = exit_close × exit_adj_factor / (buy_open × buy_adj_factor)`。`--cost-rate` 默认0.003，表示约30bp双边总摩擦；每边综合费用 `c=cost_rate/3`、滑点 `s=cost_rate/6`，收益为 `G×(1-s)×(1-c)/((1+s)×(1+c))-1`。
+- 固定报告约10bp、30bp默认基准、50bp摩擦，并报告买价高于开盘0.25%及0.5%的压力情景；若显式覆盖基准成本，则用该值替代基准情景。这些是研究假设，不代表实际税费。
+- 完成收益与受阻账面收益分开保存。胜率以完成事件为分母；同时报告将所有未完成推荐视为未命中的保守胜率、未完成数量、尾部损失和盈亏比。
+
+默认输出位于配置 `research_output_dir/short_holding/`，可用 `--output outputs/research/example` 指定：`selected.csv`、三个 `trades_*d.csv`、`summary.json`、`groups.csv`、`uncertainty.json`、`parameters.json`、`excluded.csv`。分组包含前5、后5、Top10、板块、年度、信号日及显式阶段；规则模式为主期限前5对随机参考提供固定种子、5交易日移动区块的双侧95%区间，不将股票事件当独立样本。没有足够配对日期时明确标记不足，不自动给出继续/晋级结论。重复运行替换同名报告。
+
+这是理想化单笔事件研究，非真实成交记录；人工买入/放弃及成交价应另行记录，不回写机械规则成绩。日线不能复原9:30—10:00路径，复权因子代理不等于现金分红账本，重叠持仓尚无资金与仓位合同，因此不输出组合净值、年化或组合回撤。现有 `evaluate_open_to_close` 仅保留为不含执行证据的基础价格函数，CLI 使用完整事件研究路径。

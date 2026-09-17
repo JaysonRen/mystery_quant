@@ -8,6 +8,7 @@ from typing import Protocol, cast
 import pandas as pd
 
 from mystery_quant.constants import (
+    DATASET_PARTITION_OBSERVATION_DATASET,
     RAW_DATASETS,
     STOCK_ADJ_FACTOR_DATASET,
     STOCK_BASIC_DATASET,
@@ -23,6 +24,7 @@ from mystery_quant.data.repository_queries import (
     build_date_bounds_query,
     build_distinct_dates_query,
     build_latest_date_query,
+    build_partition_observations_query,
     build_raw_range_query,
     build_raw_tail_query,
 )
@@ -195,6 +197,38 @@ class DuckDBRepository:
                 )
             snapshot_date = cast(date, row[0])
         return self.get_raw(STOCK_BASIC_DATASET, snapshot_date, snapshot_date)
+
+    def get_partition_observations(
+        self, dataset: str, start_date: date, end_date: date
+    ) -> pd.DataFrame:
+        """Read the latest per-date observation without inferring absence from rows.
+
+        Args:
+            dataset: Registered raw dataset whose partition audit is requested.
+            start_date: Inclusive first partition date.
+            end_date: Inclusive last partition date.
+
+        Returns:
+            Schema-ordered audit rows, one per observed date; no synthetic dates.
+            Failed observations supersede older successes for the same date.
+
+        Raises:
+            ValueError: The date range is reversed.
+            DataError: The dataset or read-only database query is invalid.
+        """
+        _validate_raw_dataset(dataset)
+        if start_date > end_date:
+            raise ValueError("start_date must not exceed end_date")
+        schema = get_table_schema(DATASET_PARTITION_OBSERVATION_DATASET)
+        if not self.storage.exists:
+            return pd.DataFrame(columns=list(schema.column_names))
+        query = build_partition_observations_query(schema, dataset, start_date, end_date)
+        with self.storage.connect(read_only=True) as connection:
+            try:
+                return connection.execute(query.sql, query.parameters).fetchdf()
+            except Exception as exc:
+                # 数据库驱动异常统一在数据层转为脱敏业务异常
+                raise DataError("repository partition observation query failed") from exc
 
     def get_stock_daily(
         self, start_date: date, end_date: date, ts_code: str | None = None

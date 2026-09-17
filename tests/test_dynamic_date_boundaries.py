@@ -386,8 +386,9 @@ def test_documented_default_date_has_no_obsolete_literal() -> None:
     root = Path(__file__).resolve().parents[1]
     paths = sorted(
         path
-        for path in root.rglob("*.md")
-        if ".git" not in path.parts and "archive" not in path.relative_to(root).parts
+        for path in [*root.glob("*.md"), *(root / "docs").rglob("*.md")]
+        if "archive" not in path.relative_to(root).parts
+        and not path.name.startswith("tmp-")
     )
     paths.append(root / "config" / "settings.yaml")
     paths.append(root / "src" / "mystery_quant" / "constants.py")

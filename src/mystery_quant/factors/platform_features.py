@@ -362,6 +362,34 @@ def _numeric(series: pd.Series) -> pd.Series:
     return pd.to_numeric(series, errors="coerce").replace([np.inf, -np.inf], np.nan)
 
 
+def calculate_close_sealed(close: pd.Series, up_limit: pd.Series) -> pd.Series:
+    """Compare valid closing and upper-limit quotes using the shared cents rule.
+
+    Args:
+        close: Closing prices aligned to up_limit.
+        up_limit: Upper-limit prices; missing quotes stay unknown.
+
+    Returns:
+        Float indicators 1/0/NaN aligned to the input index.
+    """
+    close, up_limit = _numeric(close), _numeric(up_limit)
+    valid = close.gt(0) & up_limit.gt(0)
+    return _binary_feature(_price_cents(close).eq(_price_cents(up_limit)), valid)
+
+
+def calculate_limit_up_count(frame: pd.DataFrame, window: int = 10) -> pd.Series:
+    """Sum the last complete window of close-sealed observations per security.
+
+    Args:
+        frame: Chronologically sorted rows with ts_code and is_close_sealed_1d.
+        window: Positive observation-window length; includes the current row.
+
+    Returns:
+        Rolling counts; insufficient or unknown observations remain NaN.
+    """
+    return _rolling(frame, "is_close_sealed_1d", window, "sum")
+
+
 def _price_cents(series: pd.Series) -> pd.Series:
     return prices_to_cents(series)
 

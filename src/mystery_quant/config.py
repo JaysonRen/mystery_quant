@@ -28,6 +28,29 @@ class _SwingModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class AdaptiveMemorySettings(BaseModel):
+    """Runtime-only memory bounds shared by P2 and model data loading."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reserve_mib: int = Field(default=512, ge=64)
+    target_fraction: float = Field(default=0.20, gt=0, le=1)
+    min_target_mib: int = Field(default=32, gt=0)
+    max_target_mib: int = Field(default=256, gt=0)
+    min_csv_rows: int = Field(default=2_048, gt=0)
+    max_csv_rows: int = Field(default=100_000, gt=0)
+    max_session_batch: int = Field(default=200, gt=0)
+
+    @model_validator(mode="after")
+    def validate_bounds(self) -> AdaptiveMemorySettings:
+        """Ensure memory target and CSV row bounds are ordered."""
+        if self.min_target_mib > self.max_target_mib:
+            raise ValueError("memory min_target_mib must not exceed max_target_mib")
+        if self.min_csv_rows > self.max_csv_rows:
+            raise ValueError("memory min_csv_rows must not exceed max_csv_rows")
+        return self
+
+
 class SwingUniverseSettings(_SwingModel):
     """Historical eligibility and liquidity settings for the swing universe."""
 
@@ -168,6 +191,7 @@ class Settings(BaseSettings):
     prediction_output_dir: Path = Path("outputs/predictions")
     research_output_dir: Path = Path("outputs/research")
     research_export_batch_days: int = 20
+    memory: AdaptiveMemorySettings = Field(default_factory=AdaptiveMemorySettings)
     swing: SwingSettings = Field(default_factory=SwingSettings)
     initial_backfill_date: date = DEFAULT_START_DATE
     final_backfill_date: date | None = None

@@ -107,6 +107,7 @@ def test_suspension_risk_and_evidence_states_are_explicit() -> None:
     assert opening_eligibility(make_open(risk_status="unclassified"), "buy").status == "unknown"
     assert opening_eligibility(make_open(evidence_status="missing"), "buy").status == "unknown"
     assert opening_eligibility(make_open(evidence_status="unclassified"), "buy").status == "unknown"
+    assert opening_eligibility(make_open(evidence_status="empty_confirmed"), "buy").allowed
 
 
 def test_exit_policy_and_next_session_follow_the_calendar() -> None:

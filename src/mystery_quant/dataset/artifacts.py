@@ -24,6 +24,7 @@ from mystery_quant.selection.dataset_contract import (
     LABEL_COLUMNS,
     SIGNAL_KEY_COLUMNS,
 )
+from mystery_quant.utils.adaptive_memory import AdaptiveChunkConfig, iter_csv_chunks
 
 _CSV_CHUNK_SIZE: Final[int] = 100_000
 _BOOLEAN_LABEL_COLUMNS: Final[frozenset[str]] = frozenset(
@@ -337,8 +338,12 @@ def _validate_csv(path: Path, columns: tuple[str, ...]) -> tuple[int, date | Non
     previous_key: tuple[date, str] | None = None
     daily_date: date | None = None
     try:
-        chunks = pd.read_csv(path, chunksize=_CSV_CHUNK_SIZE)
-        for chunk in chunks:
+        chunk_config = AdaptiveChunkConfig(
+            min_units=min(2_048, _CSV_CHUNK_SIZE),
+            max_units=_CSV_CHUNK_SIZE,
+            initial_units=_CSV_CHUNK_SIZE,
+        )
+        for chunk in iter_csv_chunks(path, config=chunk_config):
             if chunk.empty:
                 continue
             date_values = pd.to_datetime(chunk["signal_date"], errors="coerce")

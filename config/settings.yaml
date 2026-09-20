@@ -7,6 +7,14 @@ model_output_dir: outputs/models
 prediction_output_dir: outputs/predictions
 research_output_dir: outputs/research
 research_export_batch_days: 20
+memory:
+  reserve_mib: 512
+  target_fraction: 0.20
+  min_target_mib: 32
+  max_target_mib: 256
+  min_csv_rows: 2048
+  max_csv_rows: 100000
+  max_session_batch: 200
 initial_backfill_date: 2016-01-01
 # 留空时按北京时间 20 点数据可用规则解析 SSE 目标交易日
 final_backfill_date:

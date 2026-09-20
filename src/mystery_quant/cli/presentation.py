@@ -22,10 +22,12 @@ from mystery_quant.data.raw_sync import (
 )
 from mystery_quant.data.readiness import ReadinessReport
 from mystery_quant.data.rebuild import RawRebuildError, RawRebuildResult
+from mystery_quant.dataset.swing_workflow import SwingDatasetBuildResult
 from mystery_quant.dataset.workflow import DatasetBuildResult
 from mystery_quant.model.contract import ModelPredictionResult, ModelTrainResult
 from mystery_quant.model.data import ModelCacheResult
 from mystery_quant.platform_workflow import PlatformRunResult, PlatformWorkflowError
+from mystery_quant.selection.swing_workflow import SwingPredictionResult, SwingResearchResult
 
 
 def echo_progress(message: str) -> None:
@@ -421,3 +423,40 @@ def echo_research_result(output: Path | None = None, error: Exception | None = N
         typer.echo(f"short-holding status=failed error_type={type(error).__name__}", err=True)
         return
     typer.echo(f"short-holding status=succeeded output={output}")
+
+
+def echo_swing_build_result(result: SwingDatasetBuildResult) -> None:
+    """Print a stable short-swing dataset summary."""
+    completed = (
+        result.completed_signal_date.isoformat()
+        if result.completed_signal_date is not None
+        else "none"
+    )
+    typer.echo(
+        f"swing-build status=succeeded mode={result.mode} generation_id={result.generation_id} "
+        f"features_rows={result.features_rows} labels_rows={result.labels_rows} "
+        f"completed_signal_date={completed}"
+    )
+
+
+def echo_swing_prediction_result(result: SwingPredictionResult) -> None:
+    """Print a stable short-swing prediction summary."""
+    typer.echo(
+        f"swing-predict status={result.status} signal_date={result.signal_date.isoformat()} "
+        f"candidates={result.candidate_count} output={result.output_path} "
+        f"decision={result.decision_path}"
+    )
+
+
+def echo_swing_research_result(result: SwingResearchResult) -> None:
+    """Print a stable short-swing research summary."""
+    typer.echo(
+        f"swing-research status={result.status} experiment_id={result.experiment_id} "
+        f"trials={result.trial_count} candidates={result.candidate_count} "
+        f"output={result.output_path}"
+    )
+
+
+def echo_swing_failure(action: str, error: Exception) -> None:
+    """Print a redacted short-swing failure."""
+    typer.echo(f"swing-{action} status=failed error_type={type(error).__name__}", err=True)

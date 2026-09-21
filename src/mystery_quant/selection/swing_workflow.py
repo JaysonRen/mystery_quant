@@ -38,6 +38,11 @@ from mystery_quant.constants import (
 from mystery_quant.data.repository import DataRepository
 from mystery_quant.selection.dataset_contract import price_to_cents
 from mystery_quant.selection.swing_contract import swing_contract_hash
+from mystery_quant.selection.swing_reporting import (
+    AccountEvidence,
+    build_research_evaluation,
+    capture_account_evidence,
+)
 from mystery_quant.strategies.swing import (
     RANDOM_CONTROL_SELECTOR_ID,
     RULE_SELECTOR_ID,
@@ -208,6 +213,7 @@ class SwingResearchResult:
     output_path: Path
     trial_count: int
     candidate_count: int
+    decision: str
 
 
 def load_swing_dataset(settings: Settings) -> SwingDatasetSnapshot:
@@ -550,6 +556,10 @@ def run_swing_research(
         nav_rows: list[dict[str, object]] = []
         trade_rows: list[dict[str, object]] = []
         trial_metrics: dict[str, object] = {}
+        accounts: dict[str, AccountEvidence] = {}
+        stress_accounts: dict[int, dict[str, AccountEvidence]] = {
+            impact_bps: {} for impact_bps in settings.swing.cost.stress_impact_bps
+        }
         generated_at = datetime.now(UTC).isoformat()
         for trial_id, selector_id, trial_seed, frame in trial_frames:
             intents = _candidate_intents(frame, selector_id)
@@ -574,9 +584,22 @@ def run_swing_research(
                 limits=limits,
                 fees=fees,
             )
+            accounts[trial_id] = capture_account_evidence(account)
+            stress_metrics: dict[str, object] = {}
+            for impact_bps, stress_trial_accounts in stress_accounts.items():
+                stress_account = run_account(
+                    research_calendar,
+                    intents,
+                    open_events,
+                    close_events,
+                    limits=limits,
+                    fees=_fee_schedule(settings, impact_bps=impact_bps),
+                )
+                stress_trial_accounts[trial_id] = capture_account_evidence(stress_account)
+                stress_metrics[str(impact_bps)] = account_metrics(stress_account).as_dict()
             report = build_account_report(account)
             metrics = account_metrics(account).as_dict()
-            trial_metrics[trial_id] = metrics
+            trial_metrics[trial_id] = {**metrics, "cost_stress": stress_metrics}
             for order_record in cast(list[dict[str, object]], report["orders"]):
                 order_rows.append({"trial_id": trial_id, **order_record})
             for fill_record in cast(list[dict[str, object]], report["fills"]):
@@ -595,6 +618,12 @@ def run_swing_research(
                     "reason": "rule_and_random_control_replay",
                 }
             )
+        evaluation = build_research_evaluation(
+            accounts,
+            stress_accounts,
+            settings.swing.research,
+            bootstrap_seed=settings.swing.model.seed,
+        )
         _write_csv(staging / "trial_registry.csv", pd.DataFrame(trial_rows), _TRIAL_COLUMNS)
         _write_csv(
             staging / "candidate_intents.csv",
@@ -620,6 +649,9 @@ def run_swing_research(
             "calendar_quality": "observed_calendar_only",
             "suite": suite,
             "model_status": "deferred_p3",
+            "research_decision": evaluation["decision"],
+            "research_decision_reasons": evaluation["reasons"],
+            "report_revision": "p2_acceptance_v1",
             "rule_selector_id": RULE_SELECTOR_ID,
             "random_control_selector_id": RANDOM_CONTROL_SELECTOR_ID,
             "random_control_seed_count": seed_count,
@@ -637,9 +669,10 @@ def run_swing_research(
                 "historical_strategy_selection_contamination": True,
                 "raw_point_in_time_versioning": "unavailable",
                 "trials": trial_metrics,
+                "evaluation": evaluation,
             },
         )
-        _write_audit(staging / "audit.md", manifest, trial_rows)
+        _write_audit(staging / "audit.md", manifest, trial_rows, evaluation)
         final_root.parent.mkdir(parents=True, exist_ok=True)
         os.replace(staging, final_root)
         _write_json_atomic(
@@ -649,6 +682,7 @@ def run_swing_research(
                 "experiment_id": experiment_id,
                 "contract_id": settings.swing.contract_id,
                 "contract_hash": snapshot.contract_hash,
+                "research_decision": evaluation["decision"],
                 "output_path": str(final_root.relative_to(snapshot.root)),
                 "manifest_path": str((final_root / "manifest.json").relative_to(snapshot.root)),
                 "published_at": datetime.now(UTC).isoformat(),
@@ -663,6 +697,7 @@ def run_swing_research(
         final_root,
         len(trial_rows),
         len(candidate_rows),
+        str(evaluation["decision"]),
     )
 
 
@@ -862,14 +897,14 @@ def _account_limits(settings: Settings) -> AccountLimits:
     )
 
 
-def _fee_schedule(settings: Settings) -> FeeSchedule:
+def _fee_schedule(settings: Settings, *, impact_bps: int | None = None) -> FeeSchedule:
     value = settings.swing.cost
     return FeeSchedule(
         commission_ppm=value.commission_ppm,
         minimum_commission_cents=value.minimum_commission_cents,
         transfer_ppm=value.transfer_ppm,
         sell_stamp_ppm=value.sell_stamp_ppm,
-        impact_bps=value.impact_bps,
+        impact_bps=value.impact_bps if impact_bps is None else impact_bps,
     )
 
 
@@ -988,14 +1023,25 @@ def _write_audit(
     path: Path,
     manifest: Mapping[str, object],
     trials: Sequence[Mapping[str, object]],
+    evaluation: Mapping[str, object],
 ) -> None:
+    rule = evaluation.get("rule")
+    rule_metrics = rule.get("metrics") if isinstance(rule, Mapping) else None
+    stress = evaluation.get("cost_stress")
+    stress_25 = stress.get("25") if isinstance(stress, Mapping) else None
+    stress_25_metrics = stress_25.get("rule_metrics") if isinstance(stress_25, Mapping) else None
     lines = [
         "# Swing P2 research audit",
         "",
         f"- status: {manifest['status']}",
+        f"- research_decision: {evaluation.get('decision')}",
+        f"- research_decision_reasons: {evaluation.get('reasons')}",
         f"- contract_hash: {manifest['contract_hash']}",
         f"- range: {manifest['start_date']} to {manifest['end_date']}",
         f"- trials: {len(trials)}",
+        f"- rule_completed_trade_count: {_nested_value(rule_metrics, 'closed_position_count')}",
+        f"- rule_total_return: {_nested_value(rule_metrics, 'total_return')}",
+        f"- stress_25bp_total_return: {_nested_value(stress_25_metrics, 'total_return')}",
         "- evaluation_kind: retrospective_rule_replay",
         "- model_status: deferred_p3",
         "- execution_mode: manual_review_only",
@@ -1004,6 +1050,12 @@ def _write_audit(
         "order instruction.",
     ]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _nested_value(value: object, key: str) -> object:
+    if isinstance(value, Mapping):
+        return value.get(key)
+    return None
 
 
 def _remove_directory(path: Path) -> None:

@@ -113,14 +113,21 @@ def test_swing_research_publishes_rule_and_fixed_random_trials(tmp_path: Path) -
     )
 
     assert result.status == "completed"
+    assert result.decision == "insufficient_evidence"
     assert result.trial_count == 3
     manifest = json.loads((result.output_path / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["model_status"] == "deferred_p3"
+    assert manifest["research_decision"] == "insufficient_evidence"
     assert manifest["random_control_seed_count"] == 2
+    metrics = json.loads((result.output_path / "metrics.json").read_text(encoding="utf-8"))
+    assert metrics["evaluation"]["decision"] == "insufficient_evidence"
+    assert "25" in metrics["evaluation"]["cost_stress"]
+    assert "40" in metrics["evaluation"]["comparisons"]["rule_vs_cash"]["bootstrap"]
     research_pointer = json.loads(
         (settings.swing.output_root / "research" / "current.json").read_text(encoding="utf-8")
     )
     assert research_pointer["experiment_id"] == result.experiment_id
+    assert research_pointer["research_decision"] == "insufficient_evidence"
     registry = pd.read_csv(result.output_path / "trial_registry.csv")
     assert registry["trial_id"].tolist() == ["rule", "random-000", "random-001"]
     assert (result.output_path / "candidate_intents.csv").exists()

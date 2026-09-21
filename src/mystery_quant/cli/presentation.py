@@ -453,7 +453,7 @@ def echo_swing_research_result(result: SwingResearchResult) -> None:
     typer.echo(
         f"swing-research status={result.status} experiment_id={result.experiment_id} "
         f"trials={result.trial_count} candidates={result.candidate_count} "
-        f"output={result.output_path}"
+        f"decision={result.decision} output={result.output_path}"
     )
 
 

@@ -4,7 +4,7 @@
 
 本项目是非商用个人 A 股量化研究平台。目标主流程按固定顺序执行：数据库拉取 -> CSV 数据集 -> 模型训练或预测 -> 交易策略 -> 回测。根级 `mystery-quant run` 是每日一次性入口，由外部任务计划触发；数据库、数据集和模型阶段已经接入。`short_swing_v1` 的 P2 规则数据集、规则研究和规则预测通过独立 `swing` 命令组运行，不改变旧 `run` 主线；日常 profile、模型和组合策略晋级仍暂缓。
 
-旧 `limit_up_v1`、`limit_up_v2` 和其审计研究链路已经归档并清场；当前独立冻结观察是第二阶段新增能力。历史结论保存在 `docs/archive/limit-up-experiment-history.md`；旧代码、CLI、专用文档和忽略产物不再属于架构。新 CSV 数据集和模型按 `docs/platform-dataset-model-development-plan.md` 提供并接入平台主线。
+旧 `limit_up_v1`、`limit_up_v2` 和其审计研究链路已经归档并清场；当前独立冻结观察是第二阶段新增能力。历史结论保存在 `docs/archive/` 下的对应归档文档；`short_swing_v1` 规则基线的首次全历史研究拒绝记录在 `docs/archive/short-swing-rule-research-rejection-20260921.md`。旧代码、CLI、专用文档和忽略产物不再属于架构。新 CSV 数据集和模型按 `docs/platform-dataset-model-development-plan.md` 提供并接入平台主线。
 
 数据库不保存 core 业务表、申万分类、指数权重、公共备用源、字段修复结果或过滤证据。raw 数据允许空行、空字段和空分区；数据层不以业务完整性推断供应商成功，也不因空数据让同步停在一个日期或接口上循环。
 
@@ -86,7 +86,8 @@ mystery_quant/
     ├── model-correctness-observation-acceptance.md
     ├── lightgbm_limit_up_optimization.md
     ├── archive/limit-up-experiment-history.md
-    └── archive/multi-factor-resonance-failure-lessons.md
+    ├── archive/multi-factor-resonance-failure-lessons.md
+    └── archive/short-swing-rule-research-rejection-20260921.md
 ```
 
 旧的 `core`、申万/指数、fallback、provenance、repair、coverage 和质量解决模块不属于当前支持的采集链路；证券宇宙过滤是 raw 写入边界的一部分，不恢复旧过滤证据或质量模块。`short_swing_v1` P2 通过独立 `swing` CLI 装配规则数据集、规则研究和规则预测；业务模块仍只经 repository 读取 raw，账户只接收 typed events，不访问 Tushare 或直接访问 DuckDB，也不通过根级 `run` 装配。无调用方的遗留实现应删除，不能继续被 CLI 注册。

@@ -31,6 +31,11 @@ from mystery_quant.model.evaluation import (
 from mystery_quant.model.evidence import file_sha256, source_evidence
 from mystery_quant.model.workflow import ModelWorkflowError, validate_prediction_contract
 from mystery_quant.selection.dataset_contract import FEATURE_COLUMNS, LABEL_COLUMNS
+from mystery_quant.utils.adaptive_memory import (
+    AdaptiveChunkConfig,
+    iter_csv_chunks,
+    read_csv_adaptive,
+)
 
 OBSERVATION_REVISION = 1
 METHODS = ("model", "days_since_limit_up", "turnover_rate_free")
@@ -150,7 +155,15 @@ class ModelObservationWorkflow:
                 return self._event(root, "skipped", "observation_window_closed", today)
             metadata = _read_object(root / "model_metadata.json")
             validate_prediction_contract(metadata, snapshot.state)
-            daily = pd.read_csv(self.dataset_paths.daily, dtype={"ts_code": "string"})
+            daily = read_csv_adaptive(
+                self.dataset_paths.daily,
+                dtype={"ts_code": "string"},
+                config=AdaptiveChunkConfig(
+                    min_units=2_048,
+                    max_units=100_000,
+                    initial_units=100_000,
+                ),
+            )
             if daily.empty:
                 return self._event(root, "skipped", "empty_daily", today)
             dates = pd.to_datetime(daily["signal_date"], errors="raise").dt.date
@@ -239,7 +252,15 @@ class ModelObservationWorkflow:
                 raise ModelWorkflowError("capture timing metadata is invalid")
             if capture["universe_sha256"] != file_sha256(folder / "universe.csv"):
                 raise ModelWorkflowError("captured universe fingerprint mismatch")
-            frame = pd.read_csv(folder / "universe.csv", dtype={"ts_code": "string"})
+            frame = read_csv_adaptive(
+                folder / "universe.csv",
+                dtype={"ts_code": "string"},
+                config=AdaptiveChunkConfig(
+                    min_units=2_048,
+                    max_units=100_000,
+                    initial_units=100_000,
+                ),
+            )
             joined = frame.merge(
                 labels, on=["signal_date", "ts_code"], how="left", validate="one_to_one"
             )
@@ -383,8 +404,15 @@ def _read_window_labels(history: Path, window: list[str]) -> pd.DataFrame:
     if not window:
         return pd.DataFrame(columns=columns)
     selected: list[pd.DataFrame] = []
-    for chunk in pd.read_csv(
-        history, usecols=columns, dtype={"ts_code": "string"}, chunksize=100_000
+    for chunk in iter_csv_chunks(
+        history,
+        usecols=columns,
+        dtype={"ts_code": "string"},
+        config=AdaptiveChunkConfig(
+            min_units=2_048,
+            max_units=100_000,
+            initial_units=100_000,
+        ),
     ):
         dates = chunk["signal_date"].astype(str)
         if dates.gt(window[-1]).all():

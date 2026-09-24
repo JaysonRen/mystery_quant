@@ -69,6 +69,7 @@ from mystery_quant.selection.dataset_contract import (
     FEATURE_COLUMNS,
     LABEL_GAIN,
 )
+from mystery_quant.utils.adaptive_memory import AdaptiveChunkConfig, read_csv_adaptive
 
 _PREDICTION_COLUMNS = (
     "signal_date",
@@ -521,7 +522,14 @@ class LimitUpModelPredictor:
         snapshot = DatasetArtifactStore(self.dataset_paths).validate_fast()
         current = ModelArtifactStore(self.model_paths).load_current()
         _validate_prediction_contract(current.metadata, snapshot.state)
-        daily = pd.read_csv(self.dataset_paths.daily)
+        daily = read_csv_adaptive(
+            self.dataset_paths.daily,
+            config=AdaptiveChunkConfig(
+                min_units=2_048,
+                max_units=100_000,
+                initial_units=100_000,
+            ),
+        )
         if daily.empty:
             raise ModelWorkflowError("daily dataset contains no candidates")
         signal_dates = pd.to_datetime(daily["signal_date"], errors="raise").dt.date.unique()

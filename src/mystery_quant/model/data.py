@@ -21,6 +21,11 @@ from mystery_quant.model.contract import (
     feature_contract_fingerprint,
 )
 from mystery_quant.selection.dataset_contract import FEATURE_COLUMNS, LABEL_COLUMNS
+from mystery_quant.utils.adaptive_memory import (
+    AdaptiveChunkConfig,
+    iter_csv_chunks,
+    read_csv_adaptive,
+)
 
 _CHUNK_SIZE: Final[int] = 100_000
 CACHE_FORMAT_REVISION: Final[int] = 2
@@ -52,7 +57,10 @@ class PreparedModelData:
 
     def read_validation_rows(self) -> pd.DataFrame:
         """Read the bounded 60-day validation frame."""
-        return pd.read_csv(self.validation_rows_path)
+        return read_csv_adaptive(
+            self.validation_rows_path,
+            config=_csv_chunk_config(),
+        )
 
 
 @dataclass(frozen=True)
@@ -388,10 +396,10 @@ def _prepare_fold_validation_rows(
     wrote_header = dict.fromkeys(expected, False)
     row_counts = dict.fromkeys(expected, 0)
     try:
-        for chunk in pd.read_csv(
+        for chunk in iter_csv_chunks(
             history_path,
-            usecols=list(_VALIDATION_COLUMNS),
-            chunksize=_CHUNK_SIZE,
+            usecols=_VALIDATION_COLUMNS,
+            config=_csv_chunk_config(),
         ):
             date_text = chunk["signal_date"].astype("string")
             for fold_id in expected:
@@ -456,7 +464,11 @@ def _write_cache(
 
     scanned_rows = 0
     stop_text = stop_after_date.isoformat() if stop_after_date is not None else None
-    for chunk in pd.read_csv(history_path, usecols=list(_VALIDATION_COLUMNS), chunksize=chunk_size):
+    for chunk in iter_csv_chunks(
+        history_path,
+        usecols=_VALIDATION_COLUMNS,
+        config=_csv_chunk_config(chunk_size),
+    ):
         date_text = chunk["signal_date"].astype("string")
         if stop_text is not None and bool(date_text.gt(stop_text).all()):
             break
@@ -519,6 +531,16 @@ def _add_group_counts(counts: dict[date, int], frame: pd.DataFrame) -> None:
     observed = pd.to_datetime(frame["signal_date"], errors="raise").dt.date.value_counts()
     for value, count in observed.items():
         counts[cast(date, value)] += int(count)
+
+
+def _csv_chunk_config(max_rows: int = _CHUNK_SIZE) -> AdaptiveChunkConfig:
+    """Build a CSV policy whose upper bound preserves the public API."""
+    bounded_max = max(1, max_rows)
+    return AdaptiveChunkConfig(
+        min_units=min(2_048, bounded_max),
+        max_units=bounded_max,
+        initial_units=min(_CHUNK_SIZE, bounded_max),
+    )
 
 
 def _usable_dates(state: Mapping[str, object]) -> tuple[date, ...]:

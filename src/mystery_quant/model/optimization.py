@@ -14,6 +14,7 @@ from mystery_quant.model.contract import ModelRecipe, stage_one_recipes, stage_t
 from mystery_quant.model.data import TemporalFold
 from mystery_quant.model.evaluation import evaluate_rankings, paired_bootstrap_lower_bound
 from mystery_quant.selection.dataset_contract import FEATURE_COLUMNS
+from mystery_quant.utils.adaptive_memory import AdaptiveChunkConfig, read_csv_adaptive
 
 _PRIMARY_METRIC = "opening_gate_precision_at_10"
 _TIE_BREAK_METRICS = ("precision_at_10", "top50_recall", "ndcg_at_50")
@@ -205,7 +206,14 @@ class TemporalModelOptimizer:
                     f"model-optimize-fold-prepare stage={stage} fold={fold.fold_id} "
                     f"rows={rows} elapsed_seconds={prepare_elapsed:.3f}"
                 )
-                frame = pd.read_csv(fold.validation_rows_path)
+                frame = read_csv_adaptive(
+                    fold.validation_rows_path,
+                    config=AdaptiveChunkConfig(
+                        min_units=2_048,
+                        max_units=100_000,
+                        initial_units=100_000,
+                    ),
+                )
                 for recipe_offset, recipe in enumerate(recipes):
                     recipe_index = start_index + recipe_offset
                     self.progress_callback(

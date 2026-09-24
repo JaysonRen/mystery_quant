@@ -20,6 +20,7 @@ from mystery_quant.reso_strategies.workflow import (
     run_price_structure_scan,
     run_signal_day_scan,
     run_v2_legacy_scan,
+    run_v3_compatibility_scan,
 )
 
 
@@ -133,6 +134,22 @@ def register_reso_commands(reso_app: typer.Typer) -> None:
         typer.echo(f"reso v2-legacy status=succeeded output={path}")
         if notify:
             _send_report(path, signal_date, settings.dingtalk_webhook, settings.dingtalk_secret)
+
+    @reso_app.command("v3-compat")
+    def scan_v3_compat(asof: str = typer.Option(..., "--asof")) -> None:
+        """Map archived V3 codes to point-in-time research signals."""
+        try:
+            signal_date = date.fromisoformat(asof)
+            settings = get_settings()
+            path = run_v3_compatibility_scan(
+                DuckDBRepository(DuckDBStorage.from_settings(settings)),
+                signal_date,
+                settings.research_output_dir / "reso_strategies",
+            )
+        except (DataError, OSError, ValueError) as exc:
+            typer.echo(f"reso v3-compat status=failed error_type={type(exc).__name__}", err=True)
+            raise typer.Exit(code=1) from exc
+        typer.echo(f"reso v3-compat status=succeeded output={path}")
 
 
 def _send_report(path: Path, signal_date: date, webhook: str | None, secret: str | None) -> None:

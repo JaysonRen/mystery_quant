@@ -6,7 +6,7 @@ from datetime import date, timedelta
 
 import pandas as pd
 
-from mystery_quant.reso_strategies.watch_patterns import scan_watch_patterns
+from mystery_quant.reso_strategies.watch_patterns import confirm_squeeze, scan_watch_patterns
 
 
 def _sample(kind: str) -> tuple[pd.DataFrame, pd.DataFrame, tuple[date, ...]]:
@@ -71,3 +71,26 @@ def test_s5_is_signal_day_repair_only() -> None:
     assert result["state"].tolist() == ["watch"]
     limits.loc[0, "down_limit"] = daily["close"].iloc[-1]
     assert scan_watch_patterns(daily, limits, dates, dates[-1]).empty
+
+
+def test_s4_requires_next_session_close_and_volume_confirmation() -> None:
+    daily, limits, dates = _sample("s4")
+    watch = scan_watch_patterns(daily, limits, dates, dates[-1])
+    next_date = dates[-1] + timedelta(days=1)
+    next_bar = daily.iloc[[-1]].copy()
+    next_bar["trade_date"] = next_date
+    next_bar["pre_close"] = 20.05
+    next_bar["open"] = 20.2
+    next_bar["high"] = 20.7
+    next_bar["low"] = 20.1
+    next_bar["close"] = 20.5
+    next_bar["amount"] = 65000
+    extended = pd.concat([daily, next_bar], ignore_index=True)
+    confirmed = confirm_squeeze(watch, extended, (*dates, next_date), next_date)
+    assert confirmed["event"].tolist() == ["squeeze_confirmed"]
+    assert confirmed["trade_date"].tolist() == [next_date]
+    assert confirmed["signal_close"].tolist() == [20.5]
+    next_bar["amount"] = 20000
+    assert confirm_squeeze(
+        watch, pd.concat([daily, next_bar], ignore_index=True), (*dates, next_date), next_date
+    ).empty

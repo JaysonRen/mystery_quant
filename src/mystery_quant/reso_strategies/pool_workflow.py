@@ -23,7 +23,7 @@ from mystery_quant.reso_strategies.price_structure import scan_price_structures
 from mystery_quant.reso_strategies.regime import classify_market
 from mystery_quant.reso_strategies.research_plan import build_research_plan
 from mystery_quant.reso_strategies.signal_day import scan_signal_day
-from mystery_quant.reso_strategies.watch_patterns import scan_watch_patterns
+from mystery_quant.reso_strategies.watch_patterns import confirm_squeeze, scan_watch_patterns
 
 
 def run_candidate_pool(repository: DataRepository, as_of: date, output_root: Path) -> Path:
@@ -74,7 +74,15 @@ def run_candidate_pool(repository: DataRepository, as_of: date, output_root: Pat
     signal_day = scan_signal_day(daily, sessions, as_of, excluded)
     leader = scan_leader_wave(daily, limits, sessions, as_of, excluded)
     watch = scan_watch_patterns(daily, limits, sessions, as_of, excluded)
-    review, selected = consolidate_candidates((price, b1, signal_day, leader, watch), as_of, regime)
+    previous_watch = (
+        scan_watch_patterns(daily, limits, sessions[:-1], sessions[-2], excluded)
+        if len(sessions) >= 122
+        else pd.DataFrame()
+    )
+    squeeze_confirmed = confirm_squeeze(previous_watch, daily, sessions, as_of, excluded)
+    review, selected = consolidate_candidates(
+        (price, b1, signal_day, leader, watch, squeeze_confirmed), as_of, regime
+    )
     plan = build_research_plan(selected)
     output_root.mkdir(parents=True, exist_ok=True)
     destination = output_root / f"candidate_pool_{as_of.isoformat()}.json"

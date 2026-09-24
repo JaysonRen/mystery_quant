@@ -182,3 +182,62 @@ def scan_watch_patterns(
         .sort_values(["strategy", "score", "ts_code"], ascending=[True, False, True])
         .reset_index(drop=True)
     )
+
+
+def confirm_squeeze(
+    previous_watch: pd.DataFrame,
+    daily: pd.DataFrame,
+    sessions: tuple[date, ...],
+    as_of: date,
+    excluded_codes: set[str] | None = None,
+) -> pd.DataFrame:
+    """Confirm yesterday's frozen S4 box using only today's closing evidence.
+
+    Args:
+        previous_watch: S4 observations frozen at the preceding session close.
+        daily: Repository raw bars ending at ``as_of``.
+        sessions: Observed trading sessions ending at ``as_of``.
+        as_of: Confirmation session.
+        excluded_codes: Known unavailable symbols on the confirmation date.
+
+    Returns:
+        Confirmed S4 research signals dated on their actual confirmation day.
+    """
+    if previous_watch.empty or len(sessions) < 2 or sessions[-1] != as_of:
+        return pd.DataFrame(columns=RESULT_COLUMNS)
+    watch = previous_watch.loc[
+        previous_watch["strategy"].eq("S4_volatility_squeeze")
+        & pd.to_datetime(previous_watch["trade_date"]).dt.date.eq(sessions[-2])
+        & ~previous_watch["ts_code"].isin(excluded_codes or set())
+    ].copy()
+    if watch.empty:
+        return pd.DataFrame(columns=RESULT_COLUMNS)
+    bars = daily.loc[daily["ts_code"].isin(watch["ts_code"])].copy()
+    bars["trade_date"] = pd.to_datetime(bars["trade_date"]).dt.date
+    bars = bars.sort_values(["ts_code", "trade_date"])
+    bars["amount"] = pd.to_numeric(bars["amount"], errors="coerce")
+    bars["close"] = pd.to_numeric(bars["close"], errors="coerce")
+    group = bars.groupby("ts_code", sort=False)
+    bars["prior_amount20"] = group["amount"].transform(
+        lambda values: values.shift().rolling(20).median()
+    )
+    bars["ma20"] = group["close"].transform(lambda values: values.rolling(20).mean())
+    today = bars.loc[bars["trade_date"].eq(as_of)].drop_duplicates("ts_code")
+    confirmed = watch.merge(
+        today[["ts_code", "close", "amount", "vol", "prior_amount20", "ma20"]],
+        on="ts_code",
+        how="inner",
+    )
+    for column in ("frozen_box_high", "vol"):
+        confirmed[column] = pd.to_numeric(confirmed[column], errors="coerce")
+    confirmed = confirmed.loc[
+        confirmed["close"].gt(confirmed["frozen_box_high"])
+        & confirmed["close"].gt(confirmed["ma20"])
+        & confirmed["amount"].gt(confirmed["prior_amount20"])
+        & confirmed["vol"].gt(0)
+    ].copy()
+    confirmed["trade_date"] = as_of
+    confirmed["signal_close"] = confirmed["close"]
+    confirmed["event"] = "squeeze_confirmed"
+    confirmed["state"] = "research_candidate"
+    return confirmed.loc[:, list(RESULT_COLUMNS)].reset_index(drop=True)

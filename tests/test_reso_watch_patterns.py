@@ -57,6 +57,13 @@ def test_s4_requires_disjoint_contraction_and_freezes_pressure() -> None:
     assert scan_watch_patterns(daily, limits, dates, dates[-1]).empty
 
 
+def test_s4_uses_atr14_for_volatility_ceiling() -> None:
+    daily, limits, dates = _sample("s4")
+    daily.loc[daily.index[-14:-5], "high"] = daily.loc[daily.index[-14:-5], "close"] + 0.95
+    daily.loc[daily.index[-14:-5], "low"] = daily.loc[daily.index[-14:-5], "close"] - 0.95
+    assert scan_watch_patterns(daily, limits, dates, dates[-1]).empty
+
+
 def test_s5_is_signal_day_repair_only() -> None:
     daily, limits, dates = _sample("s5")
     result = scan_watch_patterns(daily, limits, dates, dates[-1])

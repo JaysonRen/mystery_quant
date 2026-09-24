@@ -119,6 +119,15 @@ def scan_b1_candidate(
     frame = frame.loc[frame["ts_code"].isin(complete[complete].index)].copy()
     if frame.empty:
         return pd.DataFrame(columns=columns)
+    group = frame.groupby("ts_code", sort=False)
+    rsv_range = group["high"].transform(lambda values: values.rolling(9).max()) - group[
+        "low"
+    ].transform(lambda values: values.rolling(9).min())
+    recent_rsv = frame["trade_date"].isin(sessions[-121:])
+    valid_rsv = rsv_range.loc[recent_rsv].gt(0).groupby(frame.loc[recent_rsv, "ts_code"]).all()
+    frame = frame.loc[frame["ts_code"].isin(valid_rsv[valid_rsv].index)].copy()
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
     frame = _with_indicators(frame)
     quantile = _j_quantile(frame, as_of)
     today = frame.loc[frame["trade_date"].eq(as_of)].copy()
@@ -189,7 +198,13 @@ def scan_b1_candidate(
         today.loc[bottom, "matched"] = today.loc[bottom, "matched"].map(
             lambda names: [*names, "B1_PANIC_REVERSAL_EXP"]
         )
-    today["state"] = "watch" if is_panic or regime == "unknown" else "actionable_after_confirmation"
+    today["state"] = np.where(
+        bottom & ~trend,
+        "watch",
+        "actionable_after_confirmation",
+    )
+    if is_panic or regime == "unknown":
+        today["state"] = "watch"
     today["inverse_j_quantile"] = -today["j_quantile"]
     today["inverse_hv20"] = -today["hv20"]
     today["inverse_support_distance"] = -today["support_distance"]

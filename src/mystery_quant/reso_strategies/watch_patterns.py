@@ -75,6 +75,7 @@ def scan_watch_patterns(
     frame["atr20_prev"] = tr.groupby(frame["ts_code"]).transform(
         lambda s: s.shift().rolling(20).mean()
     )
+    frame["atr14"] = tr.groupby(frame["ts_code"]).transform(lambda s: s.rolling(14).mean())
     frame["tr_recent5"] = frame.groupby("ts_code")["tr_pct"].transform(
         lambda s: s.rolling(5).mean()
     )
@@ -126,7 +127,7 @@ def scan_watch_patterns(
         & today["ma20_slope5"].ge(0)
         & today["close"].ge(today["ma60"] * 0.95)
         & today["upper_shadow"].le(0.45)
-        & (today["atr20_prev"] / today["close"]).le(0.06)
+        & (today["atr14"] / today["close"]).le(0.06)
     ].copy()
     s5 = today.loc[
         common

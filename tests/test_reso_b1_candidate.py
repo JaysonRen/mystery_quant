@@ -56,9 +56,16 @@ def test_b1_bottom_candidate_and_missing_history() -> None:
     result = scan_b1_candidate(daily, sessions, sessions[-1], "neutral", limit=limits.tail(1))
     assert result["strategy"].tolist() == ["B1_BOTTOM_REVERSAL"]
     assert result["score"].tolist() == [50.0]
-    assert result["state"].tolist() == ["actionable_after_confirmation"]
+    assert result["state"].tolist() == ["watch"]
     assert scan_b1_candidate(daily.drop(20), sessions, sessions[-1], "neutral").empty
     daily.loc[100, "pre_close"] = 15.0
+    assert scan_b1_candidate(daily, sessions, sessions[-1], "neutral").empty
+
+
+def test_b1_invalid_rsv_window_does_not_carry_an_old_j_value() -> None:
+    daily, sessions, _ = _sample_bars()
+    for index in range(100, 109):
+        daily.loc[index, ["open", "high", "low"]] = daily.loc[index, "close"]
     assert scan_b1_candidate(daily, sessions, sessions[-1], "neutral").empty
 
 

@@ -75,7 +75,9 @@ def test_compatibility_requires_distinct_observations_and_peer_coverage() -> Non
         "sector_resonance_breakout",
         "oversold_repair",
     }
-    assert "000004.SZ" not in report["ts_code"].tolist()
+    assert report.loc[report["ts_code"].eq("000004.SZ"), "source_event"].tolist() == [
+        "box_top_lurk"
+    ]
     assert (
         report.loc[
             report["legacy_strategy"].eq("sector_resonance_breakout"), "sector_breadth"

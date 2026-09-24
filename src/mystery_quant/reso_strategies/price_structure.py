@@ -20,6 +20,8 @@ def scan_price_structures(
     trading_dates: tuple[date, ...],
     signal_date: date,
     excluded_codes: set[str] | None = None,
+    *,
+    keep_overlaps: bool = False,
 ) -> pd.DataFrame:
     """Rank source V3 candidates within each strategy and ordinary rule group.
 
@@ -28,6 +30,7 @@ def scan_price_structures(
         trading_dates: Observed market sessions through the signal date.
         signal_date: Requested close-of-day signal date.
         excluded_codes: Known ST or suspended stocks on the signal date.
+        keep_overlaps: Keep separate strategy explanations for a portfolio scan.
 
     Returns:
         Research candidates with no inferred future price or execution status.
@@ -166,7 +169,7 @@ def scan_price_structures(
         {name: index for index, name in enumerate(STRATEGY_PRIORITY)}
     )
     result = result.sort_values(["priority", "score", "ts_code"], ascending=[True, False, True])
-    result = result.drop_duplicates("ts_code").sort_values(
-        ["score", "ts_code"], ascending=[False, True]
-    )
+    if not keep_overlaps:
+        result = result.drop_duplicates("ts_code")
+    result = result.sort_values(["score", "ts_code"], ascending=[False, True])
     return result.loc[:, list(RESULT_COLUMNS)].reset_index(drop=True)

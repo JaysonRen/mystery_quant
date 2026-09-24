@@ -43,7 +43,7 @@ def map_v3_compatibility(
     """
     mappings = []
     for frame, source_name, legacy_name, source_event in (
-        (leader_wave, "S3_leader_second_wave", "leader_second_wave", "breakout_confirm"),
+        (leader_wave, "S3_leader_second_wave", "leader_second_wave", None),
         (signal_day, "S2_strong_pullback", "strong_divergence_reflow", None),
         (b1, "B1_BOTTOM_REVERSAL", "oversold_repair", None),
     ):
@@ -53,11 +53,14 @@ def map_v3_compatibility(
         if source_event is not None:
             matched = matched.loc[matched["event"].eq(source_event)]
         if not matched.empty:
-            mapped = matched.loc[:, ["trade_date", "ts_code", "strategy", "score"]].rename(
+            selected_columns = ["trade_date", "ts_code", "strategy", "score"]
+            if source_name == "S3_leader_second_wave":
+                selected_columns.append("event")
+            mapped = matched.loc[:, selected_columns].rename(
                 columns={"strategy": "source_strategy"}
             )
             mapped["legacy_strategy"] = legacy_name
-            mapped["source_event"] = source_event
+            mapped["source_event"] = mapped.pop("event") if "event" in mapped else source_event
             mapped["state"] = "historical_compatibility_only"
             mapped["sector_breadth"] = None
             mappings.append(mapped)

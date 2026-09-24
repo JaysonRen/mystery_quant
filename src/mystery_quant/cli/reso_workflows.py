@@ -13,6 +13,7 @@ from mystery_quant.data.exceptions import DataError
 from mystery_quant.data.repository import DuckDBRepository
 from mystery_quant.data.storage import DuckDBStorage
 from mystery_quant.notify.dingtalk import send_markdown
+from mystery_quant.reso_strategies.pool_workflow import run_candidate_pool
 from mystery_quant.reso_strategies.workflow import (
     run_b1_candidate_scan,
     run_b1_legacy_scan,
@@ -151,15 +152,41 @@ def register_reso_commands(reso_app: typer.Typer) -> None:
             raise typer.Exit(code=1) from exc
         typer.echo(f"reso v3-compat status=succeeded output={path}")
 
+    @reso_app.command("pool")
+    def scan_pool(asof: str = typer.Option(..., "--asof"), notify: bool = False) -> None:
+        """Save a deduplicated research pool and next-open plan bounds."""
+        try:
+            signal_date = date.fromisoformat(asof)
+            settings = get_settings()
+            path = run_candidate_pool(
+                DuckDBRepository(DuckDBStorage.from_settings(settings)),
+                signal_date,
+                settings.research_output_dir / "reso_strategies",
+            )
+        except (DataError, OSError, ValueError) as exc:
+            typer.echo(f"reso pool status=failed error_type={type(exc).__name__}", err=True)
+            raise typer.Exit(code=1) from exc
+        typer.echo(f"reso pool status=succeeded output={path}")
+        if notify:
+            _send_report(path, signal_date, settings.dingtalk_webhook, settings.dingtalk_secret)
+
 
 def _send_report(path: Path, signal_date: date, webhook: str | None, secret: str | None) -> None:
     report = json.loads(path.read_text(encoding="utf-8"))
     candidates = report["candidates"]
-    rows = [
-        f"- {item['ts_code']} {item['strategy']} ({item['score']:.2f})" for item in candidates[:10]
-    ]
+    rows = []
+    for item in candidates[:10]:
+        group_score = item.get("group_rank", item["score"] / 100) * 100
+        rows.append(f"- {item['ts_code']} {item['strategy']} ({group_score:.2f})")
+    status = [f"状态: {report['status']}"] if "status" in report else []
     body = "\n".join(
-        [f"### {signal_date} 研究候选", "仅供人工复核", f"候选数: {len(candidates)}", *rows]
+        [
+            f"### {signal_date} 研究候选",
+            "仅供人工复核",
+            *status,
+            f"候选数: {len(candidates)}",
+            *rows,
+        ]
     )
     result = send_markdown(webhook, secret, f"{signal_date} 研究候选", body)
     typer.echo(f"dingtalk status={'sent' if result.sent else result.reason}")

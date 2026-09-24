@@ -82,3 +82,22 @@ def test_pool_does_not_fill_missing_quota_with_watch_signals() -> None:
     assert plan.empty
     empty, plan = consolidate_candidates((pd.DataFrame(),), as_of, "neutral")
     assert empty.empty and plan.empty
+
+
+def test_pool_ranks_scores_within_price_limit_rule_groups() -> None:
+    as_of = date(2026, 5, 5)
+    frame = pd.DataFrame(
+        {
+            "trade_date": [as_of] * 3,
+            "ts_code": ["000001.SZ", "000002.SZ", "300001.SZ"],
+            "strategy": ["trend_breakout"] * 3,
+            "score": [90, 70, 60],
+            "signal_close": [10, 10, 10],
+        }
+    )
+    groups = pd.Series(["10pct", "10pct", "20pct"], index=["000001.SZ", "000002.SZ", "300001.SZ"])
+    review, _ = consolidate_candidates((frame,), as_of, "neutral", groups)
+    ranks = review.set_index("ts_code")[["rule_group", "group_rank"]]
+    assert ranks.loc["000001.SZ"].tolist() == ["10pct", 1.0]
+    assert ranks.loc["000002.SZ"].tolist() == ["10pct", 0.0]
+    assert ranks.loc["300001.SZ"].tolist() == ["20pct", 0.5]

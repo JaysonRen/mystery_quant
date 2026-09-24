@@ -26,6 +26,7 @@ RESULT_COLUMNS = (
     "strategy",
     "event",
     "score",
+    "rule_group",
     "group_rank",
     "matched",
     "signal_close",
@@ -34,7 +35,10 @@ RESULT_COLUMNS = (
 
 
 def consolidate_candidates(
-    frames: tuple[pd.DataFrame, ...], as_of: date, regime: str
+    frames: tuple[pd.DataFrame, ...],
+    as_of: date,
+    regime: str,
+    rule_groups: pd.Series | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Select up to ten review rows and at most five distinct plan candidates.
 
@@ -42,6 +46,7 @@ def consolidate_candidates(
         frames: Independent strategy result frames from the same observed day.
         as_of: Exact signal-day close.
         regime: Unified market state reconstructed from raw data.
+        rule_groups: Signal-day price-limit group indexed by symbol.
 
     Returns:
         Review candidates and the smaller research plan subset, both deduplicated.
@@ -70,7 +75,12 @@ def consolidate_candidates(
     if combined.empty:
         empty = pd.DataFrame(columns=RESULT_COLUMNS)
         return empty, empty.copy()
-    group = combined.groupby(["strategy", "event"], sort=False)["score"]
+    combined["rule_group"] = (
+        combined["ts_code"].map(rule_groups).fillna("unknown")
+        if rule_groups is not None
+        else "unknown"
+    )
+    group = combined.groupby(["strategy", "event", "rule_group"], sort=False)["score"]
     sizes = group.transform("count")
     combined["group_rank"] = (group.rank(method="average") - 1) / (sizes - 1).where(sizes.gt(1), 1)
     combined.loc[sizes.eq(1), "group_rank"] = 0.5

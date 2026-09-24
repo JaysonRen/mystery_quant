@@ -26,6 +26,21 @@ from mystery_quant.reso_strategies.signal_day import scan_signal_day
 from mystery_quant.reso_strategies.watch_patterns import confirm_squeeze, scan_watch_patterns
 
 
+def _limit_rule_groups(today_limits: pd.DataFrame, daily: pd.DataFrame, as_of: date) -> pd.Series:
+    """Identify price-limit groups only when today's registered prices match a rule."""
+    today = daily.loc[pd.to_datetime(daily["trade_date"]).dt.date.eq(as_of)]
+    merged = today[["ts_code", "pre_close"]].merge(
+        today_limits[["ts_code", "up_limit"]], on="ts_code", how="left"
+    )
+    previous = pd.to_numeric(merged["pre_close"], errors="coerce")
+    upper = pd.to_numeric(merged["up_limit"], errors="coerce")
+    groups = pd.Series("unknown", index=merged.index)
+    for rate, name in ((0.05, "5pct"), (0.10, "10pct"), (0.20, "20pct"), (0.30, "30pct")):
+        matches = previous.gt(0) & (upper - previous * (1 + rate)).abs().le(0.011)
+        groups.loc[matches] = name
+    return pd.Series(groups.to_numpy(), index=merged["ts_code"])
+
+
 def run_candidate_pool(repository: DataRepository, as_of: date, output_root: Path) -> Path:
     """Save the source strategy families in a deduplicated research plan.
 
@@ -69,19 +84,29 @@ def run_candidate_pool(repository: DataRepository, as_of: date, output_root: Pat
         )
     regime = classify_market(daily, limits) if not basic.empty else "unknown"
     today_limits = limits.loc[pd.to_datetime(limits["trade_date"]).dt.date.eq(as_of)]
-    price = scan_price_structures(daily, sessions, as_of, excluded, keep_overlaps=True)
-    b1 = scan_b1_candidate(daily, sessions, as_of, regime, excluded, today_limits)
-    signal_day = scan_signal_day(daily, sessions, as_of, excluded)
-    leader = scan_leader_wave(daily, limits, sessions, as_of, excluded)
-    watch = scan_watch_patterns(daily, limits, sessions, as_of, excluded)
+    rule_groups = _limit_rule_groups(today_limits, daily, as_of) if not daily.empty else None
+    today = daily.loc[pd.to_datetime(daily["trade_date"]).dt.date.eq(as_of)].copy()
+    today["amount"] = pd.to_numeric(today["amount"], errors="coerce")
+    universe = set(
+        today.loc[today["amount"].gt(0)]
+        .sort_values(["amount", "ts_code"], ascending=[False, True])
+        .drop_duplicates("ts_code")
+        .head(1500)["ts_code"]
+    )
+    eligible = daily.loc[daily["ts_code"].isin(universe)]
+    price = scan_price_structures(eligible, sessions, as_of, excluded, keep_overlaps=True)
+    b1 = scan_b1_candidate(eligible, sessions, as_of, regime, excluded, today_limits)
+    signal_day = scan_signal_day(eligible, sessions, as_of, excluded)
+    leader = scan_leader_wave(eligible, limits, sessions, as_of, excluded)
+    watch = scan_watch_patterns(eligible, limits, sessions, as_of, excluded)
     previous_watch = (
-        scan_watch_patterns(daily, limits, sessions[:-1], sessions[-2], excluded)
+        scan_watch_patterns(eligible, limits, sessions[:-1], sessions[-2], excluded)
         if len(sessions) >= 122
         else pd.DataFrame()
     )
-    squeeze_confirmed = confirm_squeeze(previous_watch, daily, sessions, as_of, excluded)
+    squeeze_confirmed = confirm_squeeze(previous_watch, eligible, sessions, as_of, excluded)
     review, selected = consolidate_candidates(
-        (price, b1, signal_day, leader, watch, squeeze_confirmed), as_of, regime
+        (price, b1, signal_day, leader, watch, squeeze_confirmed), as_of, regime, rule_groups
     )
     plan = build_research_plan(selected)
     output_root.mkdir(parents=True, exist_ok=True)
@@ -102,6 +127,8 @@ def run_candidate_pool(repository: DataRepository, as_of: date, output_root: Pat
         "strategy_version": "reso_candidate_pool_p1",
         "source": "repository.raw.stock_daily+stock_limit+stock_basic",
         "market_regime": regime,
+        "universe": "signal_day_amount_top_1500",
+        "universe_size": len(universe),
         "status": status,
         "candidates": review.assign(trade_date=lambda data: data["trade_date"].astype(str)).to_dict(
             orient="records"

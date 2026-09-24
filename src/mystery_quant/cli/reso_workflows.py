@@ -23,6 +23,7 @@ from mystery_quant.reso_strategies.workflow import (
     run_v2_legacy_scan,
     run_v3_compatibility_scan,
 )
+from mystery_quant.selection.reso_replay import replay_candidate_pool
 
 
 def register_reso_commands(reso_app: typer.Typer) -> None:
@@ -169,6 +170,25 @@ def register_reso_commands(reso_app: typer.Typer) -> None:
         typer.echo(f"reso pool status=succeeded output={path}")
         if notify:
             _send_report(path, signal_date, settings.dingtalk_webhook, settings.dingtalk_secret)
+
+    @reso_app.command("replay")
+    def replay(
+        asof: str = typer.Option(..., "--asof"), through: str = typer.Option(..., "--through")
+    ) -> None:
+        """Replay a saved research plan using observed raw opening prices."""
+        try:
+            signal_date, end_date = date.fromisoformat(asof), date.fromisoformat(through)
+            settings = get_settings()
+            path = replay_candidate_pool(
+                DuckDBRepository(DuckDBStorage.from_settings(settings)),
+                signal_date,
+                end_date,
+                settings.research_output_dir / "reso_strategies",
+            )
+        except (DataError, OSError, ValueError, KeyError) as exc:
+            typer.echo(f"reso replay status=failed error_type={type(exc).__name__}", err=True)
+            raise typer.Exit(code=1) from exc
+        typer.echo(f"reso replay status=succeeded output={path}")
 
 
 def _send_report(path: Path, signal_date: date, webhook: str | None, secret: str | None) -> None:

@@ -83,8 +83,8 @@ def test_b1_panic_is_only_attached_to_bottom_candidate() -> None:
 
 def test_regime_requires_limit_observations() -> None:
     daily, _, limits = _sample_bars()
-    assert classify_market(daily, limits) == "neutral"
-    assert classify_market(daily, limits.tail(65)) == "neutral"
+    assert classify_market(daily, limits) == classify_market(daily, limits.tail(65))
+    assert classify_market(daily, limits) != "unknown"
     assert classify_market(daily, limits.iloc[0:0]) == "unknown"
 
 

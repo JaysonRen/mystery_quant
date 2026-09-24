@@ -18,13 +18,14 @@ def classify_market(daily: pd.DataFrame, limit: pd.DataFrame) -> str:
     """
     if daily.empty or limit.empty:
         return "unknown"
-    frame = daily.loc[:, ["ts_code", "trade_date", "close", "pct_chg", "amount"]].copy()
+    frame = daily.loc[:, ["ts_code", "trade_date", "close", "pct_chg", "amount", "vol"]].copy()
     frame["trade_date"] = pd.to_datetime(frame["trade_date"]).dt.date
     recent_dates = sorted(frame["trade_date"].dropna().unique())[-65:]
     frame = frame.loc[frame["trade_date"].isin(recent_dates)].copy()
     frame = frame.sort_values(["ts_code", "trade_date"])
-    for column in ("close", "pct_chg", "amount"):
+    for column in ("close", "pct_chg", "amount", "vol"):
         frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    frame = frame.loc[frame["vol"].gt(0) & frame["close"].gt(0) & frame["pct_chg"].notna()]
     group = frame.groupby("ts_code", sort=False)["close"]
     frame["ma20_prior"] = group.transform(lambda values: values.shift().rolling(20).mean())
     market = frame.groupby("trade_date").agg(
@@ -37,9 +38,7 @@ def classify_market(daily: pd.DataFrame, limit: pd.DataFrame) -> str:
     )
     above = frame.assign(above=frame["close"].gt(frame["ma20_prior"]))
     market["above20"] = above.groupby("trade_date")["above"].sum() / market["total"]
-    market["up_ratio"] = (market["up"] / (market["up"] + market["down"]).replace(0, np.nan)).fillna(
-        0.5
-    )
+    market["up_ratio"] = market["up"] / market["total"].replace(0, np.nan)
     market["amount_ratio"] = market["amount"] / market["amount"].rolling(20).mean()
     limits = limit.loc[:, ["ts_code", "trade_date", "up_limit", "down_limit"]].copy()
     limits["trade_date"] = pd.to_datetime(limits["trade_date"]).dt.date

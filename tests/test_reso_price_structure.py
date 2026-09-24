@@ -58,9 +58,9 @@ def test_workflow_reads_repository_and_keeps_zero_candidate_report(tmp_path: Pat
         def get_raw(
             self, dataset: str, _start: date, _end: date, ts_code: str | None = None
         ) -> pd.DataFrame:
-            if dataset == "stock_daily":
+            if dataset == "raw.stock_daily":
                 return daily
-            if dataset == "stock_st":
+            if dataset == "raw.stock_st":
                 return pd.DataFrame({"ts_code": ["000001.SZ"]})
             return pd.DataFrame(columns=["ts_code"])
 

@@ -1,6 +1,6 @@
 # mystery_quant
 
-非商用个人 A 股研究平台，使用 Tushare、DuckDB、CSV 和 LightGBM。数据库同步、数据集构建、模型训练与预测，以及独立冻结排序观察已经实现；`short_swing_v1` 的 P0/P1 基础和 P2 独立规则 build/research/predict 入口已实现，但模型、日常 profile、自动交易和通知业务仍暂缓。
+非商用个人 A 股研究平台，使用 Tushare、DuckDB、CSV 和 LightGBM。数据库同步、数据集构建、模型训练与预测，以及独立冻结排序观察已经实现；`short_swing_v1` 的 P0/P1 基础和 P2 独立规则 build/research/predict 入口已实现。后续 Round2 独立模型研究已有固定配方训练和校准记录，均未通过研究门槛；日常 profile 和自动交易仍暂缓。`reso` 研究模块提供显式钉钉通知，但不属于日常自动策略。结果与证据边界见[实验归档](docs/archive/experiment-consolidation-20260924.md)。
 
 ## 当前能力
 
@@ -20,6 +20,8 @@
 score 是当日截面排序分数，不是涨停概率。命中率、历史开盘过滤不等于成交或盈利证据；外层 60 日参与早停与研究观察，不是独立测试集。
 
 ## 安装与配置
+
+更换电脑前请先按[迁移清单](docs/portable-setup.md)处理未提交改动、活动库、凭据和被 Git 忽略的模型/研究产物；此前实验的失败结论及本机清理范围见[实验归档](docs/archive/experiment-consolidation-20260924.md)。
 
 需要 Python 3.11+ 和 uv。在项目根目录执行：
 
@@ -163,7 +165,7 @@ uv run --no-sync mystery-quant research short-holding factors.csv prices.csv --r
 - 行情 CSV：`trade_date,ts_code,open,close,adj_factor,up_limit,down_limit,is_full_day_suspended`。日期支持 `YYYY-MM-DD` 与 `YYYYMMDD`，日期/股票键须唯一。价格和复权因子使用供应商同一口径；不自行把缺失复权因子填为1。
 - `is_full_day_suspended` 为 `true/false` 或 `1/0`，未知留空。只有确认事件源覆盖后才可填 false；没有停牌行不能直接当作无停牌，盘中停牌也不能等同全天停牌。缺少这些非键字段仍可运行，但相应收益保留未知。
 - 行情日期的全市场并集用作市场交易日轴，须覆盖信号日至最晚退出日。个股缺行情不顺延日期；整个市场缺一天无法从 CSV 自动识别。不要只提供入选股票自身的稀疏行情。
-- 可选区间 CSV：`period,start_date,end_date`，命名唯一、日期范围不重叠且首尾包含。三个期限共同按 T+4 退出日隔离跨界或出口未知事件，单独输出 `excluded.csv`。不提供时只作未划分样本的描述统计，不声称独立历史核验。repository导出入口已采用冻结历史池、阶段和继续门槛；当前只完成小样本验收，未运行全历史收益研究。
+- 可选区间 CSV：`period,start_date,end_date`，命名唯一、日期范围不重叠且首尾包含。三个期限共同按 T+4 退出日隔离跨界或出口未知事件，单独输出 `excluded.csv`。不提供时只作未划分样本的描述统计，不声称独立历史核验。repository 导出入口已采用冻结历史池、阶段和继续门槛；本机另有 2026-09-15 历史事件评估，其最终段下界未达到继续条件，详见[实验归档](docs/archive/experiment-consolidation-20260924.md)。
 
 执行与成本口径：
 

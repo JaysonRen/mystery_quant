@@ -15,6 +15,7 @@ from mystery_quant.data.storage import DuckDBStorage
 from mystery_quant.notify.dingtalk import send_markdown
 from mystery_quant.reso_strategies.workflow import (
     run_b1_candidate_scan,
+    run_box_and_watch_scan,
     run_price_structure_scan,
     run_signal_day_scan,
 )
@@ -74,6 +75,24 @@ def register_reso_commands(reso_app: typer.Typer) -> None:
             typer.echo(f"reso signal-day status=failed error_type={type(exc).__name__}", err=True)
             raise typer.Exit(code=1) from exc
         typer.echo(f"reso signal-day status=succeeded output={path}")
+        if notify:
+            _send_report(path, signal_date, settings.dingtalk_webhook, settings.dingtalk_secret)
+
+    @reso_app.command("watch")
+    def scan_box_and_watch(asof: str = typer.Option(..., "--asof"), notify: bool = False) -> None:
+        """Scan S3 box modes and S4/S5 signal-day observations."""
+        try:
+            signal_date = date.fromisoformat(asof)
+            settings = get_settings()
+            path = run_box_and_watch_scan(
+                DuckDBRepository(DuckDBStorage.from_settings(settings)),
+                signal_date,
+                settings.research_output_dir / "reso_strategies",
+            )
+        except (DataError, OSError, ValueError) as exc:
+            typer.echo(f"reso watch status=failed error_type={type(exc).__name__}", err=True)
+            raise typer.Exit(code=1) from exc
+        typer.echo(f"reso watch status=succeeded output={path}")
         if notify:
             _send_report(path, signal_date, settings.dingtalk_webhook, settings.dingtalk_secret)
 

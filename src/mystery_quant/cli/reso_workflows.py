@@ -1,0 +1,59 @@
+"""Register independent reso strategy research commands."""
+
+from __future__ import annotations
+
+import json
+from datetime import date
+
+import typer
+
+from mystery_quant.config import get_settings
+from mystery_quant.data.exceptions import DataError
+from mystery_quant.data.repository import DuckDBRepository
+from mystery_quant.data.storage import DuckDBStorage
+from mystery_quant.notify.dingtalk import send_markdown
+from mystery_quant.reso_strategies.workflow import run_price_structure_scan
+
+
+def register_reso_commands(reso_app: typer.Typer) -> None:
+    """Register a read-only strategy scan outside the platform daily run."""
+
+    @reso_app.command("scan")
+    def scan(asof: str = typer.Option(..., "--asof"), notify: bool = False) -> None:
+        """Scan three reso V3 price-structure candidates for an observed session."""
+        try:
+            signal_date = date.fromisoformat(asof)
+            settings = get_settings()
+            path = run_price_structure_scan(
+                DuckDBRepository(DuckDBStorage.from_settings(settings)),
+                signal_date,
+                settings.research_output_dir / "reso_strategies",
+            )
+        except (DataError, OSError, ValueError) as exc:
+            typer.echo(f"reso scan status=failed error_type={type(exc).__name__}", err=True)
+            raise typer.Exit(code=1) from exc
+        typer.echo(f"reso scan status=succeeded output={path}")
+        if notify:
+            report = json.loads(path.read_text(encoding="utf-8"))
+            candidates = report["candidates"]
+            rows = [
+                f"- {item['ts_code']} {item['strategy']} ({item['score']:.2f})"
+                for item in candidates[:10]
+            ]
+            body = "\n".join(
+                [
+                    f"### {signal_date} 价格结构研究候选",
+                    "仅供人工复核",
+                    f"候选数: {len(candidates)}",
+                    *rows,
+                ]
+            )
+            result = send_markdown(
+                settings.dingtalk_webhook,
+                settings.dingtalk_secret,
+                f"{signal_date} 研究候选",
+                body,
+            )
+            typer.echo(f"dingtalk status={'sent' if result.sent else result.reason}")
+            if not result.sent:
+                raise typer.Exit(code=1)

@@ -160,6 +160,8 @@ DailyPlatformWorkflow
 
 `model.observation` 编排冻结模型、收盘捕获及后续标签评估，复用模型兼容检查和 evaluation 公共指标；`model.evidence` 记录限定范围的源码和文件指纹，不读取密钥或环境变量。`cli.model_observation` 注册独立 `model observe freeze/capture/evaluate`，结果仍由 presentation 展示。观察产物写入配置 `research_output_dir` 下的 `model_observations`，不更新模型指针，不接入平台每日流程，不构成策略或回测阶段。
 
+`reso_strategies.price_structure` 独立移植 `reso_quant` 的三条 V3 价格结构研究候选，`reso_strategies.workflow` 仅通过 `data.repository` 读取日线、ST 与停牌 raw 数据；`reso scan --asof` 把零候选或候选结果写入 `outputs/research/reso_strategies`。只有显式 `--notify` 才向 `notify.dingtalk` 传递前十条人工复核摘要；独立 `notify dingtalk` 可发送指定 Markdown 文本。两者不接入根级 `run`，不训练、回测、自动下单或证明策略有效；源项目 B1、S1-S7、账本及组合执行尚未移植。
+
 日期型接口按自然日执行。分页先用供应商原始页计算 offset、终止条件和重复页摘要，再按集中式代码规则过滤写入；原始有行但全部被过滤仍是 `rows_observed`。先前的空日期被标记为成功空响应；第一条非空观测作为有效起点，但不生成任何合成数据。checkpoint 按 `(dataset, scope='all')` 恢复：完成日期从下一日继续，中途失败从最后成功页游标继续，已完成日期不重复请求。成功分页立即写入；后续分页失败时保留已写分页，记录失败，达到重试上限后前进，不反复请求同一页。完整页继续请求；供应商忽略游标造成重复页时记录 `pagination_failure`。`stock_basic` 按 `L/D/P` 三段同步，使用 `<status>:<offset>` 游标并只在三段完成后写最终分区观测。每次供应商调用（包括空响应和重试）都执行请求间隔。`rebuild-raw` 默认把已校验备份复制到新临时库复用 checkpoint；若最新 `sync_run` 范围不覆盖本次请求则拒绝复用并要求 `--fresh`，只有显式 `--fresh` 才建立空库。
 
 当前请求失败的范围限于：供应商明确失败且重试耗尽、响应不是 DataFrame、分页协议无法继续。空响应、缺字段、部分行缺主键都不属于整段历史回补的阻断条件。认证或本地配置错误可以中止整次运行；其它单点失败不得卡住后续接口。

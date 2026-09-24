@@ -1,0 +1,235 @@
+"""Build the V3 narrow sidecar from an existing completed generation."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import time
+from collections import Counter
+from collections.abc import Iterator
+from pathlib import Path
+
+import pandas as pd
+
+from mystery_quant.factors.swing_v3_features import MODEL_COLUMNS, SOURCE_COLUMNS, V3RollingFeatures
+
+LABEL_COLUMNS = (
+    "signal_date",
+    "ts_code",
+    "entry_date",
+    "entry_status",
+    "entry_reason_code",
+    "entry_quantity",
+    "entry_price_cents",
+    "entry_total_cost_cents",
+    "fixed_h1_return",
+    "fixed_h1_status",
+    "fixed_h2_return",
+    "fixed_h2_status",
+    "fixed_h3_return",
+    "fixed_h3_status",
+    "source_snapshot_id",
+)
+SIDECAR_COLUMNS = (
+    "signal_date",
+    "ts_code",
+    *MODEL_COLUMNS,
+    "universe_status",
+    "feature_status",
+    "local_eligibility_reason",
+    "market_price_coverage",
+    "log_median_amount20",
+    "entry_date",
+    "planned_exit_date_h2",
+    "target_available_date_h2",
+    "entry_status",
+    "entry_reason_code",
+    "fixed_h2_status",
+    "target_net_h2_reference",
+    "fixed_h1_return",
+    "fixed_h1_status",
+    "fixed_h3_return",
+    "fixed_h3_status",
+    "entry_quantity",
+    "entry_total_cost_cents",
+    "reference_close_cents",
+    "source_snapshot_id",
+    "source_generation_id",
+    "data_quality_flags",
+)
+
+
+def _daily_groups(
+    path: Path, columns: tuple[str, ...], read_bytes: list[int], chunk_rows: int = 20_000
+) -> Iterator[tuple[str, pd.DataFrame]]:
+    """Preserve complete dates across physical CSV chunk boundaries."""
+    previous_key: tuple[str, str] | None = None
+    tail = pd.DataFrame(columns=list(columns))
+    with path.open("rb") as stream:
+        for chunk in pd.read_csv(stream, usecols=list(columns), dtype=str, chunksize=chunk_rows):
+            read_bytes[0] = stream.tell()
+            combined = pd.concat((tail, chunk), ignore_index=True)
+            last_day = str(combined["signal_date"].iloc[-1])
+            ready = combined.loc[combined["signal_date"] != last_day]
+            tail = combined.loc[combined["signal_date"] == last_day].copy()
+            for day, group in ready.groupby("signal_date", sort=False):
+                key = (str(day), str(group["ts_code"].iloc[0]))
+                if previous_key is not None and key <= previous_key:
+                    raise ValueError("source CSV natural keys are not strictly ordered")
+                codes = group["ts_code"]
+                if not codes.is_monotonic_increasing or codes.duplicated().any():
+                    raise ValueError("source CSV contains unordered or duplicate daily keys")
+                previous_key = (str(day), str(codes.iloc[-1]))
+                yield str(day), group
+    if not tail.empty:
+        day = str(tail["signal_date"].iloc[0])
+        if previous_key is not None and (day, str(tail["ts_code"].iloc[0])) <= previous_key:
+            raise ValueError("source CSV final day is unordered")
+        if not tail["ts_code"].is_monotonic_increasing or tail["ts_code"].duplicated().any():
+            raise ValueError("source CSV final day has unordered or duplicate keys")
+        yield day, tail
+
+
+def prepare_v3_sidecar(plan_file: Path, output_root: Path) -> Path:
+    """Build month shards with frozen market-day windows and own-horizon labels.
+
+    The original generation stays untouched. A failed build leaves only an
+    unpublished staging directory; previously published sidecars are immutable.
+    """
+    started = time.monotonic()
+    plan = json.loads(plan_file.read_text(encoding="utf-8"))
+    generation = Path(plan["generation_path"])
+    source_manifest = json.loads((generation / "manifest.json").read_text(encoding="utf-8"))
+    source = plan["identity"]["source"]
+    if (
+        source_manifest["generation_id"] != source["generation_id"]
+        or source_manifest["source_fingerprints"] != source["source_fingerprints"]
+    ):
+        raise ValueError("source generation identity changed")
+    calendar_file = generation / source_manifest["calendar_path"]
+    if hashlib.sha256(calendar_file.read_bytes()).hexdigest() != source["calendar_hash"]:
+        raise ValueError("source calendar changed")
+    calendar = pd.read_csv(calendar_file, usecols=["session_date"], dtype=str)[
+        "session_date"
+    ].tolist()
+    dates = {day: index for index, day in enumerate(calendar)}
+    start_index = max(0, plan["folds"][0]["fit"]["start_index"] - 25)
+    last_day = plan["identity"]["cutoff"]
+    sidecar_id = hashlib.sha256(json.dumps(plan["identity"], sort_keys=True).encode()).hexdigest()[
+        :24
+    ]
+    published = output_root / "sidecars" / sidecar_id
+    staging = published.with_name(f".{sidecar_id}.tmp")
+    if published.exists():
+        existing = json.loads((published / "manifest.json").read_text(encoding="utf-8"))
+        if existing.get("plan_id") != plan["plan_id"] or existing.get("status") != "completed":
+            raise ValueError("published sidecar has a different or incomplete identity")
+        for shard in existing["months"]:
+            path = published / shard["file"]
+            if hashlib.sha256(path.read_bytes()).hexdigest() != shard["sha256"]:
+                raise ValueError("published sidecar shard changed")
+        return published
+    if staging.exists():
+        raise ValueError("unpublished sidecar staging exists; inspect before retry")
+    staging.mkdir(parents=True)
+    feature_file = generation / source_manifest["features_path"]
+    label_file = generation / source_manifest["labels_path"]
+    feature_bytes, label_bytes = [0], [0]
+    features = _daily_groups(feature_file, SOURCE_COLUMNS, feature_bytes)
+    labels = _daily_groups(label_file, LABEL_COLUMNS, label_bytes)
+    transform = V3RollingFeatures()
+    source_rows = retained = 0
+    counts: Counter[str] = Counter()
+    month_rows: Counter[str] = Counter()
+    last_index = start_index - 1
+    last_source_index = -1
+    for (feature_day, feature_frame), (label_day, label_frame) in zip(
+        features, labels, strict=True
+    ):
+        if feature_day != label_day:
+            raise ValueError("feature and label daily keys differ")
+        if feature_day not in dates or dates[feature_day] <= last_source_index:
+            raise ValueError("source dates are not ordered on the generation calendar")
+        index = dates[feature_day]
+        last_source_index = index
+        if feature_day > last_day:
+            break
+        source_rows += len(feature_frame)
+        if index < start_index:
+            continue
+        for _ in range(last_index + 1, index):
+            transform.advance_empty_session()
+        last_index = index
+        if (
+            not feature_frame["ts_code"]
+            .reset_index(drop=True)
+            .equals(label_frame["ts_code"].reset_index(drop=True))
+        ):
+            raise ValueError("feature and label daily natural keys differ")
+        if label_frame["source_snapshot_id"].ne(source["source_snapshot_id"]).any():
+            raise ValueError("label source snapshot changed")
+        transformed = transform.transform(feature_frame)
+        result = transformed.merge(
+            label_frame.drop(columns="signal_date"), on="ts_code", validate="one_to_one", sort=False
+        )
+        exit_day = calendar[index + 3] if index + 3 < len(calendar) else None
+        result["planned_exit_date_h2"] = exit_day
+        result["target_available_date_h2"] = exit_day
+        result["target_net_h2_reference"] = pd.to_numeric(
+            result["fixed_h2_return"], errors="coerce"
+        ).where(
+            (result["entry_status"] == "entered")
+            & (result["fixed_h2_status"] == "complete")
+            & (exit_day is not None)
+        )
+        result["source_generation_id"] = source["generation_id"]
+        result["data_quality_flags"] = result["source_quality_flags"].fillna("")
+        month = feature_day[:7]
+        result.loc[:, list(SIDECAR_COLUMNS)].to_csv(
+            staging / f"{month}.csv",
+            index=False,
+            mode="a",
+            header=not (staging / f"{month}.csv").exists(),
+            lineterminator="\n",
+            float_format="%.12g",
+        )
+        month_rows[month] += len(result)
+        retained += len(result)
+        counts.update(
+            {str(key): int(value) for key, value in result["feature_status"].value_counts().items()}
+        )
+        size = sum(path.stat().st_size for path in staging.glob("*.csv"))
+        if size > plan["resource_budget"]["max_sidecar_gib"] * 1024**3:
+            raise ValueError("sidecar resource budget exceeded; staging preserved")
+    months = [
+        {
+            "file": f"{month}.csv",
+            "month": month,
+            "rows": rows,
+            "bytes": (staging / f"{month}.csv").stat().st_size,
+            "sha256": hashlib.sha256((staging / f"{month}.csv").read_bytes()).hexdigest(),
+        }
+        for month, rows in sorted(month_rows.items())
+    ]
+    pd.DataFrame(months).to_csv(staging / "month_index.csv", index=False)
+    metadata = {
+        "status": "completed",
+        "plan_id": plan["plan_id"],
+        "source_generation_id": source["generation_id"],
+        "months": months,
+        "rows_retained": retained,
+        "source_rows_seen": source_rows,
+        "rows_by_status": dict(counts),
+        "source_read_bytes": feature_bytes[0] + label_bytes[0],
+        "source_total_bytes_estimate": feature_file.stat().st_size + label_file.stat().st_size,
+        "source_full_scan_count": 1,
+        "sidecar_write_bytes": sum(
+            (staging / f"{month}.csv").stat().st_size for month in month_rows
+        ),
+        "wall_seconds": time.monotonic() - started,
+        "physical_layout_hash": hashlib.sha256(b"monthly-csv-12g-v1").hexdigest(),
+    }
+    (staging / "manifest.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+    os.replace(staging, published)
+    return published

@@ -24,6 +24,57 @@ backoff_base_seconds: 1
 backoff_max_seconds: 30
 request_interval_seconds: 0.5
 
+swing_v3:
+  enabled: false
+  contract_id: swing_economic_v3
+  output_root: outputs/short_swing/v3
+  reference_generation_id: 20260922T114859477316Z
+  cutoff: 2026-09-04
+  feature_revision: 1
+  target_revision: 1
+  policy_revision: 1
+  exit_mode: fixed_horizon
+  model:
+    recipe: daily_balanced_ridge_h2_v1
+    alpha: 0.01
+    fit_sessions: 756
+    calibration_a_sessions: 63
+    calibration_b_sessions: 126
+    evaluation_sessions: 126
+    evaluation_folds: 3
+    gap_sessions: 4
+    top_k: 5
+  universe:
+    board: main
+    minimum_price_cents: 300
+    minimum_observed_bars: 120
+    median_amount_20_yuan: 50000000
+    signal_amount_yuan: 20000000
+    distance_to_upper_min: 0.02
+    market_return_coverage_min: 0.95
+  exit:
+    maximum_planned_nights: 2
+  evidence:
+    calibration_min_entries: 100
+    calibration_min_entry_dates: 40
+    pilot_min_entries: 60
+    evaluation_min_entries: 200
+    drawdown_budget: 0.12
+    bootstrap_samples: 5000
+    bootstrap_block_sessions: 20
+    bootstrap_sensitivity_blocks: [10, 40]
+    bootstrap_seed: 20260924
+    one_sided_alpha: 0.05
+    forward_sessions: 120
+    forward_min_entries: 200
+  resources:
+    max_fit_count: 3
+    max_account_lineages: 11
+    max_memory_mib: 512
+    max_sidecar_gib: 2
+    run_remaining_folds_by_default: false
+    persist_control_full_orders: false
+
 swing:
   enabled: false
   selector: rule

@@ -195,6 +195,72 @@ class SwingSettings(_SwingModel):
     research: SwingResearchSettings = Field(default_factory=SwingResearchSettings)
 
 
+class SwingV3ModelSettings(_SwingModel):
+    """Fixed three-fold economic-model window and solver settings."""
+
+    recipe: Literal["daily_balanced_ridge_h2_v1"] = "daily_balanced_ridge_h2_v1"
+    alpha: float = Field(default=0.01, gt=0)
+    fit_sessions: int = Field(default=756, gt=0)
+    calibration_a_sessions: int = Field(default=63, gt=0)
+    calibration_b_sessions: int = Field(default=126, gt=0)
+    evaluation_sessions: int = Field(default=126, gt=0)
+    evaluation_folds: int = Field(default=3, gt=0)
+    gap_sessions: int = Field(default=4, gt=0)
+    top_k: int = Field(default=5, gt=0)
+
+
+class SwingV3EvidenceSettings(_SwingModel):
+    """Pre-registered gates and uncertainty assumptions for the V3 study."""
+
+    calibration_min_entries: int = 100
+    calibration_min_entry_dates: int = 40
+    pilot_min_entries: int = 60
+    evaluation_min_entries: int = 200
+    drawdown_budget: float = 0.12
+    bootstrap_samples: int = 5000
+    bootstrap_block_sessions: int = 20
+    bootstrap_sensitivity_blocks: tuple[int, int] = (10, 40)
+    bootstrap_seed: int = 20260924
+    one_sided_alpha: float = 0.05
+    forward_sessions: int = 120
+    forward_min_entries: int = 200
+
+
+class SwingV3Resources(_SwingModel):
+    """Physical budgets that do not change the economic plan identity."""
+
+    max_fit_count: int = 3
+    max_account_lineages: int = 11
+    max_memory_mib: int = 512
+    max_sidecar_gib: int = 2
+    run_remaining_folds_by_default: bool = False
+    persist_control_full_orders: bool = False
+
+
+class SwingV3Settings(_SwingModel):
+    """Independent disabled-by-default V3 study contract."""
+
+    enabled: bool = False
+    contract_id: Literal["swing_economic_v3"] = "swing_economic_v3"
+    output_root: Path = Path("outputs/short_swing/v3")
+    reference_generation_id: str = "20260922T114859477316Z"
+    cutoff: date = date(2026, 9, 4)
+    feature_revision: int = 1
+    target_revision: int = 1
+    policy_revision: int = 1
+    exit_mode: Literal["fixed_horizon"] = "fixed_horizon"
+    model: SwingV3ModelSettings = Field(default_factory=SwingV3ModelSettings)
+    universe: SwingUniverseSettings = Field(default_factory=SwingUniverseSettings)
+    entry: SwingEntrySettings = Field(default_factory=SwingEntrySettings)
+    exit: SwingExitSettings = Field(
+        default_factory=lambda: SwingExitSettings(maximum_planned_nights=2)
+    )
+    portfolio: SwingPortfolioSettings = Field(default_factory=SwingPortfolioSettings)
+    cost: SwingCostSettings = Field(default_factory=SwingCostSettings)
+    evidence: SwingV3EvidenceSettings = Field(default_factory=SwingV3EvidenceSettings)
+    resources: SwingV3Resources = Field(default_factory=SwingV3Resources)
+
+
 class Settings(BaseSettings):
     """Configure raw-data, dataset, model, and research paths."""
 
@@ -209,6 +275,7 @@ class Settings(BaseSettings):
     research_export_batch_days: int = 20
     memory: AdaptiveMemorySettings = Field(default_factory=AdaptiveMemorySettings)
     swing: SwingSettings = Field(default_factory=SwingSettings)
+    swing_v3: SwingV3Settings = Field(default_factory=SwingV3Settings)
     initial_backfill_date: date = DEFAULT_START_DATE
     final_backfill_date: date | None = None
     request_timeout_seconds: float = 30.0

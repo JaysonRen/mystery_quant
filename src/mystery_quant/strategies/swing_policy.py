@@ -79,6 +79,7 @@ class ExitPolicy:
     close_take_return: float = 0.04
     no_progress_after_one_night: float = 0.0
     maximum_planned_nights: int = 3
+    mode: Literal["close_threshold", "fixed_horizon"] = "close_threshold"
 
     def __post_init__(self) -> None:
         """Validate the configured close policy."""
@@ -93,6 +94,8 @@ class ExitPolicy:
             raise ValueError("exit stop must be below exit take")
         if type(self.maximum_planned_nights) is not int or self.maximum_planned_nights <= 0:
             raise ValueError("maximum_planned_nights must be positive")
+        if self.mode not in ("close_threshold", "fixed_horizon"):
+            raise ValueError("unsupported exit mode")
 
     @property
     def time_exit_age(self) -> int:
@@ -437,6 +440,8 @@ def close_exit_reason(
     if type(age_sessions) is not int or age_sessions < 0:
         raise ValueError("position age must be a non-negative integer")
     exit_policy = policy or ExitPolicy()
+    if exit_policy.mode == "fixed_horizon":
+        return "time_exit" if age_sessions >= exit_policy.time_exit_age else None
     if age_sessions >= exit_policy.time_exit_age:
         return "time_exit"
     if gross_return is None or not isfinite(gross_return):

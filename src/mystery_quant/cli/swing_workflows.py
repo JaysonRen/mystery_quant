@@ -16,6 +16,7 @@ from mystery_quant.cli.presentation import (
     echo_swing_prediction_result,
     echo_swing_research_result,
 )
+from mystery_quant.cli.swing_v3_workflows import register_swing_v3_commands
 from mystery_quant.config import Settings, get_settings
 from mystery_quant.constants import STOCK_DAILY_DATASET
 from mystery_quant.data.exceptions import DataError
@@ -40,6 +41,8 @@ from mystery_quant.selection.swing_workflow import (
 
 def register_swing_workflow_commands(swing_app: typer.Typer) -> None:
     """Register independent P2 commands without changing the root run workflow."""
+
+    register_swing_v3_commands(swing_app)
 
     @swing_app.command("build")
     def build_swing_command(

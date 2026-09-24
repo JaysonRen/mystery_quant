@@ -1,5 +1,7 @@
 # mystery_quant 当前架构
 
+`swing_economic_v3` 是独立于根级 `run` 的研究入口。`selection.swing_v3_contract` 冻结已有 generation 与市场日期；`research.swing_v3_evidence` 流式过滤已有规则试验并对账现金与费用，价格路径未核验时保留缺证状态；`factors.swing_v3_features` 和 `selection.swing_v3_workflow` 基于已有 CSV 构建窄月度侧表；`strategies.swing_policy.ExitPolicy` 增加显式 `fixed_horizon`，默认旧模式不变。派生产物限于 `outputs/short_swing/v3`，不改 raw schema、旧模型指针或已有研究合同。V3 首折训练与评价仍待实施。
+
 ## 1. 项目边界
 
 本项目是非商用个人 A 股量化研究平台。目标主流程按固定顺序执行：数据库拉取 -> CSV 数据集 -> 模型训练或预测 -> 交易策略 -> 回测。根级 `mystery-quant run` 是每日一次性入口，由外部任务计划触发；数据库、数据集和模型阶段已经接入。`short_swing_v1` 的 P2 规则数据集、规则研究和规则预测通过独立 `swing` 命令组运行，不改变旧 `run` 主线；日常 profile、模型和组合策略晋级仍暂缓。

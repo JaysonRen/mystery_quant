@@ -1,6 +1,6 @@
 # mystery_quant
 
-非商用个人 A 股研究平台，使用 Tushare、DuckDB、CSV 和 LightGBM。数据库同步、数据集构建、模型训练与预测，以及独立冻结排序观察已经实现；`short_swing_v1` 的 P0/P1 公共政策和 typed-event 账户基础已实现，但交易策略日常、组合研究和通知业务仍暂缓。
+非商用个人 A 股研究平台，使用 Tushare、DuckDB、CSV 和 LightGBM。数据库同步、数据集构建、模型训练与预测，以及独立冻结排序观察已经实现；`short_swing_v1` 的 P0/P1 基础和 P2 独立规则 build/research/predict 入口已实现，但模型、日常 profile、自动交易和通知业务仍暂缓。
 
 ## 当前能力
 
@@ -13,7 +13,7 @@
 | 受控优化 | 显式启动两阶段 12 配方、3 折、36 trials；严格训练折分箱 |
 | 输出 | 收盘 Top50 相对排序候选；历史开盘门控 Top10 用于离线评价 |
 | 前瞻观察 | 冻结模型与两条固定规则，捕获当日排名，后续匹配标签；不自动晋级 |
-| `short_swing_v1` P0/P1 | 合同身份、公共费用/开盘资格/退出政策、独立 typed-event 账户和内存报告；不接入 `run` |
+| `short_swing_v1` P2 | 规则数据集、规则选择、固定随机对照、独立研究和规则预测；不接入 `run` |
 
 截至 2026-09-11 文档核对，当前模型为 `20260911T053240446671Z-1203733a8c44`，已完成新训练语义的普通训练。数据集已增量更新；预测通过合同与历史前缀检查接受合法追加，不要求数据指纹永远与训练时相同。快照和指标集中记录在[模型验收与运行记录](docs/model-correctness-observation-acceptance.md)，后续以实际状态文件和运行元数据为准。
 
@@ -37,7 +37,7 @@ uv sync --extra dev
 | `model_output_dir` | `outputs/models` |
 | `prediction_output_dir` | `outputs/predictions` |
 | `research_output_dir` | `outputs/research` |
-| `swing.*` | `short_swing_v1` 的严格嵌套配置；默认关闭，P1 不注册 CLI 或日常 profile |
+| `swing.*` | `short_swing_v1` 的严格嵌套配置；默认关闭，仅供独立 P2 规则命令使用 |
 | `initial_backfill_date` / `final_backfill_date` | 2016-01-01 / 空值时自动解析目标日 |
 | `request_interval_seconds` | 0.5 秒；`stk_factor_pro` 实际不低于 2 秒 |
 | `request_timeout_seconds` / `max_retries` | 30 秒 / 3 |
@@ -76,6 +76,9 @@ uv run --no-sync mystery-quant run
 | `model train --progress` | 普通训练，成功更新指针；身份未变化时跳过 |
 | `model train --optimize --progress` | 36 次内层试验及必要外层比较；全部晋级门槛通过才更新指针 |
 | `model predict` | 加载兼容权重，原子写收盘 Top50 名单 |
+| `swing build --start-date <DATE> --end-date <DATE> [--fresh]` | 只读 raw，生成独立规则特征/标签 generation，失败保留旧指针 |
+| `swing research --start-date <DATE> --end-date <DATE> --suite core` | 运行规则和 200 个固定随机控制账户研究，不训练、不晋级 |
+| `swing predict --asof <DATE> --selector rule --mode research` | 从兼容 generation 生成历史规则候选；输出仅供人工复核 |
 
 缓存格式升级不要求 `dataset build --fresh`。研究拒绝是正常结果，不是要求立即重跑或放宽门槛。数据库操作的参数与恢复边界见[架构](docs/architecture.md)和[数据层验收](docs/data-layer-acceptance.md)。
 
@@ -102,7 +105,8 @@ outputs/
 │   ├── optimizations/<id>/report.json
 │   └── cache/<dataset_fingerprint>/   # 外层 v2 与 strict_folds_v1
 ├── predictions/limit_up/              # YYYYMMDD_watchlist.csv
-└── research/model_observations/<id>/  # 冻结副本、每日捕获、评估快照
+├── research/model_observations/<id>/  # 冻结副本、每日捕获、评估快照
+└── short_swing/                       # P2 generation、research 和 prediction 产物
 ```
 
 这些是本地产物，不提交 Git。P1 账户只返回内存结果，不新增输出目录；历史运行与当前模型可共存，不能从目录存在推断已晋级。
@@ -117,7 +121,7 @@ outputs/
 | [CPU 缓存实现](docs/platform-dataset-model-cpu-optimization-plan.md) | 当前缓存、旧方案替代关系、性能证据边界 |
 | [模型验收与运行记录](docs/model-correctness-observation-acceptance.md) | 正确性矩阵、运行快照、人工长任务和观察 |
 | [数据层验收](docs/data-layer-acceptance.md) | raw-only 回归与人工数据库验收 |
-| [short_swing_v1 开发合同](docs/mystery_quant_02_development_contract.md) | P0/P1 边界、政策、账户和后续阶段定义 |
+| [short_swing_v1 开发合同](docs/mystery_quant_02_development_contract.md) | P0/P1 基础、P2 规则入口边界、政策和后续阶段定义 |
 | [revision 4 优化背景](docs/lightgbm_limit_up_optimization.md) | 标签对齐背景，不另立开发合同 |
 | [旧涨停实验](docs/archive/limit-up-experiment-history.md) / [共振策略失败](docs/archive/multi-factor-resonance-failure-lessons.md) | 历史归档，旧入口不恢复 |
 | [9 月 9 日审计](docs/tmp-dataset-model-audit-20260909.md) / [9 月 11 日复盘](docs/tmp-optimization-review-20260911.md) | 临时研究快照，不替代当前状态 |
@@ -134,11 +138,11 @@ uv run --no-sync pytest
 
 测试使用合成数据、fake SDK 和临时文件，不代表真实供应商或盈利验证。纯文档修改检查 UTF-8 中文、链接、命令和源码一致性，不启动正式训练。未明确要求时不提交或推送 Git。
 
-## short_swing_v1 P0/P1 基础
+## short_swing_v1 P2 规则入口
 
-P0/P1 只实现 `selection.swing_contract`、`strategies.swing_policy` 和 `backtest` 的独立基础：固定合同 hash、严格嵌套配置、分区观测只读接口、分币费用、开盘资格、退出预约、订单/现金/NAV 账户以及复权因子经济价值代理。账户接收调用方已经准备好的完整交易日历和 typed events，不直接访问 Tushare 或 DuckDB。
+P2 在 P0/P1 基础上增加 `swing build`、`swing research` 和 `swing predict`。数据集工作流通过 repository 读取 raw，按固定合同生成特征、标签、日历和状态；规则研究通过公共 typed-event 账户执行规则及 200 个固定随机控制；规则预测只生成历史研究候选和人工复核文件。
 
-这批基础没有规则选股、数据集、模型、CLI、文件产物、自动交易或根级 `run` 接入，也不代表策略有效、真实成交或稳定盈利。公司行动只记录经济等价单位代理，不伪造分红、税费或实际可卖股数；末端未平仓保留陈旧估值和减值压力状态。
+P2 仍不实现模型训练/预测、模型晋级、日常 profile、通知、自动交易或根级 `run` 接入，也不代表策略有效、真实成交或稳定盈利。公司行动只记录经济等价单位代理，不伪造分红、税费或实际可卖股数；末端未平仓保留陈旧估值和减值压力状态。现有 `research short-holding` 是另一条 CSV 事件研究合同，不与本入口混用。
 
 ## 短持有事件研究
 

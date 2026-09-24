@@ -41,7 +41,7 @@
 1. **数据库阶段（已接入平台）**：活动库不存在，或 raw-only schema 合法但没有 raw 行、成功分区观测和可恢复 checkpoint 时，从 `initial_backfill_date` 全量同步至北京时间数据可用日，并通过临时 DuckDB 校验后原子安装；已有可复用状态时只补该范围内的交易日缺失分区。非法 schema 必须非破坏性失败。
 2. **数据集阶段（已接入平台）**：初始格式为 CSV。没有兼容数据集时全量制作；已有数据集时只增加新交易日。追加前必须校验，失败时恢复旧文件；内部缺口、源分区集合变化或契约变化使用同目录临时文件原子替换。
 3. **模型阶段（已接入平台）**：目标数据日等于运行日时只加载兼容的已保存权重预测，禁止临时训练；否则普通训练沿用兼容当前指针的注册配方，没有兼容指针时使用代码级默认配方；显式 `model train --optimize` 才运行 12 个注册配方。最新 60 个至少含一行完整标签的可用交易日固定作为外层研究验证集，不参与内层候选选择；此前最后 180 日组成三个扩展时间折。没有独立测试集，外层结果不能称为无偏样本外成绩。预测时缺少兼容权重必须明确失败。
-4. **交易策略阶段（P1 基础已实现）**：`short_swing_v1` 仅提供公共成本、开盘资格、退出政策纯函数；P2 规则选股、模型和日常 profile 仍暂缓。
+4. **交易策略阶段（P2 规则研究已授权）**：`short_swing_v1` 已提供公共成本、开盘资格、退出政策、规则数据集、规则选择和独立研究/预测入口；模型、晋级、日常 profile 和自动交易仍暂缓。
 5. **回测阶段（P1 基础已实现）**：`backtest` 仅提供接收 typed events 的独立研究账户、成交代理和 NAV 记录；不接入根级 `run`，组合策略评估仍暂缓。
 
 当前 `mystery-quant run` 按数据库 -> 数据集 -> 模型顺序执行；上游失败必须停止下游，平台运行不得自动触发模型优化。旧 `limit_up_v1`、`limit_up_v2`、`model audit-capture` 及其数据集、权重和命令已经归档并清场；历史结论只查阅 `docs/archive/limit-up-experiment-history.md`，不得恢复旧合同。
@@ -93,7 +93,7 @@ raw / meta 表清单、主键和同步范围见 `docs/architecture.md`。自动�
 - `platform_workflow.DailyPlatformWorkflow` 顺序编排已实现的数据、数据集和模型工作流；各阶段仍通过既有公共边界工作，不复制供应商、DuckDB、特征或模型算法。`cli.platform_workflows` 只注册和展示根级 `run` 命令。
 - `cli.presentation` 只负责结果展示和脱敏错误文本，命令模块负责参数、配置和工作流装配，不复制数据或模型算法。
 
-根 CLI 当前注册 `run`、`data`、`dataset`、`model` 和独立的 `research`；`dataset build`、`model train`、`model train --optimize`、`model predict` 继续作为独立操作入口，前三阶段同时已接入根级 `run`。代码级默认模型配方是 `target_aligned_label_only`；正式产物身份以状态文件和当前模型元数据为准。优化候选未同时通过内层时间折、外层配对 bootstrap、非劣与结构门槛时不得更新 `current.json`。`short_swing_v1` P0/P1 只保留独立合同、公共政策和 typed-event 账户边界，不新增 CLI、文件产物、规则选股、模型或根级 profile；通知和自动交易仍不实现。第二阶段不得改变 raw schema、checkpoint 或数据库平台合同。
+根 CLI 当前注册 `run`、`data`、`dataset`、`model`、独立的 `research` 和独立的 `swing`；`dataset build`、`model train`、`model train --optimize`、`model predict` 继续作为独立操作入口，前三阶段同时已接入根级 `run`。代码级默认模型配方是 `target_aligned_label_only`；正式产物身份以状态文件和当前模型元数据为准。优化候选未同时通过内层时间折、外层配对 bootstrap、非劣与结构门槛时不得更新 `current.json`。`swing build`、`swing research --suite core` 和 `swing predict --selector rule --mode research` 属于独立的 `short_swing_v1` P2 规则链路，只写 `outputs/short_swing`，不改变旧 `run` 默认的数据库 -> 数据集 -> 模型顺序。P2 不新增模型训练/晋级、日常 profile、通知或自动交易；`run --profile short_swing` 仍暂缓。第二阶段不得改变 raw schema、checkpoint 或数据库平台合同。
 
 第二阶段正确性与前瞻观察扩展：内层分箱只使用本折训练日期，使用独立版本的折二进制缓存；每个 trial 创建新的原生 Dataset，构造后再设置日期权重。`model prepare-cache --include-folds` 仅准备缓存。训练语义版本参与训练跳过判断，不使已有兼容预测权重失效。独立 `model observe freeze/capture/evaluate` 只做冻结排序研究，不接入根级 `run`、不训练、不晋级，不实现策略或成交模拟。相关实现与离线测试已入库，新语义正式训练及冻结记录已生成；各项运行与验收证据见 `docs/model-correctness-observation-acceptance.md`。训练完成不等于前瞻观察完成，测试文件或提交标题不代替实际检查记录。
 
@@ -119,7 +119,7 @@ raw / meta 表清单、主键和同步范围见 `docs/architecture.md`。自动�
 ## 验收
 
 新增或修改功能用离线 fake SDK 和临时 DuckDB 测试。不要把离线测试说成真实供应商已成功。
-第二阶段数据集测试只使用合成 DataFrame、fake repository 和临时 DuckDB；活动库仅允许另行批准的只读生成验收，CSV 写入已忽略的 `outputs/`。历史 CSV 正常新增日期采用校验后可回滚追加；内部缺口和契约变化使用同目录临时文件原子归并，失败不得破坏旧文件。模型测试只用合成 DataFrame 和临时 CSV，不读取活动历史 CSV 或真实权重；`short_swing_v1` P0/P1 测试只使用合成事件、临时状态和 typed-event 账户，不访问供应商、活动库、真实权重或网络；详细验收矩阵见 `docs/platform-dataset-model-development-plan.md`。
+第二阶段数据集测试只使用合成 DataFrame、fake repository 和临时 DuckDB；活动库仅允许另行批准的只读生成验收，CSV 写入已忽略的 `outputs/`。历史 CSV 正常新增日期采用校验后可回滚追加；内部缺口和契约变化使用同目录临时文件原子归并，失败不得破坏旧文件。模型测试只用合成 DataFrame 和临时 CSV，不读取活动历史 CSV 或真实权重；`short_swing_v1` P2 规则 build/research/predict 测试只使用合成输入、fake repository 和临时输出，覆盖零候选、过期数据、未知证据和失败恢复，不访问供应商、活动库、真实权重或网络；详细验收矩阵见 `docs/mystery_quant_02_development_contract.md`。
 功能代码修改后依次运行以下检查；用户明确委派验收时按该分工执行并记录未执行项。纯文档修改检查 UTF-8 中文、链接、命令与源码一致性，不触发正式数据或模型任务：
 
 ```text
@@ -131,4 +131,4 @@ uv run --no-sync pytest
 
 真实回补前先做离线 gates，并备份现有 `data/market.duckdb`。数据库结构变化必须走临时 DuckDB，成功后才原子替换；失败不得覆盖旧活动库。
 
-独立短持有研究补充：`research short-holding` 消费时点有效评分或固定规则因子 CSV，以及包含复权、涨跌停和明确全天停牌覆盖的行情 CSV。固定每日 Top10，前5与后5分别统计；主期限为 T+1 开盘至 T+3 收盘，辅助 T+2/T+4 收盘。收益采用复权因子比及固定双边费用/滑点假设；未买入、执行未知、退出受阻和完成事件分开保留，不替补、不延期。该入口只作独立候选事件研究，不接入根级 `run`、不训练、不晋级、不实现组合回测。新增 `research short-holding-export` 仅经 repository 读取 raw 和最新分区观测，分批生成历史池、因子、价格、独立日历和审计；`short-holding-evaluate` 校验文件身份后写入独立运行目录。研究合同、冻结区间及流程1—5的小样本验收见 `docs/short-holding-research-development.md`；该 CSV 研究与 `short_swing_v1` P1 typed-event 账户相互独立，P1 基础不代表策略有效或真实成交。ST与停牌覆盖未知不得猜测为无事件，输出仅限 `outputs/`。
+独立短持有研究补充：`research short-holding` 消费时点有效评分或固定规则因子 CSV，以及包含复权、涨跌停和明确全天停牌覆盖的行情 CSV。固定每日 Top10，前5与后5分别统计；主期限为 T+1 开盘至 T+3 收盘，辅助 T+2/T+4 收盘。收益采用复权因子比及固定双边费用/滑点假设；未买入、执行未知、退出受阻和完成事件分开保留，不替补、不延期。该入口只作独立候选事件研究，不接入根级 `run`、不训练、不晋级、不实现组合回测。新增 `research short-holding-export` 仅经 repository 读取 raw 和最新分区观测，分批生成历史池、因子、价格、独立日历和审计；`short-holding-evaluate` 校验文件身份后写入独立运行目录。研究合同、冻结区间及流程1—5的小样本验收见 `docs/short-holding-research-development.md`；该 CSV 研究与 `short_swing_v1` P2 typed-event 账户相互独立，P2 基础不代表策略有效或真实成交。ST与停牌覆盖未知不得猜测为无事件，输出仅限 `outputs/`。

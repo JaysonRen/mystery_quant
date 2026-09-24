@@ -86,6 +86,17 @@ uv run --no-sync pytest
   `backtest` 只消费调用方准备好的事件，不直接连接 DuckDB；CLI 只装配工作流，派生文件只写
   `outputs/short_swing`。`swing build`、`swing research` 和 `swing predict` 不接入根级 `run`，
   不训练、不晋级、不自动下单；模型、日常 profile 和自动交易仍属于后续范围。
+- `swing_round2_20260921` 在上述独立链路内增加显式的 `audit-inputs`、`train`、模型
+  `predict` 和 `observe freeze/capture/evaluate`。Round2 数据集仍只经
+  `data.repository` 读取 raw，`selection.swing_events` 只归一化调用方提供的
+  DataFrame，`strategies.swing_policy` 与 `backtest` 通过不可变策略和 typed events
+  共享入场、退出语义；`model.swing_*` 只消费 CSV/已准备的特征，不访问供应商或 DuckDB。
+  Round2 不接入根级 `run`，不改 raw schema、checkpoint、旧 `short_swing_v1` 产物，
+  不自动训练、晋级、替换模型指针或下单。
+- Round2 的标签保留成熟日、收益可用日、未知/阻塞、右删失和逐头可用性掩码；未知值
+  不填充为失败。数据、特征、执行和模型四类语义哈希、源分区身份、批次等价性及
+  原子指针属于产物契约。研究比较以完整账户路径和交易日移动区块 bootstrap 为单位；
+  离线测试通过不等于全历史研究、模型发布或前瞻观察通过。
 - 大表特征使用 SQL 下推、分块和 pandas/numpy 向量化。长时间数据集、训练和验证命令使用轻量进度条，但不包 numpy 热循环；离线测试默认关闭进度。
 - CLI 命令只装配配置、调用工作流并交给 `cli.presentation` 展示；业务层不得反向依赖 CLI 私有函数。
 

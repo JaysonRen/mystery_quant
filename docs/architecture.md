@@ -197,6 +197,9 @@ CLI 选项由 `cli` 各命令模块注册，详尽日常用法见 [README](../RE
 - `model prepare-cache`：默认只准备正式外层 v2；带 `--include-folds` 额外准备严格内层缓存，不训练、不更新模型指针。
 - `model observe freeze/capture/evaluate`：冻结模型与两条规则、保存当日排名、匹配后续标签作研究评估；不自动启动观察；已有冻结和捕获状态见模型验收记录。
 - `short_swing_v1` P2：独立 `swing build`、`swing research` 和 `swing predict` 入口；生成规则数据集、固定随机对照研究和人工复核候选，不接入根级 `run`，不训练、不晋级、不自动下单，也不代表策略或收益有效。
+- `swing_round2_20260921`：在 `short_swing_v1` 的独立边界内增加输入审计、跨批次一致的数据集生成、固定规则/模型研究和前瞻观察。Round2 使用 contract-hash、generation、experiment、model-run 和 observation 命名空间；`audit-inputs`、`train`、模型 `predict` 以及 `observe` 命令均须显式调用，不接入根级 `run`，不访问供应商、不改 raw/meta schema 或 checkpoint，不自动晋级和下单。
+- Round2 的 `dataset.swing_workflow` 只通过 `data.repository` 读取 raw；`selection.swing_events` 负责 DataFrame 事件归一化；`strategies.swing_policy`、`backtest` 和标签共同使用显式 `EntryPolicy`/`ExitPolicy`；`model.swing_backend`、`swing_validation` 和 `swing_workflow` 只消费数据集 CSV。`selection.swing_audit` 记录源码、运行时、归档、分区和四类语义哈希，`selection.swing_round2_research` 复用现有账户、broker 和报告边界。
+- Round2 产物必须保留成熟/可用/阻塞/未知/右删失状态、逐头 mask、funnel、批次等价性和完整账户路径。发布或观察指针采用同目录临时文件原子替换，证据不足只写诊断状态并保持既有指针不变；离线验收、研究通过、模型发布和前瞻有效是相互独立的状态。
 
 旧 `limit_up_v1/v2`、审计和旧研究命令已经删除，不保留兼容入口。第二阶段产物、训练日历和
 Top50/Top10 门控合同只见 `docs/platform-dataset-model-development-plan.md`；旧实验指标只见归档，

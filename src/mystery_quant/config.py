@@ -216,6 +216,8 @@ class Settings(BaseSettings):
     backoff_base_seconds: float = 1.0
     backoff_max_seconds: float = 30.0
     request_interval_seconds: float = 0.5
+    dingtalk_webhook: str | None = None
+    dingtalk_secret: str | None = None
     tushare_token: str | None = None
     tushare_api_url: str | None = None
 

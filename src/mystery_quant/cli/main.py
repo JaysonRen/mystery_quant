@@ -11,6 +11,8 @@ from mystery_quant.cli.platform_workflows import register_platform_workflow_comm
 from mystery_quant.cli.presentation import configure_cli_logging
 from mystery_quant.cli.research_workflows import register_research_commands
 from mystery_quant.cli.swing_workflows import register_swing_workflow_commands
+from mystery_quant.config import get_settings
+from mystery_quant.notify.dingtalk import send_markdown
 
 app = typer.Typer(help="A-share quantitative research platform.")
 data_app = typer.Typer(help="Raw-only data operations.")
@@ -18,11 +20,13 @@ dataset_app = typer.Typer(help="Platform CSV dataset operations.")
 model_app = typer.Typer(help="Platform ranking model operations.")
 research_app = typer.Typer(help="Offline research operations.")
 swing_app = typer.Typer(help="Independent short-swing rule operations.")
+notify_app = typer.Typer(help="Explicit notification delivery.")
 app.add_typer(data_app, name="data")
 app.add_typer(dataset_app, name="dataset")
 app.add_typer(model_app, name="model")
 app.add_typer(research_app, name="research")
 app.add_typer(swing_app, name="swing")
+app.add_typer(notify_app, name="notify")
 
 
 @app.callback()
@@ -37,6 +41,16 @@ register_model_workflow_commands(model_app)
 register_platform_workflow_command(app)
 register_research_commands(research_app)
 register_swing_workflow_commands(swing_app)
+
+
+@notify_app.command("dingtalk")
+def notify_dingtalk(title: str, message: str) -> None:
+    """Send one explicitly supplied Markdown message to the configured robot."""
+    settings = get_settings()
+    result = send_markdown(settings.dingtalk_webhook, settings.dingtalk_secret, title, message)
+    typer.echo(f"dingtalk status={'sent' if result.sent else result.reason}")
+    if not result.sent:
+        raise typer.Exit(code=1)
 
 
 if __name__ == "__main__":

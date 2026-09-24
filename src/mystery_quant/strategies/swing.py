@@ -19,6 +19,50 @@ RULE_SCORE_COLUMNS: Final[tuple[str, ...]] = (
 RANDOM_CONTROL_SELECTOR_ID: Final[str] = "random_control_v1"
 
 
+def select_economic_v3(
+    predictions: pd.DataFrame,
+    *,
+    calibration_supported: bool,
+    top_k: int = 5,
+) -> pd.DataFrame:
+    """Select at most five positive frozen predictions per signal date."""
+    columns = ["signal_date", "ts_code", "predicted_net_h2_reference", "rank", "selector_id"]
+    if not calibration_supported:
+        return pd.DataFrame(columns=[*columns, "reason_code"]).assign(
+            reason_code=pd.Series(dtype="string")
+        )
+    if top_k <= 0:
+        raise ValueError("top_k must be positive")
+    required = {
+        "signal_date",
+        "ts_code",
+        "predicted_net_h2_reference",
+        "universe_status",
+        "feature_status",
+    }
+    if not required.issubset(predictions.columns):
+        raise ValueError("v3 candidate input is missing required columns")
+    selected = predictions.loc[
+        predictions["universe_status"].eq("eligible")
+        & predictions["feature_status"].eq("available")
+        & pd.to_numeric(predictions["predicted_net_h2_reference"], errors="coerce").gt(0),
+        ["signal_date", "ts_code", "predicted_net_h2_reference"],
+    ].copy()
+    selected = (
+        selected.sort_values(
+            ["signal_date", "predicted_net_h2_reference", "ts_code"],
+            ascending=[True, False, True],
+            kind="mergesort",
+        )
+        .groupby("signal_date", sort=False)
+        .head(top_k)
+    )
+    selected["rank"] = selected.groupby("signal_date", sort=False).cumcount() + 1
+    selected["selector_id"] = "economic_v3"
+    selected["reason_code"] = "positive_prediction"
+    return selected.reset_index(drop=True)
+
+
 def score_trend_pullback(
     features: pd.DataFrame,
     *,

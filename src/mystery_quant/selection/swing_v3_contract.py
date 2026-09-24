@@ -16,7 +16,9 @@ _V3_CODE = (
     "selection/swing_v3_contract.py",
     "selection/swing_v3_workflow.py",
     "factors/swing_v3_features.py",
+    "model/swing_v3.py",
     "research/swing_v3_evidence.py",
+    "strategies/swing.py",
     "strategies/swing_policy.py",
     "cli/swing_v3_workflows.py",
 )

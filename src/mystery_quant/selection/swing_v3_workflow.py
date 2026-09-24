@@ -223,7 +223,9 @@ def prepare_v3_sidecar(plan_file: Path, output_root: Path) -> Path:
         "rows_by_status": dict(counts),
         "source_read_bytes": feature_bytes[0] + label_bytes[0],
         "source_total_bytes_estimate": feature_file.stat().st_size + label_file.stat().st_size,
-        "source_full_scan_count": 1,
+        "source_full_scan_count": int(feature_bytes[0] == feature_file.stat().st_size)
+        + int(label_bytes[0] == label_file.stat().st_size),
+        "source_scan_passes": 1,
         "sidecar_write_bytes": sum(
             (staging / f"{month}.csv").stat().st_size for month in month_rows
         ),

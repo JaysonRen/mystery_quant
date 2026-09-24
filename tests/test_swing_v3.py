@@ -7,10 +7,13 @@ import json
 from datetime import date
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
 import pytest
 
 from mystery_quant.config import SwingV3Settings
-from mystery_quant.factors.swing_v3_features import SOURCE_COLUMNS
+from mystery_quant.factors.swing_v3_features import MODEL_COLUMNS, SOURCE_COLUMNS
+from mystery_quant.model.swing_v3 import calibrate_v3_bias, fit_v3_ridge
 from mystery_quant.research.swing_v3_evidence import diagnose_v3_rule
 from mystery_quant.selection.swing_v3_contract import create_v3_plan
 from mystery_quant.selection.swing_v3_workflow import (
@@ -18,6 +21,7 @@ from mystery_quant.selection.swing_v3_workflow import (
     _daily_groups,
     prepare_v3_sidecar,
 )
+from mystery_quant.strategies.swing import select_economic_v3
 from mystery_quant.strategies.swing_policy import ExitPolicy, close_exit_reason
 
 
@@ -302,6 +306,50 @@ def test_v3_daily_csv_groups_ignore_chunk_boundaries(tmp_path: Path) -> None:
         for size in (1, 20, 200)
     ]
     assert groups[0] == groups[1] == groups[2]
+
+
+def test_v3_ridge_uses_equal_dates_and_explicit_feature_columns() -> None:
+    days = []
+    for day, values in (("2020-01-02", [(0.0, 0.0), (1.0, 0.1)]), ("2020-01-03", [(1.0, 0.2)])):
+        rows = []
+        for index, (signal, target) in enumerate(values):
+            row = dict.fromkeys(MODEL_COLUMNS, 0.0)
+            row.update(
+                {
+                    "signal_date": day,
+                    "ts_code": f"{index:06d}.SZ",
+                    "r1_today": signal,
+                    "market_return_5d": 0.01,
+                    "market_breadth_ma20": 0.5,
+                    "universe_status": "eligible",
+                    "feature_status": "available",
+                    "entry_status": "entered",
+                    "fixed_h2_status": "complete",
+                    "target_available_date_h2": "2020-01-06",
+                    "target_net_h2_reference": target,
+                    "future_label_not_a_feature": 1e8,
+                }
+            )
+            rows.append(row)
+        days.append(pd.DataFrame(rows))
+    model = fit_v3_ridge(lambda: iter(days), next_segment_start="2020-01-07")
+    z = np.asarray([[1, 0], [1, 1], [1, 1]], dtype=float)
+    gram = ((z[:2].T @ z[:2]) / 2 + z[2:].T @ z[2:]) / 2
+    response = ((z[:2].T @ np.array([0, 0.1])) / 2 + z[2:].T @ np.array([0.2])) / 2
+    expected = np.linalg.solve(gram + np.diag([0, 0.01]), response)
+    assert model.coefficients[:2] == pytest.approx(expected)
+    repeated = [
+        pd.concat([day, day.assign(ts_code="999999.SZ")], ignore_index=True) for day in days
+    ]
+    assert fit_v3_ridge(
+        lambda: iter(repeated), next_segment_start="2020-01-07"
+    ).coefficients == pytest.approx(model.coefficients)
+    assert model.predict(days[0]) == pytest.approx(expected[0] + expected[1] * np.array([0, 1]))
+    delta, entries, dates = calibrate_v3_bias(days, model)
+    assert (entries, dates) == (3, 2)
+    assert np.isfinite(delta)
+    disabled = select_economic_v3(days[0], calibration_supported=False)
+    assert disabled.empty and "reason_code" in disabled.columns
 
 
 @pytest.mark.parametrize(

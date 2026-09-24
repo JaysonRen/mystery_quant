@@ -6,9 +6,15 @@ import csv
 import hashlib
 import json
 from collections import defaultdict
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from itertools import pairwise
 from pathlib import Path
 from typing import cast
+
+import pandas as pd
+
+from mystery_quant.data.repository import DataRepository
+from mystery_quant.selection.swing_v3_pilot import iter_verified_v3_events
 
 _TRADE_COLUMNS = (
     "trade_id",
@@ -62,7 +68,12 @@ def _fees(row: dict[str, str]) -> dict[str, int]:
     return value
 
 
-def diagnose_v3_rule(plan_file: Path, research_run: Path, output_root: Path) -> Path:
+def diagnose_v3_rule(
+    plan_file: Path,
+    research_run: Path,
+    output_root: Path,
+    repository: DataRepository | None = None,
+) -> Path:
     """Publish a checked cash attribution of a frozen rule run.
 
     Price-path components remain explicitly unknown until source events with
@@ -193,12 +204,18 @@ def diagnose_v3_rule(plan_file: Path, research_run: Path, output_root: Path) -> 
                 "trade_count": len(entries),
                 "price_decomposition_status": "evidence_missing",
             }
-            missing.append(
-                {
-                    "evidence": "consumed raw price and adjustment events",
-                    "reason": "price_path_evidence_missing",
-                }
-            )
+            if repository is None:
+                missing.append(
+                    {
+                        "evidence": "consumed raw price and adjustment events",
+                        "reason": "price_path_evidence_missing",
+                    }
+                )
+            elif entries:
+                _decompose_price_path(entries, plan, repository, missing)
+                reconciliation["price_decomposition_status"] = (
+                    "complete" if not missing else "evidence_missing"
+                )
             manifest["source_sha256"] = {
                 name: hashlib.sha256((research_run / name).read_bytes()).hexdigest()
                 for name in ("manifest.json", "metrics.json", "trial_registry.csv")
@@ -255,3 +272,96 @@ def diagnose_v3_rule(plan_file: Path, research_run: Path, output_root: Path) -> 
     )
     staging.replace(destination)
     return destination
+
+
+def _decompose_price_path(
+    entries: list[dict[str, object]],
+    plan: dict[str, object],
+    repository: DataRepository,
+    missing: list[dict[str, object]],
+) -> None:
+    """Use shared normalized raw events for realized holding-period ratios."""
+    generation = Path(cast(str, plan["generation_path"]))
+    full_calendar = pd.read_csv(generation / "calendar.csv", usecols=["session_date"], dtype=str)[
+        "session_date"
+    ].tolist()
+    positions = {day: index for index, day in enumerate(full_calendar)}
+    first = min(str(entry["signal_date"]) for entry in entries)
+    last = max(str(entry["exit_date"]) for entry in entries)
+    if first not in positions or last not in positions:
+        raise ValueError("trade attribution dates are absent from the generation calendar")
+    active_dates = [
+        date.fromisoformat(day) for day in full_calendar[positions[first] : positions[last] + 1]
+    ]
+    needed: dict[date, set[str]] = defaultdict(set)
+    for entry in entries:
+        code = str(entry["ts_code"])
+        start, end = str(entry["entry_date"]), str(entry["exit_date"])
+        if start not in positions or end not in positions or positions[start] >= positions[end]:
+            raise ValueError("trade entry and exit must follow the frozen calendar")
+        needed[date.fromisoformat(str(entry["signal_date"]))].add(code)
+        for day in full_calendar[positions[start] : positions[end] + 1]:
+            needed[date.fromisoformat(day)].add(code)
+    openings = {}
+    closings = {}
+    for events in iter_verified_v3_events(
+        repository, generation, active_dates, set().union(*needed.values())
+    ):
+        openings.update(
+            {key: value for key, value in events.openings.items() if key[1] in needed[key[0]]}
+        )
+        closings.update(
+            {key: value for key, value in events.closings.items() if key[1] in needed[key[0]]}
+        )
+
+    def price(event: object, field: str) -> float | None:
+        raw = getattr(event, field, None)
+        factor = getattr(event, "adj_factor", None)
+        if raw is None or factor is None:
+            return None
+        value = float(raw) * float(factor)
+        return value if value > 0 else None
+
+    for entry in entries:
+        code = str(entry["ts_code"])
+        entry_day = str(entry["entry_date"])
+        exit_day = str(entry["exit_date"])
+        signal = date.fromisoformat(str(entry["signal_date"]))
+        path = [
+            date.fromisoformat(day)
+            for day in full_calendar[positions[entry_day] : positions[exit_day] + 1]
+        ]
+        buy_open = price(openings.get((path[0], code)), "open_cents")
+        signal_close = price(closings.get((signal, code)), "close_cents")
+        if buy_open is None or signal_close is None:
+            missing.append(
+                {"evidence": str(entry["trade_id"]), "reason": "missing_entry_price_path"}
+            )
+            continue
+        intraday = overnight = 0.0
+        for current, following in pairwise(path):
+            open_today = price(openings.get((current, code)), "open_cents")
+            close_today = price(closings.get((current, code)), "close_cents")
+            open_next = price(openings.get((following, code)), "open_cents")
+            if open_today is None or close_today is None or open_next is None:
+                missing.append(
+                    {"evidence": str(entry["trade_id"]), "reason": "missing_holding_price_path"}
+                )
+                break
+            intraday += close_today - open_today
+            overnight += open_next - close_today
+        else:
+            exit_open = price(openings.get((path[-1], code)), "open_cents")
+            exit_close = price(closings.get((path[-1], code)), "close_cents")
+            if exit_open is None or exit_close is None:
+                missing.append(
+                    {"evidence": str(entry["trade_id"]), "reason": "missing_exit_price_path"}
+                )
+                continue
+            intraday += exit_close - exit_open
+            entry["intraday_contribution"] = intraday / buy_open
+            entry["overnight_contribution"] = overnight / buy_open
+            entry["pre_entry_move"] = buy_open / signal_close - 1
+            entry["attribution_status"] = (
+                "economic_proxy" if entry["corporate_action_proxy"] == "True" else "complete"
+            )

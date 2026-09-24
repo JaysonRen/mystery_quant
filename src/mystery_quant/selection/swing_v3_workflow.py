@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import time
 from collections import Counter
 from collections.abc import Iterator
@@ -58,6 +59,44 @@ SIDECAR_COLUMNS = (
     "source_generation_id",
     "data_quality_flags",
 )
+
+
+def process_peak_rss_bytes() -> int:
+    """Return the operating system's peak resident memory for this process."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        class MemoryCounters(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("page_faults", wintypes.DWORD)] + [
+                (name, ctypes.c_size_t)
+                for name in (
+                    "peak_working_set",
+                    "working_set",
+                    "peak_paged_pool",
+                    "paged_pool",
+                    "peak_nonpaged_pool",
+                    "nonpaged_pool",
+                    "pagefile",
+                    "peak_pagefile",
+                )
+            ]
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+        counters = MemoryCounters()
+        counters.cb = ctypes.sizeof(counters)
+        if not psapi.GetProcessMemoryInfo(
+            kernel.GetCurrentProcess(), ctypes.byref(counters), counters.cb
+        ):
+            raise OSError(ctypes.get_last_error(), "could not measure peak resident memory")
+        return int(counters.peak_working_set)
+    import resource
+
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return int(peak if sys.platform == "darwin" else peak * 1024)
 
 
 def _daily_groups(
@@ -230,8 +269,11 @@ def prepare_v3_sidecar(plan_file: Path, output_root: Path) -> Path:
             (staging / f"{month}.csv").stat().st_size for month in month_rows
         ),
         "wall_seconds": time.monotonic() - started,
+        "peak_rss_bytes": process_peak_rss_bytes(),
         "physical_layout_hash": hashlib.sha256(b"monthly-csv-12g-v1").hexdigest(),
     }
     (staging / "manifest.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+    if metadata["peak_rss_bytes"] > plan["resource_budget"]["max_memory_mib"] * 1024**2:
+        raise ValueError("sidecar memory budget exceeded; staging preserved")
     os.replace(staging, published)
     return published

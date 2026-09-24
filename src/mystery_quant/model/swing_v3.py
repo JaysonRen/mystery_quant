@@ -25,6 +25,8 @@ class V3RidgeModel:
     fit_dates: int
     fit_rows: int
     condition_number: float
+    samples_per_date: tuple[tuple[str, int], ...]
+    mean_squared_residual: float
 
     def predict(self, frame: pd.DataFrame) -> NDArray[np.float64]:
         """Score only explicitly registered inputs, never a future target column."""
@@ -69,6 +71,7 @@ def fit_v3_ridge(
     gram = np.zeros((15, 15), dtype=np.float64)
     response = np.zeros(15, dtype=np.float64)
     date_count = row_count = 0
+    per_date: list[tuple[str, int]] = []
     for frame in days():
         target = pd.to_numeric(frame[_TARGET], errors="coerce")
         eligible = (
@@ -91,6 +94,7 @@ def fit_v3_ridge(
         response += design.T @ y / len(features)
         date_count += 1
         row_count += len(features)
+        per_date.append((str(frame["signal_date"].iloc[0]), len(features)))
     if date_count == 0:
         raise ValueError("fit window has no mature training targets")
     gram /= date_count
@@ -101,6 +105,25 @@ def fit_v3_ridge(
     if not np.isfinite(condition) or condition > 1e12:
         raise ValueError("ridge system is ill-conditioned")
     coefficients = np.linalg.solve(regularized, response)
+    squared_residual = 0.0
+    for frame in days():
+        target = pd.to_numeric(frame[_TARGET], errors="coerce")
+        eligible = (
+            frame["universe_status"].eq("eligible")
+            & frame["feature_status"].eq("available")
+            & frame["entry_status"].eq("entered")
+            & frame["fixed_h2_status"].eq("complete")
+            & frame["target_available_date_h2"].lt(next_segment_start)
+            & np.isfinite(target)
+        )
+        if not eligible.any():
+            continue
+        features = frame.loc[eligible, list(MODEL_COLUMNS)].to_numpy(dtype=np.float64, copy=True)
+        features[:, 10:12] = (features[:, 10:12] - mean) / std
+        predictions = np.column_stack((np.ones(len(features)), features)) @ coefficients
+        squared_residual += float(
+            np.mean((target.loc[eligible].to_numpy(dtype=float) - predictions) ** 2)
+        )
     return V3RidgeModel(
         coefficients=tuple(float(value) for value in coefficients),
         market_mean=(float(mean[0]), float(mean[1])),
@@ -108,12 +131,14 @@ def fit_v3_ridge(
         fit_dates=date_count,
         fit_rows=row_count,
         condition_number=condition,
+        samples_per_date=tuple(per_date),
+        mean_squared_residual=squared_residual / date_count,
     )
 
 
 def calibrate_v3_bias(
     days: Iterable[pd.DataFrame], model: V3RidgeModel, *, top_k: int = 5
-) -> tuple[float, int, int]:
+) -> tuple[float | None, int, int]:
     """Estimate only the dated mean residual of known TopK normal executions."""
     per_date: list[float] = []
     entries = 0
@@ -137,5 +162,5 @@ def calibrate_v3_bias(
             entries += int(known.sum())
             per_date.append(float((target.loc[known] - selected.loc[known, "prediction"]).mean()))
     if not per_date:
-        raise ValueError("calibration A has no normal reference events")
+        return None, 0, 0
     return float(np.mean(per_date)), entries, len(per_date)

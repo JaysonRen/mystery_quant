@@ -383,6 +383,16 @@ def _partition_fingerprints(frame: pd.DataFrame) -> dict[str, str]:
     return dict(sorted(result.items()))
 
 
+def swing_partition_fingerprints(frame: pd.DataFrame) -> dict[str, str]:
+    """Return the same per-date raw fingerprints used by generation audits."""
+    return _partition_fingerprints(frame)
+
+
+def swing_observation_fingerprint(frame: pd.DataFrame) -> str:
+    """Return the existing audit fingerprint of a partition-observation frame."""
+    return _frame_hash(frame)
+
+
 def _verify_archive(root: Path) -> dict[str, object]:
     actual: dict[str, object] = {}
     errata: list[dict[str, object]] = []

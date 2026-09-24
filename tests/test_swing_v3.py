@@ -6,16 +6,24 @@ import csv
 import json
 from datetime import date
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from mystery_quant.backtest.context import CandidateIntent
 from mystery_quant.config import SwingV3Settings
+from mystery_quant.data.repository import DataRepository
 from mystery_quant.factors.swing_v3_features import MODEL_COLUMNS, SOURCE_COLUMNS
 from mystery_quant.model.swing_v3 import calibrate_v3_bias, fit_v3_ridge
 from mystery_quant.research.swing_v3_evidence import diagnose_v3_rule
+from mystery_quant.selection.swing_audit import (
+    swing_observation_fingerprint,
+    swing_partition_fingerprints,
+)
 from mystery_quant.selection.swing_v3_contract import create_v3_plan
+from mystery_quant.selection.swing_v3_pilot import _account_evidence, _replay, run_v3_pilot
 from mystery_quant.selection.swing_v3_workflow import (
     LABEL_COLUMNS,
     _daily_groups,
@@ -198,6 +206,80 @@ def test_v3_cash_attribution_uses_orders_and_integer_fees(tmp_path: Path) -> Non
     assert trade["trade_id"] == "buy-1"
     assert trade["attribution_status"] == "price_path_evidence_missing"
 
+    calendar = [date(2020, 1, 2), date(2020, 1, 3), date(2020, 1, 6), date(2020, 1, 7)]
+    code = "000001.SZ"
+    generation = tmp_path / "generation"
+    generation.mkdir()
+    _csv(generation / "calendar.csv", ["session_date"], [[day] for day in calendar])
+    daily = pd.DataFrame(
+        [
+            {"trade_date": day, "ts_code": code, "open": opened, "close": closed, "pre_close": 10.0}
+            for day, opened, closed in zip(
+                calendar, [10, 10, 10.6, 11], [10, 10.5, 10.8, 11.2], strict=True
+            )
+        ]
+    )
+    limits = pd.DataFrame(
+        [
+            {
+                "trade_date": day,
+                "ts_code": code,
+                "pre_close": 10.0,
+                "up_limit": 12.0,
+                "down_limit": 8.0,
+            }
+            for day in calendar
+        ]
+    )
+    factors = pd.DataFrame(
+        [{"trade_date": day, "ts_code": code, "adj_factor": 1.0} for day in calendar]
+    )
+    empty = pd.DataFrame(columns=["trade_date", "ts_code"])
+    observations = pd.DataFrame(
+        [{"partition_date": day, "observation_status": "empty_confirmed"} for day in calendar]
+    )
+    frames = {
+        "raw.stock_daily": daily,
+        "raw.stock_limit": limits,
+        "raw.stock_adj_factor": factors,
+        "raw.stock_st": empty,
+        "raw.stock_suspend": empty,
+    }
+    state = {
+        "source_start_date": calendar[0].isoformat(),
+        "source_end_date": calendar[-1].isoformat(),
+        "source_partition_hashes": {
+            dataset: swing_partition_fingerprints(frame) for dataset, frame in frames.items()
+        },
+        "source_fingerprints": {
+            f"observation::{dataset}": swing_observation_fingerprint(observations)
+            for dataset in ("raw.stock_st", "raw.stock_suspend")
+        },
+    }
+    (generation / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    plan_data = json.loads(plan.read_text(encoding="utf-8"))
+    plan_data["generation_path"] = str(generation)
+    plan.write_text(json.dumps(plan_data), encoding="utf-8")
+
+    class FakeRepository:
+        def get_raw(self, dataset: str, start_date: date, end_date: date) -> pd.DataFrame:
+            frame = frames[dataset]
+            return frame.loc[frame["trade_date"].between(start_date, end_date)].copy()
+
+        def get_partition_observations(
+            self, dataset: str, start_date: date, end_date: date
+        ) -> pd.DataFrame:
+            return observations.loc[
+                observations["partition_date"].between(start_date, end_date)
+            ].copy()
+
+    complete = diagnose_v3_rule(plan, run, tmp_path / "v3", cast(DataRepository, FakeRepository()))
+    with (complete / "rule_trade_attribution.csv").open(encoding="utf-8", newline="") as stream:
+        decomposition = next(csv.DictReader(stream))
+    assert float(decomposition["intraday_contribution"]) == pytest.approx(0.09)
+    assert float(decomposition["overnight_contribution"]) == pytest.approx(0.03)
+    assert decomposition["attribution_status"] == "complete"
+
 
 def test_v3_sidecar_keeps_missing_sessions_and_unlabeled_ranking(tmp_path: Path) -> None:
     generation = tmp_path / "datasets" / "old" / "generations" / "example"
@@ -289,6 +371,14 @@ def test_v3_sidecar_keeps_missing_sessions_and_unlabeled_ranking(tmp_path: Path)
     assert unlabeled["target_net_h2_reference"] == ""
     assert unlabeled["r1_today"] != "0"
     assert prepare_v3_sidecar(plan, tmp_path / "v3") == sidecar
+    result = run_v3_pilot(plan, tmp_path / "v3", cast(DataRepository, object()))
+    report = json.loads((result / "result.json").read_text(encoding="utf-8"))
+    assert report["research_decision"] == "insufficient_evidence"
+    assert report["reason"] == "insufficient_calibration_a"
+    assert report["sidecar_read_bytes"] > 0
+    assert report["peak_rss_bytes"] > 0
+    assert report["account_lineage_count"] == 0
+    assert not result.with_name(f".{result.name}.tmp").exists()
 
 
 def test_v3_daily_csv_groups_ignore_chunk_boundaries(tmp_path: Path) -> None:
@@ -350,6 +440,82 @@ def test_v3_ridge_uses_equal_dates_and_explicit_feature_columns() -> None:
     assert np.isfinite(delta)
     disabled = select_economic_v3(days[0], calibration_supported=False)
     assert disabled.empty and "reason_code" in disabled.columns
+
+
+def test_v3_replay_verifies_raw_and_exits_on_t_plus_three(tmp_path: Path) -> None:
+    calendar = [date.fromordinal(735000 + index) for index in range(5)]
+    code = "000001.SZ"
+    daily = pd.DataFrame(
+        [
+            {
+                "trade_date": day,
+                "ts_code": code,
+                "open": 11.0 if index == 3 else 10.0,
+                "close": 10.0,
+                "pre_close": 10.0,
+            }
+            for index, day in enumerate(calendar)
+        ]
+    )
+    limits = pd.DataFrame(
+        [
+            {
+                "trade_date": day,
+                "ts_code": code,
+                "pre_close": 10.0,
+                "up_limit": 12.0,
+                "down_limit": 8.0,
+            }
+            for day in calendar
+        ]
+    )
+    factors = pd.DataFrame(
+        [{"trade_date": day, "ts_code": code, "adj_factor": 1.0} for day in calendar]
+    )
+    empty = pd.DataFrame(columns=["trade_date", "ts_code"])
+    observations = pd.DataFrame(
+        [{"partition_date": day, "observation_status": "empty_confirmed"} for day in calendar]
+    )
+    frames = {
+        "raw.stock_daily": daily,
+        "raw.stock_limit": limits,
+        "raw.stock_adj_factor": factors,
+        "raw.stock_st": empty,
+        "raw.stock_suspend": empty,
+    }
+
+    class FakeRepository:
+        def get_raw(self, dataset: str, start_date: date, end_date: date) -> pd.DataFrame:
+            frame = frames[dataset]
+            return frame.loc[frame["trade_date"].between(start_date, end_date)].copy()
+
+        def get_partition_observations(
+            self, dataset: str, start_date: date, end_date: date
+        ) -> pd.DataFrame:
+            return observations.loc[
+                observations["partition_date"].between(start_date, end_date)
+            ].copy()
+
+    generation = tmp_path / "generation"
+    generation.mkdir()
+    state = {
+        "source_start_date": calendar[0].isoformat(),
+        "source_end_date": calendar[-1].isoformat(),
+        "source_partition_hashes": {
+            dataset: swing_partition_fingerprints(frame) for dataset, frame in frames.items()
+        },
+        "source_fingerprints": {
+            f"observation::{dataset}": swing_observation_fingerprint(observations)
+            for dataset in ("raw.stock_st", "raw.stock_suspend")
+        },
+    }
+    (generation / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    candidate = CandidateIntent(calendar[0], code, 1)
+    result = _replay(
+        cast(DataRepository, FakeRepository()), generation, calendar, [candidate], SwingV3Settings()
+    )
+    assert [fill.execution_date for fill in result.fills] == [calendar[1], calendar[3]]
+    assert _account_evidence(result, SwingV3Settings())["on_time_net_wins"] == 1
 
 
 @pytest.mark.parametrize(

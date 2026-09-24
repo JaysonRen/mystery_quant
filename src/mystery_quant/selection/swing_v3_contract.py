@@ -15,6 +15,8 @@ from mystery_quant.config import SwingV3Settings
 _V3_CODE = (
     "selection/swing_v3_contract.py",
     "selection/swing_v3_workflow.py",
+    "selection/swing_v3_pilot.py",
+    "selection/swing_audit.py",
     "factors/swing_v3_features.py",
     "model/swing_v3.py",
     "research/swing_v3_evidence.py",

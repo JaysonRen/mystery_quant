@@ -1,6 +1,6 @@
 # mystery_quant
 
-独立 V3 研究目前提供 `mystery-quant swing v3 plan --generation ID --cutoff YYYY-MM-DD`、`mystery-quant swing v3 diagnose --plan PLAN.json --research-run PATH` 和 `mystery-quant swing v3 prepare --plan PLAN.json`。计划绑定已有 generation 的观测市场日历；诊断核对规则账户现金及费用，未取得匹配的价格路径证据时标记缺失；prepare 按市场日制作窄月度侧表。岭回归和校准 A 的纯算法已有离线实现，首折账户评价尚未接入命令，详见 [V3 开发合同](docs/mystery_quant_v3_development.md)。
+独立 V3 研究目前提供 `mystery-quant swing v3 plan --generation ID --cutoff YYYY-MM-DD`、`mystery-quant swing v3 diagnose --plan PLAN.json --research-run PATH`、`mystery-quant swing v3 prepare --plan PLAN.json` 和 `mystery-quant swing v3 pilot --plan PLAN.json`。计划绑定已有 generation 的观测市场日历；诊断核对规则账户现金及费用，未取得匹配的价格路径证据时标记缺失；prepare 按市场日制作窄月度侧表；pilot 只执行首折拟合、两段校准和账户预算检查，不自动执行后两折。正式大数据运行尚未验收，详见 [V3 开发合同](docs/mystery_quant_v3_development.md)。
 
 非商用个人 A 股研究平台，使用 Tushare、DuckDB、CSV 和 LightGBM。数据库同步、数据集构建、模型训练与预测，以及独立冻结排序观察已经实现；`short_swing_v1` 的 P0/P1 基础和 P2 独立规则 build/research/predict 入口已实现。后续 Round2 独立模型研究已有固定配方训练和校准记录，均未通过研究门槛；日常 profile 和自动交易仍暂缓。`reso` 研究模块提供显式钉钉通知，但不属于日常自动策略。结果与证据边界见[实验归档](docs/archive/experiment-consolidation-20260924.md)。
 

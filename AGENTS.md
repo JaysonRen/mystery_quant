@@ -1,6 +1,6 @@
 # mystery_quant Repository Instructions
 
-第三版 `swing_economic_v3` 的独立计划、历史规则现金归因与窄侧表见 `docs/mystery_quant_v3_development.md`。当前 `swing v3 plan/diagnose/prepare` 冻结日历窗口、核对已有规则成交和构建月度侧表；日期等权岭回归和纯候选函数已有离线实现，价格路径分解与首折账户评价尚未完成，不得当作 V3-0/V3-1 验收通过。旧 `run` 和 `swing` 入口保持原合同。
+第三版 `swing_economic_v3` 的独立计划、历史规则现金归因与窄侧表见 `docs/mystery_quant_v3_development.md`。当前 `swing v3 plan/diagnose/prepare/pilot` 冻结日历窗口、核对已有规则成交、构建月度侧表和执行首折预算；价格路径分解及首折真实长运行尚未完成，不得当作 V3-0/V3-1 验收通过。旧 `run` 和 `swing` 入口保持原合同。
 
 本文件给 Codex / 编程代理使用。本仓库是**非商用个人研究项目**：先保证能前进、能维护、能复现，再谈严格边界。不要按金融生产系统设计过多校验、熔断和拒绝逻辑。
 

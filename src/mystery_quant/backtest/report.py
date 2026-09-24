@@ -21,6 +21,7 @@ def build_account_report(result: AccountRunResult) -> dict[str, object]:
         "status": "completed",
         "calendar": [session.isoformat() for session in result.calendar],
         "metrics": account_metrics(result).as_dict(),
+        "diagnostics": _account_diagnostics(result),
         "nav": [_nav_record(snapshot) for snapshot in result.nav_history],
         "orders": [_order_record(order) for order in result.orders],
         "fills": [_fill_record(fill) for fill in result.fills],
@@ -125,8 +126,53 @@ def _position_record(ts_code: str, position: Position) -> dict[str, object]:
     }
 
 
+def _account_diagnostics(result: AccountRunResult) -> dict[str, object]:
+    """Expose path-level diagnostics without forcing liquidation or guessing marks."""
+    returns: list[float] = []
+    exposures: list[float] = []
+    previous_nav = result.state.initial_cash_cents
+    for snapshot in result.nav_history:
+        if previous_nav > 0:
+            returns.append(snapshot.nav_cents / previous_nav - 1.0)
+        if snapshot.nav_cents > 0:
+            exposures.append(snapshot.gross_exposure_cents / snapshot.nav_cents)
+        previous_nav = snapshot.nav_cents
+    years: dict[int, list[int]] = {}
+    for snapshot in result.nav_history:
+        years.setdefault(snapshot.session_date.year, []).append(snapshot.nav_cents)
+    yearly_returns = {
+        str(year): values[-1] / (values[0] if values[0] else 1) - 1.0
+        for year, values in sorted(years.items())
+        if values[0] > 0
+    }
+    proxy_count = sum(fill.corporate_action_proxy for fill in result.fills)
+    return {
+        "max_single_day_loss": min(returns) if returns else None,
+        "mean_exposure_fraction": sum(exposures) / len(exposures) if exposures else None,
+        "exposure_q10": _quantile(exposures, 0.1),
+        "exposure_q90": _quantile(exposures, 0.9),
+        "corporate_action_proxy_ratio": (proxy_count / len(result.fills) if result.fills else None),
+        "unknown_valuation_days": sum(
+            snapshot.unvalued_position_count > 0 for snapshot in result.nav_history
+        ),
+        "yearly_nav_return": yearly_returns,
+        "open_positions_preserved": bool(result.positions),
+    }
+
+
 def _date_string(value: date | None) -> str | None:
     return value.isoformat() if value is not None else None
+
+
+def _quantile(values: list[float], probability: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    position = probability * (len(ordered) - 1)
+    lower = int(position)
+    upper = min(lower + 1, len(ordered) - 1)
+    fraction = position - lower
+    return ordered[lower] + (ordered[upper] - ordered[lower]) * fraction
 
 
 __all__ = ["build_account_report", "build_report"]

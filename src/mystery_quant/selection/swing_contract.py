@@ -12,9 +12,13 @@ from pathlib import Path
 from typing import Final
 
 SWING_CONTRACT_ID: Final[str] = "short_swing_v1"
+SWING_ROUND2_CONTRACT_ID: Final[str] = "swing_round2_20260921"
 SWING_FEATURE_REVISION: Final[int] = 1
 SWING_LABEL_REVISION: Final[int] = 1
+SWING_ROUND2_FEATURE_REVISION: Final[int] = 2
+SWING_ROUND2_LABEL_REVISION: Final[int] = 2
 SWING_EXECUTION_ID: Final[str] = "next_open_with_impact_v1"
+SWING_ROUND2_EXECUTION_ID: Final[str] = "next_open_with_impact_v2"
 SWING_EXIT_POLICY_ID: Final[str] = "swing_123_v1"
 SWING_COST_POLICY_ID: Final[str] = "current_cost_normalized_v1"
 SWING_PRICE_MODE: Final[str] = "raw_open"
@@ -122,7 +126,7 @@ _DEFAULT_SEMANTIC_PAYLOAD: Final[dict[str, object]] = {
         "recipe": "linear_pair_v1",
         "train_sessions": 756,
         "early_stop_sessions": 60,
-        "calibration_sessions": 60,
+        "calibration_sessions": 126,
         "evaluation_sessions": 60,
         "minimum_gap_sessions": 4,
         "date_weight_half_life": 252,
@@ -183,6 +187,54 @@ _NON_SEMANTIC_KEYS: Final[frozenset[str]] = frozenset(
 )
 
 
+def _round2_payload(value: object | None = None) -> dict[str, object]:
+    """Build the registered round2 semantic payload without changing v1."""
+    payload = deepcopy(_DEFAULT_SEMANTIC_PAYLOAD)
+    payload["contract_id"] = SWING_ROUND2_CONTRACT_ID
+    payload["feature_revision"] = SWING_ROUND2_FEATURE_REVISION
+    payload["label_revision"] = SWING_ROUND2_LABEL_REVISION
+    payload["execution_id"] = SWING_ROUND2_EXECUTION_ID
+    payload["feature_formulas_revision"] = 2
+    model = payload.get("model")
+    if isinstance(model, dict):
+        model["recipe"] = "linear_pair_v2"
+        model["calibration_sessions"] = 126
+        model["seed"] = 20260921
+        model.update(
+            {
+                "lgbm_learning_rate": 0.03,
+                "lgbm_num_leaves": 15,
+                "lgbm_max_depth": 4,
+                "lgbm_min_data_in_leaf": 1000,
+                "lgbm_max_bin": 63,
+                "lgbm_lambda_l1": 0.0,
+                "lgbm_lambda_l2": 10.0,
+                "lgbm_maximum_rounds": 800,
+                "lgbm_early_stopping_rounds": 50,
+                "lgbm_num_threads": 1,
+            }
+        )
+    research = payload.get("research")
+    if isinstance(research, dict):
+        research["bootstrap_samples"] = 5_000
+    if value is not None:
+        override = _as_mapping(value)
+        if "swing" in override and isinstance(override["swing"], Mapping):
+            override = dict(override["swing"])
+        _merge_mapping(payload, _normalize_mapping(override))
+    payload["contract_id"] = SWING_ROUND2_CONTRACT_ID
+    payload["feature_revision"] = SWING_ROUND2_FEATURE_REVISION
+    payload["label_revision"] = SWING_ROUND2_LABEL_REVISION
+    payload["execution_id"] = SWING_ROUND2_EXECUTION_ID
+    payload["feature_formulas_revision"] = 2
+    model = payload.get("model")
+    if isinstance(model, dict):
+        model["recipe"] = "linear_pair_v2"
+        model["calibration_sessions"] = 126
+        model["seed"] = 20260921
+    return payload
+
+
 @dataclass(frozen=True)
 class SwingContractIdentity:
     """Fixed identity values shared by swing datasets, models, and execution."""
@@ -229,6 +281,11 @@ def swing_contract_payload(value: object | None = None) -> dict[str, object]:
     if "swing" in override and isinstance(override["swing"], Mapping):
         override = dict(override["swing"])
     override = _normalize_mapping(override)
+    model_override = override.get("model")
+    if isinstance(model_override, dict):
+        override["model"] = {
+            key: item for key, item in model_override.items() if not key.startswith("lgbm_")
+        }
     _merge_mapping(payload, override)
     return payload
 
@@ -243,6 +300,62 @@ def swing_contract_hash(value: object | None = None) -> str:
         default=_json_default,
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def swing_round2_contract_payload(value: object | None = None) -> dict[str, object]:
+    """Return the round2 payload while keeping the v1 contract available."""
+    return _round2_payload(value)
+
+
+def swing_round2_contract_hash(value: object | None = None) -> str:
+    """Return the stable hash for the round2 swing contract."""
+    payload = json.dumps(
+        _round2_payload(value),
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=_json_default,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def swing_semantic_hashes(
+    value: object | None = None,
+    *,
+    data_identity: Mapping[str, object] | None = None,
+) -> dict[str, str]:
+    """Return independent data, feature, execution, and model identities."""
+    payload = _round2_payload(value)
+    data_payload = {
+        "contract_id": payload["contract_id"],
+        "universe": payload["universe"],
+        "calendar": payload.get("calendar", {}),
+        "source": dict(data_identity or {}),
+    }
+    feature_payload = {
+        "feature_revision": payload["feature_revision"],
+        "feature_formulas_revision": payload["feature_formulas_revision"],
+        "feature_columns": payload["feature_columns"],
+    }
+    execution_payload = {
+        "execution_id": payload["execution_id"],
+        "entry": payload["entry"],
+        "portfolio": payload["portfolio"],
+        "exit": payload["exit"],
+        "cost": payload["cost"],
+        "price_mode": payload["price_mode"],
+        "corporate_action_mode": payload["corporate_action_mode"],
+    }
+    model_payload = {
+        "model": payload["model"],
+        "label_revision": payload["label_revision"],
+    }
+    return {
+        "data_semantic_hash": _hash_payload(data_payload),
+        "feature_semantic_hash": _hash_payload(feature_payload),
+        "execution_semantic_hash": _hash_payload(execution_payload),
+        "model_semantic_hash": _hash_payload(model_payload),
+    }
 
 
 def contract_hash(value: object | None = None) -> str:
@@ -301,6 +414,17 @@ def _json_default(value: object) -> str:
     return str(value)
 
 
+def _hash_payload(value: object) -> str:
+    payload = json.dumps(
+        value,
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=_json_default,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 __all__ = [
     "SWING_BASE_FEATURE_COLUMNS",
     "SWING_CONTRACT_ID",
@@ -313,9 +437,16 @@ __all__ = [
     "SWING_MISSINGNESS_COLUMNS",
     "SWING_MODEL_FEATURE_COLUMNS",
     "SWING_PRICE_MODE",
+    "SWING_ROUND2_CONTRACT_ID",
+    "SWING_ROUND2_EXECUTION_ID",
+    "SWING_ROUND2_FEATURE_REVISION",
+    "SWING_ROUND2_LABEL_REVISION",
     "SwingContractIdentity",
     "contract_hash",
     "swing_contract_hash",
     "swing_contract_identity",
     "swing_contract_payload",
+    "swing_round2_contract_hash",
+    "swing_round2_contract_payload",
+    "swing_semantic_hashes",
 ]

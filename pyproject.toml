@@ -9,6 +9,7 @@ description = "A-share quantitative stock selection research project."
 requires-python = ">=3.11"
 dependencies = [
     "duckdb>=1.0,<2.0",
+    "loguru>=0.7,<1.0",
     "numpy>=1.26,<2.3",
     "pandas>=2.2",
     "tushare",

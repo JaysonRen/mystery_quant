@@ -75,7 +75,7 @@ swing:
     recipe: linear_pair_v1
     train_sessions: 756
     early_stop_sessions: 60
-    calibration_sessions: 60
+    calibration_sessions: 126
     evaluation_sessions: 60
     minimum_gap_sessions: 4
     date_weight_half_life: 252
@@ -85,12 +85,22 @@ swing:
     calibration_min_trades: 200
     calibration_min_signal_dates: 40
     seed: 20260917
+    lgbm_learning_rate: 0.03
+    lgbm_num_leaves: 15
+    lgbm_max_depth: 4
+    lgbm_min_data_in_leaf: 1000
+    lgbm_max_bin: 63
+    lgbm_lambda_l1: 0.0
+    lgbm_lambda_l2: 10.0
+    lgbm_maximum_rounds: 800
+    lgbm_early_stopping_rounds: 50
+    lgbm_num_threads: 1
   research:
     minimum_oof_sessions: 252
     minimum_oof_trades: 200
     drawdown_budget: 0.12
     random_control_seeds: 200
-    bootstrap_samples: 2000
+    bootstrap_samples: 5000
     bootstrap_block_sessions: 20
     forward_minimum_sessions: 120
     forward_minimum_trades: 200

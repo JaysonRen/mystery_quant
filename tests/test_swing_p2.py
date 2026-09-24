@@ -6,6 +6,7 @@ import json
 from datetime import date, timedelta
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -27,7 +28,11 @@ from mystery_quant.factors.swing_features import (
 )
 from mystery_quant.selection.swing_contract import SWING_MODEL_FEATURE_COLUMNS
 from mystery_quant.selection.swing_universe import build_swing_universe
-from mystery_quant.strategies.swing import select_random_control, select_trend_pullback
+from mystery_quant.strategies.swing import (
+    select_random_control,
+    select_random_controls_for_date,
+    select_trend_pullback,
+)
 
 
 def _source_frames(days: int = 130) -> tuple[list[date], dict[str, pd.DataFrame]]:
@@ -299,6 +304,38 @@ def test_random_control_is_seeded_and_matches_reference_intention_count() -> Non
     assert first["ts_code"].nunique() == 3
 
 
+def test_multi_seed_random_controls_match_individual_seed_draws() -> None:
+    signal_date = date(2024, 1, 8)
+    frame = pd.DataFrame(
+        [
+            {
+                "signal_date": signal_date,
+                "ts_code": f"60000{index}.SH",
+                "eligibility_status": "eligible",
+                "market_breadth_ma20": 0.5,
+                "market_return_1d": 0.0,
+                "log_median_amount20": 17.0 + index,
+                "volatility_20d": 0.01 + index / 100,
+            }
+            for index in range(1, 7)
+        ]
+    )
+    seeds = (0, 17, 199)
+    batch = select_random_controls_for_date(
+        frame,
+        generators={seed: np.random.default_rng(seed) for seed in seeds},
+        target_count=3,
+    )
+
+    for seed in seeds:
+        expected = select_random_control(
+            frame,
+            seed=seed,
+            reference_candidates=frame.iloc[:3].loc[:, ["signal_date", "ts_code"]],
+        )
+        pd.testing.assert_frame_equal(batch[seed], expected)
+
+
 def _label_frames() -> tuple[list[date], pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     sessions = [date(2024, 2, 1) + timedelta(days=index) for index in range(7)]
     closes = [10.0, 10.0, 9.7, 9.0, 9.0, 10.0, 10.0]
@@ -510,7 +547,16 @@ def test_swing_workflow_publishes_one_atomic_generation(tmp_path: Path) -> None:
         swing={"output_root": tmp_path / "short_swing", "first_signal_date": sessions[0]},
     )
     repository = _SwingRepository(sessions, frames)
-    result = SwingDatasetWorkflow(repository, settings).build(fresh=True)
+    progress = []
+    result = SwingDatasetWorkflow(repository, settings).build(
+        fresh=True,
+        progress_callback=progress.append,
+    )
+
+    assert {update.stage for update in progress} >= {"features", "labels", "label-write"}
+    for stage in ("features", "labels", "label-write"):
+        updates = [update for update in progress if update.stage == stage]
+        assert updates[-1].completed == updates[-1].total
 
     assert result.features_path.exists()
     assert result.labels_path.exists()

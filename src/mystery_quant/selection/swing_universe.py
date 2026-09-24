@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date
 from itertools import pairwise
 from typing import Final, cast
@@ -47,6 +47,7 @@ def build_swing_universe(
     median_amount_20_yuan: int = 50_000_000,
     signal_amount_yuan: int = 20_000_000,
     distance_to_upper_min: float = 0.02,
+    history_prefix: Mapping[str, int] | None = None,
 ) -> pd.DataFrame:
     """Build all signal-day eligibility records in stable key order.
 
@@ -117,7 +118,12 @@ def build_swing_universe(
     grid["_valid_adjusted_bar"] = grid["_valid_bar"] & _positive(grid["adj_factor"])
     grid["_amount_yuan"] = _positive_numeric(grid["amount"]) * 1000.0
     grid["_median_amount20"] = _group_rolling(grid, "_amount_yuan", 20, "median")
-    grid["_history_count"] = grid.groupby("ts_code", sort=False)["_valid_bar"].cumsum()
+    cumulative_history = grid.groupby("ts_code", sort=False)["_valid_bar"].cumsum()
+    if history_prefix:
+        prefix = grid["ts_code"].map(history_prefix).fillna(0).astype("int64")
+        grid["_history_count"] = prefix + cumulative_history
+    else:
+        grid["_history_count"] = cumulative_history
     grid["_window_complete"] = (
         _group_rolling(grid, "_valid_adjusted_bar", _WINDOW_SESSIONS, "sum") == _WINDOW_SESSIONS
     )

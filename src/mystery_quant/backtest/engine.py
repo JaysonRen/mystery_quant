@@ -22,6 +22,8 @@ from mystery_quant.backtest.context import (
     Position,
 )
 from mystery_quant.strategies.swing_policy import (
+    EntryPolicy,
+    ExitPolicy,
     FeeSchedule,
     OpenEvent,
     close_exit_reason,
@@ -48,6 +50,8 @@ def run_account(
     *,
     limits: AccountLimits | None = None,
     fees: FeeSchedule | None = None,
+    entry_policy: EntryPolicy | None = None,
+    exit_policy: ExitPolicy | None = None,
 ) -> AccountRunResult:
     """Replay a frozen candidate stream through the conservative account policy.
 
@@ -68,14 +72,20 @@ def run_account(
     sessions = _validate_calendar(calendar)
     account_limits = limits or AccountLimits()
     fee_schedule = fees or FeeSchedule()
+    opening_policy = entry_policy or EntryPolicy()
+    closing_policy = exit_policy or ExitPolicy()
     state = AccountState.new(account_limits.initial_cash_cents)
     candidate_groups = _group_candidates(candidates)
     open_by_date = cast(
-        dict[date, dict[str, OpenEvent]], _group_events(open_events, "session_date")
+        Mapping[date, Mapping[str, OpenEvent]], _group_events(open_events, "session_date")
     )
     close_by_date = cast(
-        dict[date, dict[str, CloseEvent]], _group_events(close_events, "session_date")
+        Mapping[date, Mapping[str, CloseEvent]], _group_events(close_events, "session_date")
     )
+    for event_mapping in (open_by_date, close_by_date):
+        clear_cache = getattr(event_mapping, "clear_cache", None)
+        if callable(clear_cache):
+            clear_cache()
     _validate_event_dates(open_by_date, sessions, "open")
     _validate_event_dates(close_by_date, sessions, "close")
     order_numbers = count(1)
@@ -94,6 +104,7 @@ def run_account(
             sessions,
             open_by_date,
             fee_schedule,
+            opening_policy,
             order_numbers,
         )
         if account_limits.recycle_same_open_proceeds:
@@ -109,6 +120,7 @@ def run_account(
             fee_schedule,
             nav_base,
             new_buy_budget,
+            opening_policy,
             order_numbers,
         )
         _process_close(
@@ -117,6 +129,7 @@ def run_account(
             session_index,
             sessions,
             close_by_date,
+            closing_policy,
             order_numbers,
         )
 
@@ -131,6 +144,8 @@ def run_backtest(
     *,
     limits: AccountLimits | None = None,
     fees: FeeSchedule | None = None,
+    entry_policy: EntryPolicy | None = None,
+    exit_policy: ExitPolicy | None = None,
 ) -> AccountRunResult:
     """Compatibility alias for :func:`run_account`."""
     return run_account(
@@ -140,6 +155,8 @@ def run_backtest(
         close_events,
         limits=limits,
         fees=fees,
+        entry_policy=entry_policy,
+        exit_policy=exit_policy,
     )
 
 
@@ -148,8 +165,9 @@ def _process_pending_exits(
     session_date: date,
     session_index: int,
     sessions: tuple[date, ...],
-    open_by_date: dict[date, dict[str, OpenEvent]],
+    open_by_date: Mapping[date, Mapping[str, OpenEvent]],
     fees: FeeSchedule,
+    entry_policy: EntryPolicy,
     order_numbers: Iterator[int],
 ) -> int:
     """Attempt existing exit intentions before considering new entries."""
@@ -178,7 +196,7 @@ def _process_pending_exits(
             _block_order(order, "unknown", "missing_open_event", session_date)
             _reschedule_exit(position, order, session_index, sessions)
             continue
-        check = opening_eligibility(event, "sell")
+        check = opening_eligibility(event, "sell", entry_policy)
         if not check.allowed:
             _block_order(order, check.status, check.reason_code, session_date)
             _reschedule_exit(position, order, session_index, sessions)
@@ -189,6 +207,7 @@ def _process_pending_exits(
             position.entry_adj_factor,
             event.adj_factor,
             fees,
+            entry_policy,
         )
         if execution is None:
             _block_order(order, "unknown", "missing_adjustment_factor", session_date)
@@ -238,11 +257,12 @@ def _process_candidates(
     session_index: int,
     sessions: tuple[date, ...],
     candidate_groups: dict[date, tuple[CandidateIntent, ...]],
-    open_by_date: dict[date, dict[str, OpenEvent]],
+    open_by_date: Mapping[date, Mapping[str, OpenEvent]],
     limits: AccountLimits,
     fees: FeeSchedule,
     nav_base: int,
     new_buy_budget: int,
+    entry_policy: EntryPolicy,
     order_numbers: Iterator[int],
 ) -> None:
     """Try the prior session's frozen pool in rank order."""
@@ -279,7 +299,7 @@ def _process_candidates(
         if event is None:
             _block_order(order, "unknown", "missing_open_event", session_date)
             continue
-        check = opening_eligibility(event, "buy")
+        check = opening_eligibility(event, "buy", entry_policy)
         if not check.allowed:
             _block_order(order, check.status, check.reason_code, session_date)
             continue
@@ -297,7 +317,7 @@ def _process_candidates(
             max(0, state.cash_cents),
             max(0, exposure_budget),
         )
-        execution = prepare_buy(event, budget, fees, limits.lot_size)
+        execution = prepare_buy(event, budget, fees, limits.lot_size, entry_policy)
         if execution is None:
             _reject_order(order, "insufficient_cash_or_exposure", session_date)
             continue
@@ -348,7 +368,8 @@ def _process_close(
     session_date: date,
     session_index: int,
     sessions: tuple[date, ...],
-    close_by_date: dict[date, dict[str, CloseEvent]],
+    close_by_date: Mapping[date, Mapping[str, CloseEvent]],
+    exit_policy: ExitPolicy,
     order_numbers: Iterator[int],
 ) -> None:
     """Mark positions, preserve stale valuations, and schedule first exit intents."""
@@ -373,7 +394,7 @@ def _process_close(
             continue
         age = session_index - position.entry_session_index
         gross_return = _gross_return(position, event) if is_current and event is not None else None
-        reason = close_exit_reason(age, gross_return)
+        reason = close_exit_reason(age, gross_return, exit_policy)
         if reason is None:
             continue
         position.pending_exit = True
@@ -446,8 +467,10 @@ def _group_candidates(candidates: CandidateInput) -> dict[date, tuple[CandidateI
 def _group_events(
     events: OpenEventInput | CloseEventInput,
     date_attribute: str,
-) -> dict[date, dict[str, OpenEvent | CloseEvent]]:
+) -> Mapping[date, Mapping[str, OpenEvent | CloseEvent]]:
     """Normalize event lists or date-keyed event mappings."""
+    if isinstance(events, Mapping) and getattr(events, "_round2_grouped_events", False):
+        return cast(Mapping[date, Mapping[str, OpenEvent | CloseEvent]], events)
     values: list[OpenEvent | CloseEvent] = []
     if isinstance(events, Mapping):
         for group in events.values():

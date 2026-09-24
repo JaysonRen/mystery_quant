@@ -56,6 +56,50 @@ _RISK_PRESENT_VALUES = frozenset(
 _FULL_DAY_TIMINGS = frozenset({"09:30-15:00", "09:30-11:30,13:00-15:00"})
 
 
+@dataclass(frozen=True)
+class EntryPolicy:
+    """Opening-gap limits shared by labels, broker, and account replay."""
+
+    gap_min: float = -0.02
+    gap_max: float = 0.02
+
+    def __post_init__(self) -> None:
+        """Validate the configured opening interval."""
+        if not all(isfinite(value) for value in (self.gap_min, self.gap_max)):
+            raise ValueError("entry gap limits must be finite")
+        if self.gap_min >= self.gap_max:
+            raise ValueError("entry gap_min must be less than gap_max")
+
+
+@dataclass(frozen=True)
+class ExitPolicy:
+    """Close-decision thresholds shared by labels and account replay."""
+
+    close_stop_return: float = -0.025
+    close_take_return: float = 0.04
+    no_progress_after_one_night: float = 0.0
+    maximum_planned_nights: int = 3
+
+    def __post_init__(self) -> None:
+        """Validate the configured close policy."""
+        returns = (
+            self.close_stop_return,
+            self.close_take_return,
+            self.no_progress_after_one_night,
+        )
+        if not all(isfinite(value) for value in returns):
+            raise ValueError("exit returns must be finite")
+        if self.close_stop_return >= self.close_take_return:
+            raise ValueError("exit stop must be below exit take")
+        if type(self.maximum_planned_nights) is not int or self.maximum_planned_nights <= 0:
+            raise ValueError("maximum_planned_nights must be positive")
+
+    @property
+    def time_exit_age(self) -> int:
+        """Return the close age that schedules the final planned-night exit."""
+        return max(0, self.maximum_planned_nights - 1)
+
+
 @dataclass(frozen=True, init=False)
 class FeeSchedule:
     """Integer fee assumptions used by both labels and the account replay."""
@@ -316,10 +360,15 @@ def affordable_quantity(
     return low * lot_size
 
 
-def opening_eligibility(event: OpenEvent, side: Side) -> ExecutionCheck:
+def opening_eligibility(
+    event: OpenEvent,
+    side: Side,
+    policy: EntryPolicy | None = None,
+) -> ExecutionCheck:
     """Check conservative next-open eligibility without using future daily fields."""
     if side not in ("buy", "sell"):
         raise ValueError("unsupported trade side")
+    entry_policy = policy or EntryPolicy()
     evidence = _evidence_state(event.evidence_status)
     if evidence is not True:
         return _check(side, False, "unknown", "execution_evidence_unknown")
@@ -358,9 +407,12 @@ def opening_eligibility(event: OpenEvent, side: Side) -> ExecutionCheck:
     pre_close_cents = cast(int, event.pre_close_cents)
     if open_cents <= down_limit_cents or open_cents >= up_limit_cents:
         return _check(side, False, "blocked", "opening_price_at_limit")
-    if open_cents * 100 < pre_close_cents * 98:
+    gap_min = Decimal(str(entry_policy.gap_min))
+    gap_max = Decimal(str(entry_policy.gap_max))
+    open_ratio = Decimal(open_cents) / Decimal(pre_close_cents) - Decimal("1")
+    if open_ratio < gap_min:
         return _check(side, False, "blocked", "opening_gap_below_minus_2pct")
-    if open_cents * 100 > pre_close_cents * 102:
+    if open_ratio > gap_max:
         return _check(side, False, "blocked", "opening_gap_above_plus_2pct")
     return _check(side, True, "eligible", "eligible")
 
@@ -376,19 +428,24 @@ def next_session_date(session: date, calendar: tuple[date, ...]) -> date | None:
     return calendar[position + 1] if position + 1 < len(calendar) else None
 
 
-def close_exit_reason(age_sessions: int, gross_return: float | None) -> str | None:
+def close_exit_reason(
+    age_sessions: int,
+    gross_return: float | None,
+    policy: ExitPolicy | None = None,
+) -> str | None:
     """Return the first reason to schedule a sale at the next market open."""
     if type(age_sessions) is not int or age_sessions < 0:
         raise ValueError("position age must be a non-negative integer")
-    if age_sessions >= 2:
+    exit_policy = policy or ExitPolicy()
+    if age_sessions >= exit_policy.time_exit_age:
         return "time_exit"
     if gross_return is None or not isfinite(gross_return):
         return "information_risk"
-    if gross_return <= -0.025:
+    if gross_return <= exit_policy.close_stop_return:
         return "close_stop"
-    if gross_return >= 0.04:
+    if gross_return >= exit_policy.close_take_return:
         return "close_take"
-    if age_sessions == 1 and gross_return <= 0:
+    if age_sessions == 1 and gross_return <= exit_policy.no_progress_after_one_night:
         return "no_progress"
     return None
 
@@ -437,9 +494,10 @@ def prepare_buy(
     budget_cents: int,
     fees: FeeSchedule,
     lot_size: int = 100,
+    entry_policy: EntryPolicy | None = None,
 ) -> BuyExecution | None:
     """Prepare a buy only when the opening event passes the common policy."""
-    check = opening_eligibility(event, "buy")
+    check = opening_eligibility(event, "buy", entry_policy)
     if not check.allowed:
         return None
     if _positive_factor(event.adj_factor) is None:
@@ -465,9 +523,10 @@ def prepare_sell(
     entry_adj_factor: Decimal | None,
     current_adj_factor: Decimal | None,
     fees: FeeSchedule,
+    entry_policy: EntryPolicy | None = None,
 ) -> SellExecution | None:
     """Prepare a proxy sell while retaining the actual raw share quantity."""
-    check = opening_eligibility(event, "sell")
+    check = opening_eligibility(event, "sell", entry_policy)
     if not check.allowed:
         return None
     if type(raw_quantity) is not int or raw_quantity <= 0:
@@ -564,6 +623,14 @@ def _opening_suspension(suspend_type: str | None, timing: str | None) -> bool | 
     return any(start <= "09:30" < end for start, end in parsed)
 
 
+def opening_suspension_state(
+    suspend_type: str | None,
+    timing: str | None,
+) -> bool | None:
+    """Return whether a suspension record blocks the opening."""
+    return _opening_suspension(suspend_type, timing)
+
+
 def _parse_timing(value: str) -> tuple[str, str] | None:
     match = fullmatch(r"(\d{2}:\d{2})-(\d{2}:\d{2})", value)
     if match is None:
@@ -613,7 +680,9 @@ def _decimal_or_none(value: object) -> Decimal | None:
 
 __all__ = [
     "BuyExecution",
+    "EntryPolicy",
     "ExecutionCheck",
+    "ExitPolicy",
     "FeeSchedule",
     "OpenEvent",
     "SellExecution",
@@ -623,6 +692,7 @@ __all__ = [
     "fee_breakdown",
     "next_session_date",
     "opening_eligibility",
+    "opening_suspension_state",
     "prepare_buy",
     "prepare_sell",
     "rounded_rate",

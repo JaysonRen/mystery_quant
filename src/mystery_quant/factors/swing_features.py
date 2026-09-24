@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date
 from itertools import pairwise
 from typing import Final, cast
@@ -26,6 +26,8 @@ SWING_FEATURE_COLUMNS: Final[tuple[str, ...]] = (
     "ts_code",
     *SWING_MODEL_FEATURE_COLUMNS,
     *tuple(column for column in SWING_UNIVERSE_COLUMNS if column not in ("signal_date", "ts_code")),
+    "local_eligibility_status",
+    "local_eligibility_reason",
     "market_price_coverage",
 )
 
@@ -49,6 +51,8 @@ def build_swing_features(
     signal_amount_yuan: int = 20_000_000,
     distance_to_upper_min: float = 0.02,
     market_return_coverage_min: float = 0.95,
+    history_prefix: Mapping[str, int] | None = None,
+    market_context_prefix: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Build one calendar-aligned frame containing the fixed 30 model inputs.
 
@@ -97,6 +101,7 @@ def build_swing_features(
             median_amount_20_yuan=median_amount_20_yuan,
             signal_amount_yuan=signal_amount_yuan,
             distance_to_upper_min=distance_to_upper_min,
+            history_prefix=history_prefix,
         )
     else:
         local_universe = _prepare_universe(universe)
@@ -104,7 +109,13 @@ def build_swing_features(
     basic = daily_basic if daily_basic is not None else pd.DataFrame()
     grid = _build_grid(base, sessions, adj_factor, basic, stock_limit)
     _calculate_price_features(grid)
-    market = _calculate_market_features(grid, local_universe, sessions, market_return_coverage_min)
+    market = _calculate_market_features(
+        grid,
+        local_universe,
+        sessions,
+        market_return_coverage_min,
+        market_context_prefix=market_context_prefix,
+    )
     grid = grid.merge(market, on="signal_date", how="left", validate="many_to_one")
     grid["relative_return_5d"] = grid["return_5d"] - grid["_market_return_5d"]
     grid["relative_return_20d"] = grid["return_20d"] - grid["_market_return_20d"]
@@ -129,6 +140,8 @@ def build_swing_features(
     signal_rows["eligibility_reason"] = signal_rows["eligibility_reason"].fillna(
         "invalid_required_price"
     )
+    signal_rows["local_eligibility_status"] = signal_rows["eligibility_status"]
+    signal_rows["local_eligibility_reason"] = signal_rows["eligibility_reason"]
     signal_rows["observed_history_count"] = signal_rows["observed_history_count"].fillna(0)
     signal_rows["source_quality_flags"] = _merge_quality_flags(
         signal_rows["source_quality_flags"], signal_rows["_market_context_unknown"]
@@ -244,6 +257,8 @@ def _calculate_market_features(
     universe: pd.DataFrame,
     sessions: tuple[date, ...],
     coverage_min: float,
+    *,
+    market_context_prefix: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     keys = universe.loc[
         universe["eligibility_status"].eq("eligible"), ["signal_date", "ts_code"]
@@ -295,10 +310,12 @@ def _calculate_market_features(
         daily_market["_market_coverage"].lt(coverage_min).fillna(True), "_market_return_1d"
     ] = np.nan
     daily_market = daily_market.reindex(sessions)
+    daily_market = _prepend_market_context(daily_market, market_context_prefix)
+    full_sessions = tuple(daily_market.index)
     market_1d = daily_market["_market_return_1d"]
     market_5d = _compound_rolling(market_1d, 5)
     market_20d = _compound_rolling(market_1d, 20)
-    result = pd.DataFrame(index=pd.Index(sessions, name="signal_date"))
+    result = pd.DataFrame(index=pd.Index(full_sessions, name="signal_date"))
     result["_market_return_1d"] = market_1d
     result["_market_return_5d"] = market_5d
     result["_market_return_20d"] = market_20d
@@ -313,7 +330,44 @@ def _calculate_market_features(
         | result["_market_limit_down_ratio"].isna()
     )
     result["_market_context_unknown"] = result["_market_context_unknown"].fillna(True)
-    return result.reset_index()
+    return result.loc[list(sessions)].reset_index()
+
+
+def _prepend_market_context(
+    current: pd.DataFrame,
+    prefix: pd.DataFrame | None,
+) -> pd.DataFrame:
+    """Prepend completed market sessions before rolling current batch values."""
+    if prefix is None or prefix.empty:
+        return current
+    required = {"signal_date", "market_return_1d"}
+    if not required.issubset(prefix.columns):
+        return current
+    previous = prefix.loc[
+        :,
+        [
+            "signal_date",
+            "market_return_1d",
+            "market_breadth_ma20",
+            "market_limit_down_ratio",
+            "market_price_coverage",
+        ],
+    ].copy()
+    previous["signal_date"] = pd.to_datetime(previous["signal_date"], errors="coerce").dt.date
+    previous = previous.dropna(subset=["signal_date"])
+    previous = previous.rename(
+        columns={
+            "market_return_1d": "_market_return_1d",
+            "market_breadth_ma20": "_market_breadth_ma20",
+            "market_limit_down_ratio": "_market_limit_down_ratio",
+            "market_price_coverage": "_market_coverage",
+        }
+    )
+    previous = previous.set_index("signal_date")
+    previous = previous.loc[~previous.index.duplicated(keep="last")]
+    combined = pd.concat([previous, current], axis=0)
+    combined = combined[~combined.index.duplicated(keep="last")]
+    return combined.sort_index()
 
 
 def _compound_rolling(values: pd.Series, window: int) -> pd.Series:

@@ -189,6 +189,68 @@ def select_random_control(
     )
 
 
+def select_random_controls_for_date(
+    features: pd.DataFrame,
+    *,
+    generators: Mapping[int, np.random.Generator],
+    target_count: int,
+    pool_size: int = 5,
+    breadth_min: float = 0.35,
+    daily_market_return_min: float = -0.02,
+) -> dict[int, pd.DataFrame]:
+    """Select multiple seeded controls after preparing one signal date once."""
+    if type(target_count) is not int or target_count < 0:
+        raise ValueError("target_count must be a non-negative integer")
+    if type(pool_size) is not int or pool_size <= 0:
+        raise ValueError("pool_size must be a positive integer")
+    _validate_gate(breadth_min, daily_market_return_min)
+    if any(type(seed) is not int for seed in generators):
+        raise ValueError("random-control seeds must be integers")
+    data = _prepare_random_features(features)
+    if data.empty:
+        return {seed: _empty_candidates() for seed in generators}
+    data = data.loc[_market_gate(data, breadth_min, daily_market_return_min)].copy()
+    if data.empty:
+        return {seed: _empty_candidates() for seed in generators}
+    if data["signal_date"].nunique() != 1:
+        raise ValueError("multi-seed random controls require exactly one signal date")
+    target = min(target_count, pool_size, len(data.index))
+    if target == 0:
+        return {seed: _empty_candidates() for seed in generators}
+
+    amount_bucket = _rank_bucket(data["log_median_amount20"])
+    volatility_bucket = _rank_bucket(data["volatility_20d"])
+    strata = (amount_bucket + ":" + volatility_bucket).to_numpy(dtype=object)
+    stratum_positions = tuple(np.flatnonzero(strata == value) for value in np.unique(strata))
+    result: dict[int, pd.DataFrame] = {}
+    for seed, generator in generators.items():
+        random_order = generator.random(len(data.index))
+        representatives = np.asarray(
+            [positions[np.argmin(random_order[positions])] for positions in stratum_positions],
+            dtype=np.int64,
+        )
+        is_representative = np.zeros(len(data.index), dtype=bool)
+        is_representative[representatives] = True
+        remaining = np.flatnonzero(~is_representative)
+        fill_count = max(0, target - len(representatives))
+        if fill_count < len(remaining):
+            remaining = remaining[
+                np.argpartition(random_order[remaining], fill_count - 1)[:fill_count]
+            ]
+        selected_positions = np.concatenate((representatives, remaining))
+        selected_positions = selected_positions[
+            np.argsort(random_order[selected_positions], kind="stable")[:target]
+        ]
+        sampled = data.iloc[selected_positions].copy()
+        sampled["rank"] = np.arange(1, len(sampled.index) + 1)
+        sampled["selector_id"] = RANDOM_CONTROL_SELECTOR_ID
+        sampled["score"] = None
+        result[seed] = sampled.loc[
+            :, ["signal_date", "ts_code", "rank", "selector_id", "score"]
+        ].reset_index(drop=True)
+    return result
+
+
 def _prepare_features(frame: pd.DataFrame) -> pd.DataFrame:
     required = {
         "signal_date",
@@ -338,6 +400,7 @@ __all__ = [
     "RULE_SELECTOR_ID",
     "score_trend_pullback",
     "select_random_control",
+    "select_random_controls_for_date",
     "select_swing_candidates",
     "select_trend_pullback",
 ]

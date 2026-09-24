@@ -156,7 +156,8 @@ def prices_to_cents(values: pd.Series) -> pd.Series:
         A nullable integer series aligned to ``values``.
 
     """
-    text = values.astype("string").str.strip()
-    unique_values = text.dropna().unique()
+    # Raw DuckDB prices are already numeric; normalizing every row to a pandas
+    # StringArray creates a large temporary allocation on historical batches.
+    unique_values = pd.unique(values.dropna())
     converted = {value: price_to_cents(value) for value in unique_values}
-    return text.map(converted).astype("Int64")
+    return values.map(converted).astype("Int64")

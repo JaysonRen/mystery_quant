@@ -6,6 +6,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date
 from math import ceil
+from typing import cast
 
 import numpy as np
 
@@ -193,6 +194,173 @@ def build_research_evaluation(
     }
 
 
+def build_round2_research_evaluation(
+    accounts: Mapping[str, AccountEvidence],
+    stress_accounts: Mapping[int, Mapping[str, AccountEvidence]],
+    settings: SwingResearchSettings,
+    *,
+    bootstrap_seed: int = 20260921,
+) -> dict[str, object]:
+    """Evaluate the predeclared five round2 account comparisons.
+
+    Missing model accounts are recorded as unavailable. They are never
+    replaced by the rule account or by a fallback model, so a partial run can
+    publish diagnostic evidence without publishing research support.
+    """
+    names = ("rule", "linear", "tree")
+    available = {name: accounts[name] for name in names if name in accounts}
+    comparisons: dict[str, object] = {}
+    for name in names:
+        account = available.get(name)
+        if account is not None:
+            comparisons[f"{name}_vs_cash"] = _round2_comparison(
+                account.daily_returns.values(), settings, bootstrap_seed
+            )
+    rule = available.get("rule")
+    if rule is not None:
+        for name in ("linear", "tree"):
+            model = available.get(name)
+            if model is None:
+                continue
+            values = _paired_difference(model.daily_returns, rule.daily_returns)
+            comparisons[f"{name}_vs_rule"] = _round2_comparison(values, settings, bootstrap_seed)
+
+    gates: dict[str, object] = {}
+    reasons: list[str] = []
+    hard_rejection = False
+    insufficient = False
+    for name in names:
+        account = available.get(name)
+        if account is None:
+            reasons.append(f"{name}_account_unavailable")
+            insufficient = True
+            continue
+        gate = _round2_account_gate(
+            name,
+            account,
+            comparisons,
+            stress_accounts,
+            settings,
+        )
+        gates[name] = gate
+        if gate["hard_rejection"]:
+            hard_rejection = True
+        if gate["insufficient"]:
+            insufficient = True
+        reasons.extend(cast(list[str], gate["reasons"]))
+    if hard_rejection:
+        decision = "research_rejected"
+    elif insufficient:
+        decision = "insufficient_evidence"
+    else:
+        decision = "research_supported"
+    return {
+        "decision": decision,
+        "reasons": list(dict.fromkeys(reasons)),
+        "comparisons": comparisons,
+        "gates": gates,
+        "available_accounts": sorted(available),
+        "required_accounts": list(names),
+        "bootstrap": {
+            "samples": settings.bootstrap_samples,
+            "primary_block_sessions": 20,
+            "sensitivity_blocks": [10, 40],
+            "seed": bootstrap_seed,
+            "formal_lower_bound": "one_sided_99_lower_bound",
+        },
+    }
+
+
+def _round2_account_gate(
+    name: str,
+    account: AccountEvidence,
+    comparisons: Mapping[str, object],
+    stress_accounts: Mapping[int, Mapping[str, AccountEvidence]],
+    settings: SwingResearchSettings,
+) -> dict[str, object]:
+    metrics = account.metrics
+    reasons: list[str] = []
+    hard_rejection = False
+    insufficient = False
+    total_return = _finite_number(metrics.get("total_return"))
+    trades = _integer_metric(metrics, "closed_position_count")
+    drawdown = _finite_number(metrics.get("max_drawdown"))
+    if total_return is None or total_return <= 0:
+        reasons.append(f"{name}_not_net_profitable")
+        hard_rejection = True
+    if account.observed_sessions < settings.minimum_oof_sessions:
+        reasons.append(f"{name}_insufficient_oos_sessions")
+        insufficient = True
+    if trades < settings.minimum_oof_trades:
+        reasons.append(f"{name}_insufficient_completed_trades")
+        insufficient = True
+    if drawdown is None:
+        reasons.append(f"{name}_drawdown_unavailable")
+        insufficient = True
+    elif abs(drawdown) > settings.drawdown_budget:
+        reasons.append(f"{name}_drawdown_budget_exceeded")
+        hard_rejection = True
+    cash = _bootstrap_gate(comparisons.get(f"{name}_vs_cash"))
+    if cash is None:
+        reasons.append(f"{name}_vs_cash_bootstrap_unavailable")
+        insufficient = True
+    elif cash <= 0:
+        reasons.append(f"{name}_vs_cash_99_lower_bound_non_positive")
+        insufficient = True
+    if name in {"linear", "tree"}:
+        delta = _bootstrap_gate(comparisons.get(f"{name}_vs_rule"))
+        if delta is None:
+            reasons.append(f"{name}_vs_rule_bootstrap_unavailable")
+            insufficient = True
+        elif delta <= 0:
+            reasons.append(f"{name}_vs_rule_99_lower_bound_non_positive")
+            insufficient = True
+    stress = stress_accounts.get(25, {}).get(name)
+    stress_return = _finite_number(stress.metrics.get("total_return")) if stress else None
+    if stress is None:
+        reasons.append(f"{name}_stress_25bp_unavailable")
+        insufficient = True
+    elif stress_return is None or stress_return <= 0:
+        reasons.append(f"{name}_stress_25bp_not_net_profitable")
+        hard_rejection = True
+    return {
+        "passed": not reasons,
+        "reasons": reasons,
+        "hard_rejection": hard_rejection,
+        "insufficient": insufficient,
+        "metrics": metrics,
+        "observed_sessions": account.observed_sessions,
+        "completed_trade_count": trades,
+    }
+
+
+def _round2_comparison(
+    values: Iterable[float],
+    settings: SwingResearchSettings,
+    seed: int,
+) -> dict[str, object]:
+    report = _comparison_report(values, settings, seed)
+    bootstrap = report.get("bootstrap")
+    if isinstance(bootstrap, Mapping):
+        report["formal_bootstrap"] = bootstrap.get("20")
+    return report
+
+
+def _paired_difference(
+    left: Mapping[date, float], right: Mapping[date, float]
+) -> tuple[float, ...]:
+    return tuple(left[session] - right[session] for session in sorted(set(left) & set(right)))
+
+
+def _bootstrap_gate(comparison: object) -> float | None:
+    if not isinstance(comparison, Mapping):
+        return None
+    value = comparison.get("formal_bootstrap")
+    if not isinstance(value, Mapping) or value.get("status") != "computed":
+        return None
+    return _finite_number(value.get("one_sided_99_lower_bound"))
+
+
 def _daily_returns(result: AccountRunResult) -> dict[date, float]:
     values: dict[date, float] = {}
     previous_nav = result.state.initial_cash_cents
@@ -267,6 +435,7 @@ def _moving_block_bootstrap(
         "bootstrap_samples": samples,
         "mean_daily_difference": float(array.mean()),
         "one_sided_95_lower_bound": float(np.quantile(means, 0.05)),
+        "one_sided_99_lower_bound": float(np.quantile(means, 0.01)),
         "two_sided_90_lower_bound": float(np.quantile(means, 0.05)),
         "two_sided_90_upper_bound": float(np.quantile(means, 0.95)),
         "seed": seed,
@@ -361,4 +530,9 @@ def _mapping_value(value: object, key: str) -> Mapping[str, object]:
     return result if isinstance(result, Mapping) else {}
 
 
-__all__ = ["AccountEvidence", "build_research_evaluation", "capture_account_evidence"]
+__all__ = [
+    "AccountEvidence",
+    "build_research_evaluation",
+    "build_round2_research_evaluation",
+    "capture_account_evidence",
+]

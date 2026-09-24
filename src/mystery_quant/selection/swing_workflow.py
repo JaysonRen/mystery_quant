@@ -13,9 +13,10 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from itertools import pairwise
 from pathlib import Path
-from typing import Final, cast
+from typing import Final, Literal, cast
 
 import pandas as pd
+from loguru import logger
 
 from mystery_quant.backtest.context import (
     AccountLimits,
@@ -36,8 +37,8 @@ from mystery_quant.constants import (
     STOCK_SUSPEND_DATASET,
 )
 from mystery_quant.data.repository import DataRepository
-from mystery_quant.selection.dataset_contract import price_to_cents
 from mystery_quant.selection.swing_contract import swing_contract_hash
+from mystery_quant.selection.swing_events import build_swing_events
 from mystery_quant.selection.swing_reporting import (
     AccountEvidence,
     build_research_evaluation,
@@ -49,8 +50,9 @@ from mystery_quant.strategies.swing import (
     select_random_control,
     select_swing_candidates,
 )
-from mystery_quant.strategies.swing_policy import FeeSchedule
+from mystery_quant.strategies.swing_policy import EntryPolicy, ExitPolicy, FeeSchedule
 from mystery_quant.utils.adaptive_memory import AdaptiveChunkConfig, read_csv_adaptive
+from mystery_quant.utils.progress import ProgressCallback, ProgressUpdate
 
 _FEATURE_USE_COLUMNS: Final[tuple[str, ...]] = (
     "signal_date",
@@ -488,18 +490,43 @@ def run_swing_research(
     *,
     start_date: date,
     end_date: date,
-    suite: str = "core",
+    suite: Literal["core", "model-pair", "round2-rule"] = "core",
+    progress_callback: ProgressCallback | None = None,
 ) -> SwingResearchResult:
     """Run the registered rule and fixed random-control account studies."""
+    logger.info(
+        "swing-research started suite={} signal_range={}:{}",
+        suite,
+        start_date,
+        end_date,
+    )
+    if suite in {"model-pair", "round2-rule"}:
+        from mystery_quant.selection.swing_round2_research import run_swing_round2_research
+
+        return run_swing_round2_research(
+            repository,
+            settings,
+            start_date=start_date,
+            end_date=end_date,
+            suite=suite,
+            progress_callback=progress_callback,
+        )
     if suite != "core":
-        raise SwingWorkflowError("only the core swing research suite is available in P2")
+        raise SwingWorkflowError("unknown swing research suite")
     if start_date > end_date:
         raise SwingWorkflowError("research start date must not exceed end date")
+    logger.info("swing-research loading dataset contract={}", settings.swing.contract_id)
     snapshot = load_swing_dataset(settings)
     latest = _state_date(snapshot.state, "completed_signal_date")
     if latest is None or end_date > latest:
         raise SwingWorkflowError("swing research range exceeds the dataset")
     features = _filter_dates(_read_features(snapshot.features_path, settings), start_date, end_date)
+    logger.info(
+        "swing-research dataset loaded generation={} feature_rows={} signal_dates={}",
+        snapshot.generation_id,
+        len(features.index),
+        features["signal_date"].nunique() if "signal_date" in features else 0,
+    )
     calendar = _read_calendar(snapshot.calendar_path)
     _validate_calendar_range(calendar, start_date, end_date)
     research_calendar = calendar[calendar.index(start_date) :]
@@ -514,6 +541,17 @@ def run_swing_research(
     ]
     target_counts = _candidate_counts(rule_candidates, features)
     seed_count = settings.swing.research.random_control_seeds
+    if progress_callback is not None:
+        progress_callback(
+            ProgressUpdate(
+                task="swing-research",
+                stage="random-controls",
+                completed=0,
+                total=seed_count,
+                unit="seed",
+                detail="building fixed random controls",
+            )
+        )
     for seed in range(seed_count):
         random_candidates = select_random_control(
             features,
@@ -527,12 +565,46 @@ def run_swing_research(
         trial_frames.append(
             (f"random-{seed:03d}", RANDOM_CONTROL_SELECTOR_ID, seed, random_candidates)
         )
+        if progress_callback is not None:
+            progress_callback(
+                ProgressUpdate(
+                    task="swing-research",
+                    stage="random-controls",
+                    completed=seed + 1,
+                    total=seed_count,
+                    unit="seed",
+                    detail=f"seed={seed} candidates={len(random_candidates.index)}",
+                )
+            )
     codes = sorted(
         {
             str(code)
             for _, _, _, candidate_frame in trial_frames
             for code in candidate_frame.get("ts_code", pd.Series(dtype="string")).dropna()
         }
+    )
+    logger.info(
+        "swing-research candidates ready rule_candidates={} trials={} unique_codes={}",
+        len(rule_candidates.index),
+        len(trial_frames),
+        len(codes),
+    )
+    if progress_callback is not None:
+        progress_callback(
+            ProgressUpdate(
+                task="swing-research",
+                stage="market-events",
+                completed=0,
+                total=1,
+                unit="load",
+                detail=f"codes={len(codes)}",
+            )
+        )
+    logger.info(
+        "swing-research loading market events range={}:{} codes={}",
+        research_calendar[0],
+        research_calendar[-1],
+        len(codes),
     )
     open_events, close_events = _build_market_events(
         repository,
@@ -541,8 +613,34 @@ def run_swing_research(
         codes,
         research_calendar,
     )
+    logger.info(
+        "swing-research market events loaded open_events={} close_events={}",
+        len(open_events),
+        len(close_events),
+    )
+    if progress_callback is not None:
+        progress_callback(
+            ProgressUpdate(
+                task="swing-research",
+                stage="market-events",
+                completed=1,
+                total=1,
+                unit="load",
+                detail=f"open={len(open_events)} close={len(close_events)}",
+            )
+        )
     limits = _account_limits(settings)
     fees = _fee_schedule(settings)
+    entry_policy = EntryPolicy(
+        gap_min=settings.swing.entry.gap_min,
+        gap_max=settings.swing.entry.gap_max,
+    )
+    exit_policy = ExitPolicy(
+        close_stop_return=settings.swing.exit.close_stop_return,
+        close_take_return=settings.swing.exit.close_take_return,
+        no_progress_after_one_night=settings.swing.exit.no_progress_after_one_night,
+        maximum_planned_nights=settings.swing.exit.maximum_planned_nights,
+    )
     experiment_id = _run_id("research", snapshot.contract_hash)
     output_root = snapshot.root / "research"
     output_root.mkdir(parents=True, exist_ok=True)
@@ -561,7 +659,20 @@ def run_swing_research(
             impact_bps: {} for impact_bps in settings.swing.cost.stress_impact_bps
         }
         generated_at = datetime.now(UTC).isoformat()
-        for trial_id, selector_id, trial_seed, frame in trial_frames:
+        if progress_callback is not None:
+            progress_callback(
+                ProgressUpdate(
+                    task="swing-research",
+                    stage="account-replay",
+                    completed=0,
+                    total=len(trial_frames),
+                    unit="trial",
+                    detail="base and cost-stress accounts",
+                )
+            )
+        for trial_index, (trial_id, selector_id, trial_seed, frame) in enumerate(
+            trial_frames, start=1
+        ):
             intents = _candidate_intents(frame, selector_id)
             for row in frame.itertuples(index=False):
                 candidate_rows.append(
@@ -583,6 +694,8 @@ def run_swing_research(
                 close_events,
                 limits=limits,
                 fees=fees,
+                entry_policy=entry_policy,
+                exit_policy=exit_policy,
             )
             accounts[trial_id] = capture_account_evidence(account)
             stress_metrics: dict[str, object] = {}
@@ -594,6 +707,8 @@ def run_swing_research(
                     close_events,
                     limits=limits,
                     fees=_fee_schedule(settings, impact_bps=impact_bps),
+                    entry_policy=entry_policy,
+                    exit_policy=exit_policy,
                 )
                 stress_trial_accounts[trial_id] = capture_account_evidence(stress_account)
                 stress_metrics[str(impact_bps)] = account_metrics(stress_account).as_dict()
@@ -618,6 +733,29 @@ def run_swing_research(
                     "reason": "rule_and_random_control_replay",
                 }
             )
+            if progress_callback is not None:
+                progress_callback(
+                    ProgressUpdate(
+                        task="swing-research",
+                        stage="account-replay",
+                        completed=trial_index,
+                        total=len(trial_frames),
+                        unit="trial",
+                        detail=(
+                            f"trial={trial_id} candidates={len(frame.index)} "
+                            f"fills={metrics['filled_order_count']}"
+                        ),
+                    )
+                )
+            if trial_index == 1 or trial_index % 25 == 0 or trial_index == len(trial_frames):
+                logger.info(
+                    "swing-research replay progress={}/{} trial={} fills={}",
+                    trial_index,
+                    len(trial_frames),
+                    trial_id,
+                    metrics["filled_order_count"],
+                )
+        logger.info("swing-research evaluating completed account paths trials={}", len(accounts))
         evaluation = build_research_evaluation(
             accounts,
             stress_accounts,
@@ -688,9 +826,18 @@ def run_swing_research(
                 "published_at": datetime.now(UTC).isoformat(),
             },
         )
-    except Exception:
+    except Exception as exc:
         _remove_directory(staging)
+        logger.error("swing-research failed error_type={}", type(exc).__name__)
         raise
+    logger.info(
+        "swing-research completed experiment={} decision={} trials={} candidates={} output={}",
+        experiment_id,
+        evaluation["decision"],
+        len(trial_rows),
+        len(candidate_rows),
+        final_root,
+    )
     return SwingResearchResult(
         "completed",
         experiment_id,
@@ -768,56 +915,18 @@ def _build_market_events(
         start_date,
         end_date,
     )
-    daily_rows = _keyed_rows(daily, ("open", "close", "pre_close"))
-    limit_rows = _keyed_rows(limits, ("pre_close", "up_limit", "down_limit"))
-    factor_rows = _keyed_rows(factors, ("adj_factor",))
-    suspension_rows = _keyed_rows(suspensions, ("suspend_type", "suspend_timing"))
-    risk_rows = _keyed_rows(risks, ("name", "type", "type_name"))
-    known_suspension_dates = _successful_observation_dates(suspension_observations)
-    known_risk_dates = _successful_observation_dates(risk_observations)
-    code_set = set(codes)
-    open_events: list[OpenEvent] = []
-    close_events: list[CloseEvent] = []
-    for session in calendar:
-        for code in sorted(code_set):
-            key = (session, code)
-            daily_row = daily_rows.get(key)
-            if daily_row is None:
-                continue
-            limit_row = limit_rows.get(key, {})
-            factor_row = factor_rows.get(key, {})
-            suspension_row = suspension_rows.get(key, {})
-            risk_present = key in risk_rows
-            risk_known = session in known_risk_dates
-            suspension_known = session in known_suspension_dates
-            open_events.append(
-                OpenEvent(
-                    session_date=session,
-                    ts_code=code,
-                    open_cents=price_to_cents(daily_row.get("open")),
-                    pre_close_cents=price_to_cents(
-                        limit_row.get("pre_close", daily_row.get("pre_close"))
-                    ),
-                    up_limit_cents=price_to_cents(limit_row.get("up_limit")),
-                    down_limit_cents=price_to_cents(limit_row.get("down_limit")),
-                    suspend_type=_text_or_none(suspension_row.get("suspend_type")),
-                    suspend_timing=_text_or_none(suspension_row.get("suspend_timing")),
-                    risk_status="ST" if risk_present else ("normal" if risk_known else None),
-                    evidence_status="known" if suspension_known else "unknown",
-                    risk_status_unknown=not risk_known,
-                    adj_factor=_decimal_or_none(factor_row.get("adj_factor")),
-                )
-            )
-            close_events.append(
-                CloseEvent(
-                    session_date=session,
-                    ts_code=code,
-                    close_cents=price_to_cents(daily_row.get("close")),
-                    adj_factor=_decimal_or_none(factor_row.get("adj_factor")),
-                    evidence_status="known",
-                )
-            )
-    return tuple(open_events), tuple(close_events)
+    events = build_swing_events(
+        daily,
+        limits,
+        suspensions,
+        factors,
+        risks,
+        stock_st_observations=risk_observations,
+        stock_suspend_observations=suspension_observations,
+        calendar=calendar,
+        codes=codes,
+    )
+    return events.open_events, events.close_events
 
 
 def _candidate_intents(frame: pd.DataFrame, selector_id: str) -> tuple[CandidateIntent, ...]:

@@ -132,10 +132,16 @@ class SwingMarketGateSettings(_SwingModel):
 class SwingModelSettings(_SwingModel):
     """Registered future model settings kept separate from the old rank model."""
 
-    recipe: Literal["rule_trend_pullback_v1", "linear_pair_v1", "lgbm_pair_v1"] = "linear_pair_v1"
+    recipe: Literal[
+        "rule_trend_pullback_v1",
+        "linear_pair_v1",
+        "lgbm_pair_v1",
+        "linear_pair_v2",
+        "lgbm_pair_v2",
+    ] = "linear_pair_v1"
     train_sessions: int = Field(default=756, gt=0)
     early_stop_sessions: int = Field(default=60, gt=0)
-    calibration_sessions: int = Field(default=60, gt=0)
+    calibration_sessions: int = Field(default=126, gt=0)
     evaluation_sessions: int = Field(default=60, gt=0)
     minimum_gap_sessions: int = Field(default=4, ge=0)
     date_weight_half_life: int = Field(default=252, gt=0)
@@ -145,6 +151,16 @@ class SwingModelSettings(_SwingModel):
     calibration_min_trades: int = Field(default=200, ge=0)
     calibration_min_signal_dates: int = Field(default=40, ge=0)
     seed: int = 20260917
+    lgbm_learning_rate: float = Field(default=0.03, gt=0)
+    lgbm_num_leaves: int = Field(default=15, gt=1)
+    lgbm_max_depth: int = Field(default=4, gt=0)
+    lgbm_min_data_in_leaf: int = Field(default=1000, gt=0)
+    lgbm_max_bin: int = Field(default=63, gt=1)
+    lgbm_lambda_l1: float = Field(default=0.0, ge=0)
+    lgbm_lambda_l2: float = Field(default=10.0, ge=0)
+    lgbm_maximum_rounds: int = Field(default=800, gt=0)
+    lgbm_early_stopping_rounds: int = Field(default=50, gt=0)
+    lgbm_num_threads: int = Field(default=1, gt=0)
 
 
 class SwingResearchSettings(_SwingModel):
@@ -164,8 +180,8 @@ class SwingSettings(_SwingModel):
     """Configuration for the independent ``short_swing`` profile."""
 
     enabled: bool = False
-    selector: Literal["rule", "linear", "lgbm"] = "rule"
-    contract_id: Literal["short_swing_v1"] = "short_swing_v1"
+    selector: Literal["rule", "linear", "lgbm", "model"] = "rule"
+    contract_id: Literal["short_swing_v1", "swing_round2_20260921"] = "short_swing_v1"
     output_root: Path = Path("outputs/short_swing")
     batch_sessions: int = Field(default=20, gt=0)
     first_signal_date: date = date(2017, 1, 1)

@@ -7,6 +7,7 @@ from typing import cast
 
 from mystery_quant.strategies.swing_policy import (
     BuyExecution,
+    EntryPolicy,
     ExecutionCheck,
     FeeSchedule,
     OpenEvent,
@@ -23,9 +24,10 @@ def execute_buy(
     budget_cents: int,
     fees: FeeSchedule,
     lot_size: int = 100,
+    entry_policy: EntryPolicy | None = None,
 ) -> BuyExecution | None:
     """Alias for :func:`prepare_buy`."""
-    return prepare_buy(event, budget_cents, fees, lot_size)
+    return prepare_buy(event, budget_cents, fees, lot_size, entry_policy)
 
 
 def execute_sell(
@@ -34,20 +36,33 @@ def execute_sell(
     entry_adj_factor: Decimal | None,
     current_adj_factor: Decimal | None,
     fees: FeeSchedule,
+    entry_policy: EntryPolicy | None = None,
 ) -> SellExecution | None:
     """Alias for :func:`prepare_sell`."""
-    return prepare_sell(event, raw_quantity, entry_adj_factor, current_adj_factor, fees)
+    return prepare_sell(
+        event,
+        raw_quantity,
+        entry_adj_factor,
+        current_adj_factor,
+        fees,
+        entry_policy,
+    )
 
 
-def check_open(event: OpenEvent, side: str) -> ExecutionCheck:
+def check_open(
+    event: OpenEvent,
+    side: str,
+    entry_policy: EntryPolicy | None = None,
+) -> ExecutionCheck:
     """Expose the shared opening policy at the broker boundary."""
     if side not in ("buy", "sell"):
         raise ValueError("unsupported trade side")
-    return opening_eligibility(event, cast(Side, side))
+    return opening_eligibility(event, cast(Side, side), entry_policy)
 
 
 __all__ = [
     "BuyExecution",
+    "EntryPolicy",
     "SellExecution",
     "check_open",
     "execute_buy",

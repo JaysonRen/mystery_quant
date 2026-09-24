@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TextIO
 
 import typer
+from loguru import logger
 from tqdm import tqdm  # type: ignore[import-untyped]  # tqdm 当前未提供内置类型存根。
 
 from mystery_quant.data.backup import BackupResult, RestoreResult
@@ -22,12 +23,75 @@ from mystery_quant.data.raw_sync import (
 )
 from mystery_quant.data.readiness import ReadinessReport
 from mystery_quant.data.rebuild import RawRebuildError, RawRebuildResult
-from mystery_quant.dataset.swing_workflow import SwingDatasetBuildResult
+from mystery_quant.dataset.swing_workflow import SwingDatasetBuildError, SwingDatasetBuildResult
 from mystery_quant.dataset.workflow import DatasetBuildResult
 from mystery_quant.model.contract import ModelPredictionResult, ModelTrainResult
 from mystery_quant.model.data import ModelCacheResult
 from mystery_quant.platform_workflow import PlatformRunResult, PlatformWorkflowError
 from mystery_quant.selection.swing_workflow import SwingPredictionResult, SwingResearchResult
+from mystery_quant.utils.progress import ProgressUpdate
+
+_CLI_LOGGING_CONFIGURED = False
+
+
+def configure_cli_logging() -> None:
+    """Route Loguru messages through tqdm so logs do not corrupt progress bars."""
+    global _CLI_LOGGING_CONFIGURED
+    if _CLI_LOGGING_CONFIGURED:
+        return
+    logger.remove()
+    logger.add(
+        _write_loguru_message,
+        format="{time:YYYY-MM-DD HH:mm:ss} | {level: <8} | {message}",
+        level="INFO",
+        colorize=False,
+        backtrace=False,
+        diagnose=False,
+    )
+    _CLI_LOGGING_CONFIGURED = True
+
+
+def _write_loguru_message(message: str) -> None:
+    tqdm.write(str(message).rstrip(), file=sys.stderr)
+
+
+class WorkflowProgressReporter:
+    """Render workflow progress updates as terminal bars."""
+
+    def __init__(self, stream: TextIO | None = None) -> None:
+        self._stream = stream if stream is not None else sys.stderr
+        self._bars: dict[tuple[str, str], tqdm] = {}
+
+    def __call__(self, update: ProgressUpdate) -> None:
+        if update.total <= 0:
+            return
+        key = (update.task, update.stage)
+        bar = self._bars.get(key)
+        if bar is None:
+            bar = tqdm(
+                total=update.total,
+                desc=f"{update.task}:{update.stage}",
+                unit=update.unit,
+                ascii=True,
+                dynamic_ncols=True,
+                file=self._stream,
+                leave=True,
+            )
+            self._bars[key] = bar
+        delta = update.completed - int(bar.n)
+        if delta > 0:
+            bar.update(delta)
+        if update.detail:
+            bar.set_postfix_str(update.detail, refresh=False)
+        if update.completed >= update.total:
+            bar.close()
+            self._bars.pop(key, None)
+
+    def close(self) -> None:
+        """Close unfinished bars after a failed or interrupted workflow."""
+        for bar in self._bars.values():
+            bar.close()
+        self._bars.clear()
 
 
 def echo_progress(message: str) -> None:
@@ -459,4 +523,12 @@ def echo_swing_research_result(result: SwingResearchResult) -> None:
 
 def echo_swing_failure(action: str, error: Exception) -> None:
     """Print a redacted short-swing failure."""
-    typer.echo(f"swing-{action} status=failed error_type={type(error).__name__}", err=True)
+    message = f"swing-{action} status=failed error_type={type(error).__name__}"
+    if isinstance(error, SwingDatasetBuildError):
+        message += f" stage={error.stage}"
+        if error.__cause__ is not None:
+            message += f" cause_type={type(error.__cause__).__name__}"
+            detail = " ".join(str(error.__cause__).split())[:300]
+            if detail:
+                message += f" reason={detail}"
+    typer.echo(message, err=True)

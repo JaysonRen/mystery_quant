@@ -19,6 +19,7 @@ from mystery_quant.data.repository import DataRepository
 from mystery_quant.reso_strategies.b1_candidate import scan_b1_candidate
 from mystery_quant.reso_strategies.price_structure import scan_price_structures
 from mystery_quant.reso_strategies.regime import classify_market
+from mystery_quant.reso_strategies.signal_day import scan_signal_day
 
 
 def run_price_structure_scan(repository: DataRepository, as_of: date, output_root: Path) -> Path:
@@ -127,6 +128,62 @@ def run_b1_candidate_scan(repository: DataRepository, as_of: date, output_root: 
         "strategy_version": "b1_candidate_p1",
         "source": "repository.raw.stock_daily",
         "market_regime": regime,
+        "candidates": signals.assign(
+            trade_date=lambda data: data["trade_date"].astype(str)
+        ).to_dict(orient="records"),
+    }
+    temporary.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(destination)
+    return destination
+
+
+def run_signal_day_scan(repository: DataRepository, as_of: date, output_root: Path) -> Path:
+    """Read registered raw history and save distinct S1/S2/S7 research signals.
+
+    Args:
+        repository: Read-only raw data boundary.
+        as_of: Observed signal date.
+        output_root: Directory for dated derived reports.
+
+    Returns:
+        Path to a dated JSON snapshot, including empty result sets.
+
+    Raises:
+        ValueError: The requested date is not an observed market session.
+    """
+    sessions = repository.get_trading_dates(as_of - timedelta(days=260), as_of)
+    if not sessions or sessions[-1] != as_of:
+        raise ValueError("as_of must be an observed trading date")
+    start = sessions[-121] if len(sessions) >= 121 else sessions[0]
+    daily = repository.get_raw(STOCK_DAILY_DATASET, start, as_of)
+    st = repository.get_raw(STOCK_ST_DATASET, as_of, as_of)
+    suspended = repository.get_raw(STOCK_SUSPEND_DATASET, as_of, as_of)
+    basic = repository.get_raw_tail(STOCK_BASIC_DATASET, as_of, 1)
+    excluded = set(
+        pd.concat(
+            [
+                st.get("ts_code", pd.Series(dtype=str)),
+                suspended.get("ts_code", pd.Series(dtype=str)),
+            ]
+        )
+        .dropna()
+        .astype(str)
+    )
+    if not basic.empty:
+        excluded.update(
+            basic.loc[basic["name"].fillna("").str.contains("ST|退", case=False), "ts_code"].astype(
+                str
+            )
+        )
+    signals = scan_signal_day(daily, sessions, as_of, excluded)
+    output_root.mkdir(parents=True, exist_ok=True)
+    destination = output_root / f"signal_day_{as_of.isoformat()}.json"
+    temporary = destination.with_suffix(".json.tmp")
+    report = {
+        "as_of": as_of.isoformat(),
+        "mode": "manual_review_only",
+        "strategy_version": "s1_s2_s7_p1",
+        "source": "repository.raw.stock_daily",
         "candidates": signals.assign(
             trade_date=lambda data: data["trade_date"].astype(str)
         ).to_dict(orient="records"),

@@ -37,8 +37,8 @@ class PlattCalibration:
 
     def probability(self, raw_probability: NDArray[Any]) -> NDArray[Any]:
         """Apply the non-decreasing Platt transform."""
-        clipped = np.clip(raw_probability, 1e-8, 1 - 1e-8)
-        logits = np.log(clipped / np.clip(1 - clipped, 1e-8, 1))
+        clipped = np.clip(raw_probability, 1e-6, 1 - 1e-6)
+        logits = np.log(clipped / (1 - clipped))
         return _sigmoid(self.probability_a * logits + self.probability_b)
 
     def expected_return(self, raw_return: NDArray[Any]) -> NDArray[Any]:
@@ -333,27 +333,57 @@ def _fit_platt(
     targets: NDArray[Any],
     weights: NDArray[Any],
 ) -> tuple[float, float, bool]:
-    logits = np.log(np.clip(probabilities, 1e-8, 1 - 1e-8) / np.clip(1 - probabilities, 1e-8, 1))
+    clipped = np.clip(probabilities, 1e-6, 1 - 1e-6)
+    logits = np.log(clipped / (1 - clipped))
     design = np.column_stack([logits, np.ones(len(logits))])
     beta = np.array([1.0, 0.0], dtype="float64")
     for _ in range(100):
         predicted = _sigmoid(design @ beta)
+        gradient = design.T @ (weights * (predicted - targets)) + np.array(
+            [0.001 * (beta[0] - 1), 0.001 * beta[1]]
+        )
+        projected_gradient = gradient.copy()
+        if beta[0] == 0.0 and gradient[0] >= 0.0:
+            projected_gradient[0] = 0.0
+        if float(np.linalg.norm(projected_gradient, ord=np.inf)) <= 1e-7:
+            return float(beta[0]), float(beta[1]), True
         curvature = predicted * (1.0 - predicted)
         hessian = design.T @ (weights[:, None] * curvature[:, None] * design) + np.diag(
             [0.001, 0.001]
         )
-        gradient = design.T @ (weights * (predicted - targets)) + np.array(
-            [0.001 * (beta[0] - 1), 0.001 * beta[1]]
-        )
         try:
-            step = np.linalg.solve(hessian, gradient)
+            if beta[0] == 0.0 and gradient[0] >= 0.0:
+                step = np.array([0.0, gradient[1] / hessian[1, 1]])
+            else:
+                step = np.linalg.solve(hessian, gradient)
         except np.linalg.LinAlgError:
             return float(beta[0]), float(beta[1]), False
-        beta -= step
-        beta[0] = max(0.0, beta[0])
-        if float(np.linalg.norm(gradient, ord=np.inf)) <= 1e-7:
-            return float(beta[0]), float(beta[1]), True
+        current_loss = _platt_loss(beta, design, targets, weights)
+        for scale in (0.5**index for index in range(40)):
+            candidate = beta - scale * step
+            candidate[0] = max(0.0, candidate[0])
+            candidate_loss = _platt_loss(candidate, design, targets, weights)
+            if candidate_loss <= current_loss and candidate_loss <= current_loss + 1e-4 * float(
+                gradient @ (candidate - beta)
+            ):
+                beta = candidate
+                break
+        else:
+            return float(beta[0]), float(beta[1]), False
     return float(beta[0]), float(beta[1]), False
+
+
+def _platt_loss(
+    beta: NDArray[Any],
+    design: NDArray[Any],
+    targets: NDArray[Any],
+    weights: NDArray[Any],
+) -> float:
+    linear = design @ beta
+    return float(
+        np.sum(weights * (np.logaddexp(0.0, linear) - targets * linear))
+        + 0.0005 * ((beta[0] - 1.0) ** 2 + beta[1] ** 2)
+    )
 
 
 def _cost_array(values: Iterable[float] | None, length: int) -> NDArray[Any]:

@@ -513,7 +513,22 @@ def _read_features(path: Path, settings: Settings) -> pd.DataFrame:
 
 
 def _read_labels(path: Path, settings: Settings) -> pd.DataFrame:
-    return read_csv_adaptive(path, config=_csv_config(settings))
+    date_columns = (
+        "entry_date",
+        "first_exit_decision_date",
+        "planned_exit_date",
+        "actual_exit_date",
+        "nominal_h3_deadline",
+        "classification_available_date",
+        "return_available_date",
+        "label_information_date",
+        "label_available_at",
+    )
+    return read_csv_adaptive(
+        path,
+        dtype=dict.fromkeys(date_columns, "string"),
+        config=_csv_config(settings),
+    )
 
 
 def _calibration_frame(

@@ -349,6 +349,7 @@ def swing_semantic_hashes(
     model_payload = {
         "model": payload["model"],
         "label_revision": payload["label_revision"],
+        "calibration_semantics_revision": 2,
     }
     return {
         "data_semantic_hash": _hash_payload(data_payload),

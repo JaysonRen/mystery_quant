@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -23,7 +24,12 @@ from mystery_quant.model.swing_observation import (
     evaluate_swing_observation,
     freeze_swing_observation,
 )
-from mystery_quant.model.swing_validation import fit_swing_calibration, fixed_training_windows
+from mystery_quant.model.swing_validation import (
+    PlattCalibration,
+    fit_swing_calibration,
+    fixed_training_windows,
+)
+from mystery_quant.model.swing_workflow import _read_labels
 from mystery_quant.selection.swing_contract import (
     SWING_MODEL_FEATURE_COLUMNS,
     swing_round2_contract_hash,
@@ -102,6 +108,12 @@ def test_round2_hashes_are_separate_and_data_identity_isolated() -> None:
     }
     assert first["data_semantic_hash"] != second["data_semantic_hash"]
     assert first["feature_semantic_hash"] == second["feature_semantic_hash"]
+    assert first["model_semantic_hash"] != (
+        "d024c2ed7e33b85dd7a5e0313e871b87bb4850522a69b3b71bf8e7b17068a0b3"
+    )
+    assert swing_round2_contract_hash() == (
+        "8872082ae3548fdcd0f0cac68423dea3cf2049770adc79c8183ea45e123c74fd"
+    )
     assert (
         swing_round2_contract_hash()
         != "c99d7849e5ea3e1da5672e054dcd104fc8b56443fe27dd0aba2585d9bb2b24b2"
@@ -464,6 +476,105 @@ def test_calibration_marks_unresolved_entries_with_conservative_floor() -> None:
     assert result.status == "calibration_rejected"
     assert result.calibration_value_lower_bound is not None
     assert result.calibration_value_lower_bound < 0
+
+
+def test_platt_calibration_converges_at_nonnegative_slope_boundary() -> None:
+    days = [date(2024, 1, 2) + timedelta(days=index) for index in range(20)]
+    result = fit_swing_calibration(
+        [0.1, 0.9] * 10,
+        [1, 0] * 10,
+        [0.01] * 20,
+        [0.01] * 20,
+        days,
+        min_trades=10,
+        min_signal_dates=10,
+    )
+
+    assert result.status == "calibration_supported"
+    assert result.probability_a == 0.0
+    assert np.allclose(result.probability(np.array([0.1, 0.9])), 0.5, atol=1e-5)
+    assert result.calibration_value_lower_bound is not None
+    assert result.calibration_value_lower_bound > 0
+
+
+def test_platt_calibration_keeps_negative_value_rejected_after_convergence() -> None:
+    days = [date(2024, 1, 2) + timedelta(days=index) for index in range(20)]
+    result = fit_swing_calibration(
+        [0.1, 0.9] * 10,
+        [1, 0] * 10,
+        [-0.01] * 20,
+        [-0.01] * 20,
+        days,
+        min_trades=10,
+        min_signal_dates=10,
+    )
+
+    assert result.status == "calibration_rejected"
+    assert result.probability_a == 0.0
+    assert result.calibration_value_lower_bound is not None
+    assert result.calibration_value_lower_bound < 0
+
+
+def test_platt_calibration_converges_with_positive_slope() -> None:
+    days = [date(2024, 1, 2) + timedelta(days=index) for index in range(40)]
+    result = fit_swing_calibration(
+        [0.2, 0.4, 0.6, 0.8] * 10,
+        [0, 0, 1, 1] * 10,
+        [0.01] * 40,
+        [0.01] * 40,
+        days,
+        min_trades=20,
+        min_signal_dates=20,
+    )
+
+    assert result.status == "calibration_supported"
+    assert result.probability_a > 0
+    assert result.probability(np.array([0.2]))[0] < result.probability(np.array([0.8]))[0]
+
+
+def test_platt_calibration_clips_probabilities_at_contract_limit() -> None:
+    calibration = PlattCalibration(1.0, 0.0, 0.0, 0, 0, None, None, None, "calibration_supported")
+    values = calibration.probability(np.array([0.0, 0.5, 1.0]))
+
+    assert np.allclose(values, [1e-6, 0.5, 1 - 1e-6])
+
+
+def test_round2_label_reader_keeps_nullable_dates_stable_across_chunks(tmp_path) -> None:
+    dates = (
+        "entry_date",
+        "first_exit_decision_date",
+        "planned_exit_date",
+        "actual_exit_date",
+        "nominal_h3_deadline",
+        "classification_available_date",
+        "return_available_date",
+        "label_information_date",
+        "label_available_at",
+    )
+    labels = pd.DataFrame(
+        {
+            "signal_date": ["2024-01-02"] * 4,
+            "ts_code": ["000001.SZ", "000002.SZ", "000003.SZ", "000004.SZ"],
+            **{column: [None, None, "2024-01-03", None] for column in dates},
+            "success_h3": [None, None, 1.0, None],
+        }
+    )
+    path = tmp_path / "labels.csv"
+    labels.to_csv(path, index=False)
+    settings = Settings(_env_file=None, memory={"min_csv_rows": 2, "max_csv_rows": 2})
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", pd.errors.DtypeWarning)
+        actual = _read_labels(path, settings)
+
+    assert len(actual) == 4
+    assert actual["ts_code"].tolist() == labels["ts_code"].tolist()
+    assert all(str(actual[column].dtype) == "string" for column in dates)
+    assert all(pd.isna(actual[column].iloc[0]) for column in dates)
+    assert all(actual[column].iloc[2] == "2024-01-03" for column in dates)
+    assert (
+        pd.to_datetime(actual["classification_available_date"], errors="coerce").notna().sum() == 1
+    )
 
 
 def test_round2_report_has_five_predeclared_comparisons() -> None:

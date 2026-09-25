@@ -203,7 +203,7 @@ outputs/short_swing/v3/
   sidecars/<data_feature_target_hash>/
     manifest.json
     month_index.csv
-    YYYY-MM.csv
+    YYYY-MM.csv.gz
   diagnosis/<run_id>/
   pilots/<run_id>/
   studies/<run_id>/
@@ -211,7 +211,7 @@ outputs/short_swing/v3/
   observations/<observation_id>/
 ```
 
-侧表仅从已有features/labels提取最近研究窗及滚动上下文，不回写原generation。按市场日、股票代码稳定排序；月分片具有自然键界限、行数、字节数和内容哈希。
+侧表仅从已有features/labels提取最近研究窗及滚动上下文，不回写原generation。按市场日、股票代码稳定排序；月分片具有自然键界限、行数、字节数和内容哈希。月CSV使用gzip level 6流式压缩，每日追加mtime=0且不含文件名的gzip段；读取时顺序解压，哈希及2 GiB预算以压缩后实际文件字节计算。压缩只改变物理布局，不删除行、字段或未知状态。
 
 如果源CSV没有日期索引，首次可能仍需完整顺序扫描；应诚实记录读取字节。只是读取少量列并不代表只读取了少量磁盘字节。后续阶段必须命中侧表索引，不能反复扫描原CSV。
 

@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
+import io
 import json
 import os
 import sys
 import time
 from collections import Counter
 from collections.abc import Iterator
+from contextlib import nullcontext
 from pathlib import Path
+from typing import BinaryIO, cast
 
 import pandas as pd
 from loguru import logger
@@ -107,9 +111,16 @@ def _daily_groups(
     """Preserve complete dates across physical CSV chunk boundaries."""
     previous_key: tuple[str, str] | None = None
     tail = pd.DataFrame(columns=list(columns))
-    with path.open("rb") as stream:
-        for chunk in pd.read_csv(stream, usecols=list(columns), dtype=str, chunksize=chunk_rows):
-            read_bytes[0] = stream.tell()
+    with (
+        path.open("rb") as raw,
+        (
+            gzip.GzipFile(fileobj=raw, mode="rb") if path.suffix == ".gz" else nullcontext(raw)
+        ) as stream,
+    ):
+        for chunk in pd.read_csv(
+            cast(BinaryIO, stream), usecols=list(columns), dtype=str, chunksize=chunk_rows
+        ):
+            read_bytes[0] = raw.tell()
             combined = pd.concat((tail, chunk), ignore_index=True)
             last_day = str(combined["signal_date"].iloc[-1])
             ready = combined.loc[combined["signal_date"] != last_day]
@@ -202,7 +213,7 @@ def prepare_v3_sidecar(
     features = _daily_groups(feature_file, SOURCE_COLUMNS, feature_bytes)
     labels = _daily_groups(label_file, LABEL_COLUMNS, label_bytes)
     transform = V3RollingFeatures()
-    source_rows = retained = 0
+    source_rows = retained = compressed_bytes = 0
     counts: Counter[str] = Counter()
     month_rows: Counter[str] = Counter()
     last_index = start_index - 1
@@ -260,29 +271,37 @@ def prepare_v3_sidecar(
         result["source_generation_id"] = source["generation_id"]
         result["data_quality_flags"] = result["source_quality_flags"].fillna("")
         month = feature_day[:7]
-        result.loc[:, list(SIDECAR_COLUMNS)].to_csv(
-            staging / f"{month}.csv",
-            index=False,
-            mode="a",
-            header=not (staging / f"{month}.csv").exists(),
-            lineterminator="\n",
-            float_format="%.12g",
-        )
+        shard = staging / f"{month}.csv.gz"
+        previous_size = shard.stat().st_size if shard.exists() else 0
+        with (
+            shard.open("ab") as raw,
+            gzip.GzipFile(
+                filename="", mode="wb", fileobj=raw, mtime=0, compresslevel=6
+            ) as compressed,
+            io.TextIOWrapper(compressed, encoding="utf-8", newline="") as stream,
+        ):
+            result.loc[:, list(SIDECAR_COLUMNS)].to_csv(
+                stream,
+                index=False,
+                header=previous_size == 0,
+                lineterminator="\n",
+                float_format="%.12g",
+            )
         month_rows[month] += len(result)
         retained += len(result)
         counts.update(
             {str(key): int(value) for key, value in result["feature_status"].value_counts().items()}
         )
-        size = sum(path.stat().st_size for path in staging.glob("*.csv"))
-        if size > plan["resource_budget"]["max_sidecar_gib"] * 1024**3:
+        compressed_bytes += shard.stat().st_size - previous_size
+        if compressed_bytes > plan["resource_budget"]["max_sidecar_gib"] * 1024**3:
             raise ValueError("sidecar resource budget exceeded; staging preserved")
     months = [
         {
-            "file": f"{month}.csv",
+            "file": f"{month}.csv.gz",
             "month": month,
             "rows": rows,
-            "bytes": (staging / f"{month}.csv").stat().st_size,
-            "sha256": _shard_hash(staging / f"{month}.csv", progress_callback),
+            "bytes": (staging / f"{month}.csv.gz").stat().st_size,
+            "sha256": _shard_hash(staging / f"{month}.csv.gz", progress_callback),
         }
         for month, rows in sorted(month_rows.items())
     ]
@@ -300,12 +319,11 @@ def prepare_v3_sidecar(
         "source_full_scan_count": int(feature_bytes[0] == feature_file.stat().st_size)
         + int(label_bytes[0] == label_file.stat().st_size),
         "source_scan_passes": 1,
-        "sidecar_write_bytes": sum(
-            (staging / f"{month}.csv").stat().st_size for month in month_rows
-        ),
+        "sidecar_write_bytes": compressed_bytes,
+        "sidecar_compression": "gzip-member-per-session-level6-mtime0",
         "wall_seconds": time.monotonic() - started,
         "peak_rss_bytes": process_peak_rss_bytes(),
-        "physical_layout_hash": hashlib.sha256(b"monthly-csv-12g-v1").hexdigest(),
+        "physical_layout_hash": hashlib.sha256(b"monthly-csv-gzip-12g-v2").hexdigest(),
     }
     (staging / "manifest.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     if metadata["peak_rss_bytes"] > plan["resource_budget"]["max_memory_mib"] * 1024**2:

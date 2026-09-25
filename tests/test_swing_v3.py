@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import gzip
 import json
 from datetime import date
 from pathlib import Path
@@ -371,9 +372,22 @@ def test_v3_sidecar_keeps_missing_sessions_and_unlabeled_ranking(tmp_path: Path)
     prepare_updates: list[ProgressUpdate] = []
     sidecar = prepare_v3_sidecar(plan, tmp_path / "v3", progress_callback=prepare_updates.append)
     assert prepare_updates[-1].completed == prepare_updates[-1].total
-    shards = list(sidecar.glob("????-??.csv"))
-    rows = [
-        row for shard in shards for row in csv.DictReader(shard.open(encoding="utf-8", newline=""))
+    shards = list(sidecar.glob("????-??.csv.gz"))
+    rows = []
+    for shard in shards:
+        with gzip.open(shard, "rt", encoding="utf-8") as stream:
+            rows.extend(csv.DictReader(stream))
+    manifest = json.loads((sidecar / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["sidecar_write_bytes"] == sum(shard.stat().st_size for shard in shards)
+    plain_bytes = 0
+    for shard in shards:
+        with gzip.open(shard, "rb") as stream:
+            plain_bytes += len(stream.read())
+    assert manifest["sidecar_write_bytes"] < plain_bytes
+    assert manifest["sidecar_compression"] == "gzip-member-per-session-level6-mtime0"
+    repeated = prepare_v3_sidecar(plan, tmp_path / "v3_repeat")
+    assert [(shard.name, shard.read_bytes()) for shard in shards] == [
+        (shard.name, (repeated / shard.name).read_bytes()) for shard in shards
     ]
     missing = next(
         row for row in rows if row["signal_date"] == calendar[22] and row["ts_code"] == "000002.SZ"
@@ -425,6 +439,22 @@ def test_v3_daily_csv_groups_ignore_chunk_boundaries(tmp_path: Path) -> None:
         for size in (1, 20, 200)
     ]
     assert groups[0] == groups[1] == groups[2]
+    compressed = path.with_suffix(".csv.gz")
+    raw = path.read_bytes()
+    boundary = raw.index(b"2020-01-03")
+    with gzip.open(compressed, "wb") as stream:
+        stream.write(raw[:boundary])
+    with gzip.open(compressed, "ab") as stream:
+        stream.write(raw[boundary:])
+    consumed = [0]
+    from_gzip = [
+        (day, frame["ts_code"].tolist())
+        for day, frame in _daily_groups(
+            compressed, ("signal_date", "ts_code"), consumed, chunk_rows=1
+        )
+    ]
+    assert from_gzip == groups[0]
+    assert consumed[0] == compressed.stat().st_size
 
 
 def test_v3_ridge_uses_equal_dates_and_explicit_feature_columns() -> None:

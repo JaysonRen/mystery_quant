@@ -70,11 +70,12 @@ def _window_days(
     """Read only indexed months and retain complete natural-key dates."""
     index = pd.read_csv(sidecar / "month_index.csv", dtype={"month": str})
     completed = 0
-    for month in index["month"]:
+    for shard in index.itertuples(index=False):
+        month = str(shard.month)
         if not start[:7] <= month <= end[:7]:
             continue
         consumed = [0]
-        for day, frame in _daily_groups(sidecar / f"{month}.csv", SIDECAR_COLUMNS, consumed):
+        for day, frame in _daily_groups(sidecar / str(shard.file), SIDECAR_COLUMNS, consumed):
             if start <= day <= end:
                 yield frame
                 completed += 1

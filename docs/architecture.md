@@ -1,6 +1,6 @@
 # mystery_quant 当前架构
 
-`swing_economic_v3` 是独立于根级 `run` 的研究入口。`selection.swing_v3_contract` 冻结已有 generation 与市场日期；`research.swing_v3_evidence` 流式过滤已有规则试验并对账现金与费用，价格路径未核验时保留缺证状态；`factors.swing_v3_features` 和 `selection.swing_v3_workflow` 基于已有 CSV 构建流式gzip窄月度侧表，gzip只改变物理布局；`model.swing_v3` 提供日期等权岭回归和校准 A 纯算法，`strategies.swing` 提供纯 V3 候选选择；`selection.swing_v3_pilot` 在校准 A 不足时停止，否则经 repository 验证已消费分区、通过共享事件和 typed-event 账户做首折预算；`strategies.swing_policy.ExitPolicy` 增加显式 `fixed_horizon`，默认旧模式不变。派生产物限于 `outputs/short_swing/v3`，不改 raw schema、旧模型指针或已有研究合同。V3 首折真实长运行仍待执行。
+`swing_economic_v3` 是独立于根级 `run` 的研究入口。`selection.swing_v3_contract` 冻结已有 generation 与市场日期；`research.swing_v3_evidence` 流式过滤已有规则试验并对账现金与费用，价格路径未核验时保留缺证状态；`factors.swing_v3_features` 和 `selection.swing_v3_workflow` 基于已有 CSV 构建流式gzip窄月度侧表，gzip只改变物理布局；`model.swing_v3` 提供日期等权岭回归和校准 A 纯算法，`strategies.swing` 提供纯 V3 候选选择；`selection.swing_v3_pilot` 在校准 A 不足时停止，否则经 repository 验证已消费分区、通过共享事件和 typed-event 账户做首折预算；`strategies.swing_policy.ExitPolicy` 增加显式 `fixed_horizon`，默认旧模式不变。派生产物限于 `outputs/short_swing/v3`，不改 raw schema、旧模型指针或已有研究合同。V3 首折已完成拟合、校准A和校准B，但因实际入场样本不足未进入评价段或后两折；具体身份与停止证据见[首折归档](archive/swing-v3-first-fold-insufficient-evidence-20260925.md)。
 
 ## 1. 项目边界
 

@@ -14,6 +14,7 @@ from typing import cast
 
 import numpy as np
 import pandas as pd
+from loguru import logger
 from numpy.typing import NDArray
 
 from mystery_quant.backtest.context import (
@@ -46,6 +47,7 @@ from mystery_quant.selection.swing_v3_workflow import (
 )
 from mystery_quant.strategies.swing import select_economic_v3
 from mystery_quant.strategies.swing_policy import EntryPolicy, ExitPolicy, FeeSchedule, OpenEvent
+from mystery_quant.utils.progress import ProgressCallback, ProgressUpdate
 
 _EVENT_DATASETS = (
     STOCK_DAILY_DATASET,
@@ -57,10 +59,17 @@ _EVENT_DATASETS = (
 
 
 def _window_days(
-    sidecar: Path, start: str, end: str, read_bytes: list[int]
+    sidecar: Path,
+    start: str,
+    end: str,
+    read_bytes: list[int],
+    progress_callback: ProgressCallback | None = None,
+    stage: str = "sidecar",
+    total: int = 0,
 ) -> Iterator[pd.DataFrame]:
     """Read only indexed months and retain complete natural-key dates."""
     index = pd.read_csv(sidecar / "month_index.csv", dtype={"month": str})
+    completed = 0
     for month in index["month"]:
         if not start[:7] <= month <= end[:7]:
             continue
@@ -68,9 +77,16 @@ def _window_days(
         for day, frame in _daily_groups(sidecar / f"{month}.csv", SIDECAR_COLUMNS, consumed):
             if start <= day <= end:
                 yield frame
+                completed += 1
+                if progress_callback is not None:
+                    progress_callback(
+                        ProgressUpdate("swing-v3-pilot", stage, completed, total, "session", day)
+                    )
             if day > end:
                 break
         read_bytes[0] += consumed[0]
+    if progress_callback is not None and total > 0:
+        progress_callback(ProgressUpdate("swing-v3-pilot", stage, total, total, "session", end))
 
 
 def _candidates(
@@ -80,13 +96,23 @@ def _candidates(
     delta: float,
     top_k: int,
     read_bytes: list[int],
+    progress_callback: ProgressCallback | None = None,
+    stage: str = "candidates",
 ) -> list[CandidateIntent]:
     from mystery_quant.model.swing_v3 import V3RidgeModel
 
     if not isinstance(model, V3RidgeModel):
         raise ValueError("V3 model identity is invalid")
     candidates: list[CandidateIntent] = []
-    for frame in _window_days(sidecar, str(window["start"]), str(window["end"]), read_bytes):
+    for frame in _window_days(
+        sidecar,
+        str(window["start"]),
+        str(window["end"]),
+        read_bytes,
+        progress_callback,
+        stage,
+        int(str(window["end_index_exclusive"])) - int(str(window["start_index"])),
+    ):
         eligible = frame.loc[
             frame["universe_status"].eq("eligible") & frame["feature_status"].eq("available")
         ].copy()
@@ -112,11 +138,20 @@ def _verified_events(
     generation: Path,
     calendar: list[date],
     codes: set[str],
+    progress_callback: ProgressCallback | None = None,
+    progress_stage: str = "pilot-raw",
 ) -> tuple[list[OpenEvent], list[CloseEvent]]:
     """Batch-normalize account events after checking consumed raw partitions."""
     openings: list[OpenEvent] = []
     closings: list[CloseEvent] = []
-    for events in iter_verified_v3_events(repository, generation, calendar, codes):
+    for events in iter_verified_v3_events(
+        repository,
+        generation,
+        calendar,
+        codes,
+        progress_callback=progress_callback,
+        progress_stage=progress_stage,
+    ):
         openings.extend(events.open_events)
         closings.extend(events.close_events)
     return openings, closings
@@ -127,6 +162,9 @@ def iter_verified_v3_events(
     generation: Path,
     calendar: list[date],
     codes: set[str],
+    *,
+    progress_callback: ProgressCallback | None = None,
+    progress_stage: str = "raw",
 ) -> Iterator[SwingEvents]:
     """Yield checked raw events in bounded market-session windows."""
     state = json.loads((generation / "state.json").read_text(encoding="utf-8"))
@@ -170,6 +208,17 @@ def iter_verified_v3_events(
             calendar=batch,
             codes=codes,
         )
+        if progress_callback is not None:
+            progress_callback(
+                ProgressUpdate(
+                    "swing-v3",
+                    progress_stage,
+                    min(offset + len(batch), len(calendar)),
+                    len(calendar),
+                    "session",
+                    last.isoformat(),
+                )
+            )
         yield events
 
 
@@ -260,9 +309,16 @@ def _replay(
     calendar: list[date],
     candidates: list[CandidateIntent],
     settings: SwingV3Settings,
+    progress_callback: ProgressCallback | None = None,
+    progress_stage: str = "pilot-raw",
 ) -> AccountRunResult:
     openings, closings = _verified_events(
-        repository, generation, calendar, {candidate.ts_code for candidate in candidates}
+        repository,
+        generation,
+        calendar,
+        {candidate.ts_code for candidate in candidates},
+        progress_callback,
+        progress_stage,
     )
     entry = settings.entry
     portfolio = settings.portfolio
@@ -296,7 +352,13 @@ def _replay(
     )
 
 
-def run_v3_pilot(plan_file: Path, output_root: Path, repository: DataRepository) -> Path:
+def run_v3_pilot(
+    plan_file: Path,
+    output_root: Path,
+    repository: DataRepository,
+    *,
+    progress_callback: ProgressCallback | None = None,
+) -> Path:
     """Evaluate one frozen fold and stop when the pre-registered budget fails."""
     started = time.monotonic()
     plan = json.loads(plan_file.read_text(encoding="utf-8"))
@@ -316,10 +378,22 @@ def run_v3_pilot(plan_file: Path, output_root: Path, repository: DataRepository)
     if source.get("source_snapshot_id") != plan["identity"]["source"]["source_snapshot_id"]:
         raise ValueError("source generation snapshot changed")
     fold = plan["folds"][0]
+    logger.info("swing-v3 pilot fitting first fold plan_id={}", plan["plan_id"])
     read_bytes = [0]
+    fit_pass = [0]
 
     def fit_days() -> Iterator[pd.DataFrame]:
-        return _window_days(sidecar, fold["fit"]["start"], fold["fit"]["end"], read_bytes)
+        fit_pass[0] += 1
+        window = fold["fit"]
+        return _window_days(
+            sidecar,
+            window["start"],
+            window["end"],
+            read_bytes,
+            progress_callback,
+            f"fit-{fit_pass[0]}",
+            window["end_index_exclusive"] - window["start_index"],
+        )
 
     model = fit_v3_ridge(
         fit_days,
@@ -328,7 +402,13 @@ def run_v3_pilot(plan_file: Path, output_root: Path, repository: DataRepository)
     )
     delta, entries, dates = calibrate_v3_bias(
         _window_days(
-            sidecar, fold["calibration_a"]["start"], fold["calibration_a"]["end"], read_bytes
+            sidecar,
+            fold["calibration_a"]["start"],
+            fold["calibration_a"]["end"],
+            read_bytes,
+            progress_callback,
+            "calibration-a",
+            fold["calibration_a"]["end_index_exclusive"] - fold["calibration_a"]["start_index"],
         ),
         model,
         top_k=settings.model.top_k,
@@ -357,6 +437,7 @@ def run_v3_pilot(plan_file: Path, output_root: Path, repository: DataRepository)
         report["research_decision"] = "insufficient_evidence"
         report["reason"] = "insufficient_calibration_a"
     else:
+        logger.info("swing-v3 pilot replaying calibration B plan_id={}", plan["plan_id"])
         raw_calendar = pd.read_csv(
             generation / "calendar.csv", usecols=["session_date"], dtype=str
         )["session_date"].tolist()
@@ -368,9 +449,24 @@ def run_v3_pilot(plan_file: Path, output_root: Path, repository: DataRepository)
             raise ValueError("calibration B lacks its fixed exit tail")
         cal_b_calendar = calendar[positions[cal_b["start"]] : end_index + 1]
         cal_b_candidates = _candidates(
-            sidecar, cal_b, model, delta, settings.model.top_k, read_bytes
+            sidecar,
+            cal_b,
+            model,
+            delta,
+            settings.model.top_k,
+            read_bytes,
+            progress_callback,
+            "calibration-b-candidates",
         )
-        cal_b_result = _replay(repository, generation, cal_b_calendar, cal_b_candidates, settings)
+        cal_b_result = _replay(
+            repository,
+            generation,
+            cal_b_calendar,
+            cal_b_candidates,
+            settings,
+            progress_callback,
+            "calibration-b-raw",
+        )
         account_results["calibration_b"] = cal_b_result
         cal_b_metrics = _account_evidence(cal_b_result, settings)
         report["calibration_b"] = cal_b_metrics
@@ -410,15 +506,31 @@ def run_v3_pilot(plan_file: Path, output_root: Path, repository: DataRepository)
                     "calibration_b_gate_failed" if enough else "insufficient_calibration_b"
                 )
         else:
+            logger.info("swing-v3 pilot evaluating first fold plan_id={}", plan["plan_id"])
             evaluation = fold["evaluation"]
             end_index = positions[evaluation["end"]] + 3
             if end_index >= len(calendar):
                 raise ValueError("pilot evaluation lacks its fixed exit tail")
             evaluation_calendar = calendar[positions[evaluation["start"]] : end_index + 1]
             candidates = _candidates(
-                sidecar, evaluation, model, delta, settings.model.top_k, read_bytes
+                sidecar,
+                evaluation,
+                model,
+                delta,
+                settings.model.top_k,
+                read_bytes,
+                progress_callback,
+                "evaluation-candidates",
             )
-            result = _replay(repository, generation, evaluation_calendar, candidates, settings)
+            result = _replay(
+                repository,
+                generation,
+                evaluation_calendar,
+                candidates,
+                settings,
+                progress_callback,
+                "evaluation-raw",
+            )
             account_results["evaluation"] = result
             metrics = _account_evidence(result, settings)
             report["evaluation"] = metrics
@@ -477,4 +589,9 @@ def run_v3_pilot(plan_file: Path, output_root: Path, repository: DataRepository)
         report["reason"] = "peak_memory_budget_exceeded"
     (staging / "result.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     os.replace(staging, destination)
+    logger.info(
+        "swing-v3 pilot published plan_id={} decision={}",
+        plan["plan_id"],
+        report["research_decision"],
+    )
     return destination

@@ -12,8 +12,10 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pandas as pd
+from loguru import logger
 
 from mystery_quant.factors.swing_v3_features import MODEL_COLUMNS, SOURCE_COLUMNS, V3RollingFeatures
+from mystery_quant.utils.progress import ProgressCallback, ProgressUpdate
 
 LABEL_COLUMNS = (
     "signal_date",
@@ -130,7 +132,27 @@ def _daily_groups(
         yield day, tail
 
 
-def prepare_v3_sidecar(plan_file: Path, output_root: Path) -> Path:
+def _shard_hash(path: Path, progress_callback: ProgressCallback | None) -> str:
+    """Hash one shard with bounded memory and visible verification progress."""
+    digest = hashlib.sha256()
+    size = path.stat().st_size
+    completed = 0
+    with path.open("rb") as stream:
+        while block := stream.read(4 * 1024 * 1024):
+            digest.update(block)
+            completed += len(block)
+            if progress_callback is not None:
+                progress_callback(
+                    ProgressUpdate(
+                        "swing-v3-prepare", f"hash-{path.stem}", completed, max(size, 1), "byte"
+                    )
+                )
+    return digest.hexdigest()
+
+
+def prepare_v3_sidecar(
+    plan_file: Path, output_root: Path, *, progress_callback: ProgressCallback | None = None
+) -> Path:
     """Build month shards with frozen market-day windows and own-horizon labels.
 
     The original generation stays untouched. A failed build leaves only an
@@ -166,14 +188,16 @@ def prepare_v3_sidecar(plan_file: Path, output_root: Path) -> Path:
             raise ValueError("published sidecar has a different or incomplete identity")
         for shard in existing["months"]:
             path = published / shard["file"]
-            if hashlib.sha256(path.read_bytes()).hexdigest() != shard["sha256"]:
+            if _shard_hash(path, progress_callback) != shard["sha256"]:
                 raise ValueError("published sidecar shard changed")
+        logger.info("swing-v3 prepare reused sidecar plan_id={}", plan["plan_id"])
         return published
     if staging.exists():
         raise ValueError("unpublished sidecar staging exists; inspect before retry")
     staging.mkdir(parents=True)
     feature_file = generation / source_manifest["features_path"]
     label_file = generation / source_manifest["labels_path"]
+    logger.info("swing-v3 prepare reading source plan_id={} through={}", plan["plan_id"], last_day)
     feature_bytes, label_bytes = [0], [0]
     features = _daily_groups(feature_file, SOURCE_COLUMNS, feature_bytes)
     labels = _daily_groups(label_file, LABEL_COLUMNS, label_bytes)
@@ -195,6 +219,17 @@ def prepare_v3_sidecar(plan_file: Path, output_root: Path) -> Path:
         if feature_day > last_day:
             break
         source_rows += len(feature_frame)
+        if progress_callback is not None:
+            progress_callback(
+                ProgressUpdate(
+                    "swing-v3-prepare",
+                    "sessions",
+                    index + 1,
+                    dates[last_day] + 1,
+                    "session",
+                    feature_day,
+                )
+            )
         if index < start_index:
             continue
         for _ in range(last_index + 1, index):
@@ -247,7 +282,7 @@ def prepare_v3_sidecar(plan_file: Path, output_root: Path) -> Path:
             "month": month,
             "rows": rows,
             "bytes": (staging / f"{month}.csv").stat().st_size,
-            "sha256": hashlib.sha256((staging / f"{month}.csv").read_bytes()).hexdigest(),
+            "sha256": _shard_hash(staging / f"{month}.csv", progress_callback),
         }
         for month, rows in sorted(month_rows.items())
     ]
@@ -276,4 +311,5 @@ def prepare_v3_sidecar(plan_file: Path, output_root: Path) -> Path:
     if metadata["peak_rss_bytes"] > plan["resource_budget"]["max_memory_mib"] * 1024**2:
         raise ValueError("sidecar memory budget exceeded; staging preserved")
     os.replace(staging, published)
+    logger.info("swing-v3 prepare published plan_id={} rows={}", plan["plan_id"], retained)
     return published

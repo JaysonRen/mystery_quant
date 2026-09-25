@@ -31,6 +31,7 @@ from mystery_quant.selection.swing_v3_workflow import (
 )
 from mystery_quant.strategies.swing import select_economic_v3
 from mystery_quant.strategies.swing_policy import ExitPolicy, close_exit_reason
+from mystery_quant.utils.progress import ProgressUpdate
 
 
 def _csv(path: Path, columns: list[str], rows: list[list[object]]) -> None:
@@ -273,7 +274,21 @@ def test_v3_cash_attribution_uses_orders_and_integer_fees(tmp_path: Path) -> Non
                 observations["partition_date"].between(start_date, end_date)
             ].copy()
 
-    complete = diagnose_v3_rule(plan, run, tmp_path / "v3", cast(DataRepository, FakeRepository()))
+    diagnose_updates: list[ProgressUpdate] = []
+    complete = diagnose_v3_rule(
+        plan,
+        run,
+        tmp_path / "v3",
+        cast(DataRepository, FakeRepository()),
+        progress_callback=diagnose_updates.append,
+    )
+    assert any(
+        update.stage == "diagnose-raw" and update.completed == update.total
+        for update in diagnose_updates
+    )
+    assert any(
+        update.stage == "trades" and update.completed == update.total for update in diagnose_updates
+    )
     with (complete / "rule_trade_attribution.csv").open(encoding="utf-8", newline="") as stream:
         decomposition = next(csv.DictReader(stream))
     assert float(decomposition["intraday_contribution"]) == pytest.approx(0.09)
@@ -353,7 +368,9 @@ def test_v3_sidecar_keeps_missing_sessions_and_unlabeled_ranking(tmp_path: Path)
         }
     )
     plan = create_v3_plan(config, tmp_path, "example", date.fromisoformat(calendar[-1]))
-    sidecar = prepare_v3_sidecar(plan, tmp_path / "v3")
+    prepare_updates: list[ProgressUpdate] = []
+    sidecar = prepare_v3_sidecar(plan, tmp_path / "v3", progress_callback=prepare_updates.append)
+    assert prepare_updates[-1].completed == prepare_updates[-1].total
     shards = list(sidecar.glob("????-??.csv"))
     rows = [
         row for shard in shards for row in csv.DictReader(shard.open(encoding="utf-8", newline=""))
@@ -371,7 +388,19 @@ def test_v3_sidecar_keeps_missing_sessions_and_unlabeled_ranking(tmp_path: Path)
     assert unlabeled["target_net_h2_reference"] == ""
     assert unlabeled["r1_today"] != "0"
     assert prepare_v3_sidecar(plan, tmp_path / "v3") == sidecar
-    result = run_v3_pilot(plan, tmp_path / "v3", cast(DataRepository, object()))
+    pilot_updates: list[ProgressUpdate] = []
+    result = run_v3_pilot(
+        plan,
+        tmp_path / "v3",
+        cast(DataRepository, object()),
+        progress_callback=pilot_updates.append,
+    )
+    assert {"fit-1", "fit-2", "fit-3", "calibration-a"} <= {
+        update.stage for update in pilot_updates
+    }
+    assert [update for update in pilot_updates if update.stage == "calibration-a"][
+        -1
+    ].completed == 1
     report = json.loads((result / "result.json").read_text(encoding="utf-8"))
     assert report["research_decision"] == "insufficient_evidence"
     assert report["reason"] == "insufficient_calibration_a"

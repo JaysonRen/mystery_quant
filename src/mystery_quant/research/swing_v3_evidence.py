@@ -9,12 +9,14 @@ from collections import defaultdict
 from datetime import UTC, date, datetime
 from itertools import pairwise
 from pathlib import Path
-from typing import cast
+from typing import BinaryIO, cast
 
 import pandas as pd
+from loguru import logger
 
 from mystery_quant.data.repository import DataRepository
 from mystery_quant.selection.swing_v3_pilot import iter_verified_v3_events
+from mystery_quant.utils.progress import ProgressCallback, ProgressUpdate
 
 _TRADE_COLUMNS = (
     "trade_id",
@@ -41,13 +43,34 @@ _TRADE_COLUMNS = (
 )
 
 
-def _rule_rows(path: Path, *, trial: str = "rule") -> list[dict[str, str]]:
+def _rule_rows(
+    path: Path, *, trial: str = "rule", progress_callback: ProgressCallback | None = None
+) -> list[dict[str, str]]:
     """Filter the persisted rule trial as CSV is read, without loading controls."""
     with path.open(encoding="utf-8", newline="") as stream:
         reader = csv.DictReader(stream)
         if "trial_id" not in (reader.fieldnames or []):
             raise ValueError(f"missing trial_id in {path.name}")
-        return [row for row in reader if row["trial_id"] == trial]
+        rows: list[dict[str, str]] = []
+        size = path.stat().st_size
+        for count, row in enumerate(reader, 1):
+            if row["trial_id"] == trial:
+                rows.append(row)
+            if progress_callback is not None and count % 10_000 == 0:
+                progress_callback(
+                    ProgressUpdate(
+                        "swing-v3-diagnose",
+                        path.stem,
+                        min(cast(BinaryIO, stream.buffer).tell(), size),
+                        max(size, 1),
+                        "byte",
+                    )
+                )
+        if progress_callback is not None:
+            progress_callback(
+                ProgressUpdate("swing-v3-diagnose", path.stem, max(size, 1), max(size, 1), "byte")
+            )
+        return rows
 
 
 def _write_csv(path: Path, columns: tuple[str, ...], rows: list[dict[str, object]]) -> None:
@@ -73,6 +96,8 @@ def diagnose_v3_rule(
     research_run: Path,
     output_root: Path,
     repository: DataRepository | None = None,
+    *,
+    progress_callback: ProgressCallback | None = None,
 ) -> Path:
     """Publish a checked cash attribution of a frozen rule run.
 
@@ -81,6 +106,7 @@ def diagnose_v3_rule(
     evidence report rather than invented trades.
     """
     plan = json.loads(plan_file.read_text(encoding="utf-8"))
+    logger.info("swing-v3 diagnose started plan_id={}", plan["plan_id"])
     run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     destination = output_root / "diagnosis" / run_id
     staging = destination.with_name(f".{run_id}.tmp")
@@ -116,13 +142,21 @@ def diagnose_v3_rule(
         ):
             missing.append({"evidence": "manifest.json", "reason": "source_identity_mismatch"})
         else:
-            registry = _rule_rows(research_run / "trial_registry.csv")
+            registry = _rule_rows(
+                research_run / "trial_registry.csv", progress_callback=progress_callback
+            )
             if len(registry) != 1 or registry[0]["selector_id"] != "rule_trend_pullback_v1":
                 raise ValueError("rule trial is missing or ambiguous")
-            orders = {row["order_id"]: row for row in _rule_rows(research_run / "orders.csv")}
-            fills = _rule_rows(research_run / "fills.csv")
-            trades = _rule_rows(research_run / "trades.csv")
-            nav = _rule_rows(research_run / "nav.csv")
+            orders = {
+                row["order_id"]: row
+                for row in _rule_rows(
+                    research_run / "orders.csv", progress_callback=progress_callback
+                )
+            }
+            fills = _rule_rows(research_run / "fills.csv", progress_callback=progress_callback)
+            trades = _rule_rows(research_run / "trades.csv", progress_callback=progress_callback)
+            nav = _rule_rows(research_run / "nav.csv", progress_callback=progress_callback)
+            logger.info("swing-v3 diagnose reconciling rule trades count={}", len(trades))
             if not nav or len(fills) != len({row["order_id"] for row in fills}):
                 raise ValueError("rule fills or NAV are missing or duplicated")
             by_key: dict[tuple[str, str, str, str], list[dict[str, str]]] = defaultdict(list)
@@ -212,7 +246,7 @@ def diagnose_v3_rule(
                     }
                 )
             elif entries:
-                _decompose_price_path(entries, plan, repository, missing)
+                _decompose_price_path(entries, plan, repository, missing, progress_callback)
                 reconciliation["price_decomposition_status"] = (
                     "complete" if not missing else "evidence_missing"
                 )
@@ -271,6 +305,7 @@ def diagnose_v3_rule(
         encoding="utf-8",
     )
     staging.replace(destination)
+    logger.info("swing-v3 diagnose published trades={} missing={}", len(entries), len(missing))
     return destination
 
 
@@ -279,6 +314,7 @@ def _decompose_price_path(
     plan: dict[str, object],
     repository: DataRepository,
     missing: list[dict[str, object]],
+    progress_callback: ProgressCallback | None = None,
 ) -> None:
     """Use shared normalized raw events for realized holding-period ratios."""
     generation = Path(cast(str, plan["generation_path"]))
@@ -305,7 +341,12 @@ def _decompose_price_path(
     openings = {}
     closings = {}
     for events in iter_verified_v3_events(
-        repository, generation, active_dates, set().union(*needed.values())
+        repository,
+        generation,
+        active_dates,
+        set().union(*needed.values()),
+        progress_callback=progress_callback,
+        progress_stage="diagnose-raw",
     ):
         openings.update(
             {key: value for key, value in events.openings.items() if key[1] in needed[key[0]]}

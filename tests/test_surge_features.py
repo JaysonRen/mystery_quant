@@ -104,6 +104,7 @@ def test_fixed_columns_and_future_perturbation(
     signal = next(day for day in calendar if day.month == 7)
     contract = SurgeFeatureContract(calendar, (signal,))
     original = build_surge_features(frames, calendar, graph, contract)
+    assert original.revision == "calculation_revision"
     changed = {name: frame.copy() for name, frame in frames.items()}
     changed["daily"].loc[changed["daily"]["trade_date"] > signal, "close"] = 900
     after = build_surge_features(changed, calendar, graph, contract)
@@ -113,6 +114,82 @@ def test_fixed_columns_and_future_perturbation(
     assert original.features["amount_ratio"].eq(1).all()
     assert original.features["turnover_rate"].eq(3.2).all()
     assert original.features["log_circ_mv"].iloc[0] == pytest.approx(np.log(100_000))
+
+
+def test_literal_graph_matches_float32_argpartition_order(
+    market: tuple[tuple[date, ...], dict[str, pd.DataFrame], dict[str, int]],
+) -> None:
+    calendar, frames, boards = market
+    graph = _graph(calendar, frames, boards, "literal")
+    first_july = next(day for day in calendar if day.month == 7)
+    window = calendar[calendar.index(first_july) - 120 : calendar.index(first_july)]
+    history = frames["daily"].loc[frames["daily"]["trade_date"].isin(window)].copy()
+    history["r1"] = history["pct_chg"] / 100
+    history["residual"] = history["r1"] - history.groupby("trade_date")["r1"].transform("median")
+    wide = history.pivot(index="trade_date", columns="ts_code", values="residual")
+    nodes = sorted(boards)
+    matrix = wide.loc[list(window), nodes].to_numpy(dtype=np.float32, copy=True).T
+    matrix -= matrix.mean(axis=1, keepdims=True)
+    matrix /= np.sqrt(np.sum(matrix * matrix, axis=1, keepdims=True))
+    correlations = matrix[0] @ matrix.T
+    correlations[0] = -np.inf
+    selected = np.argpartition(-correlations, 19)[:20]
+    expected = [
+        nodes[index]
+        for index in sorted(selected, key=lambda index: -float(correlations[index]))
+        if correlations[index] > 0
+    ]
+    actual = graph.loc[graph["ts_code"].eq(nodes[0]), "peer_code"].tolist()
+    assert actual == expected
+
+
+def test_literal_qualification_only_requires_r3_peer_count(
+    market: tuple[tuple[date, ...], dict[str, pd.DataFrame], dict[str, int]],
+) -> None:
+    calendar, frames, boards = market
+    signal = next(day for day in calendar if day.month == 7)
+    literal_graph = _graph(calendar, frames, boards, "literal")
+    target = "000001.SZ"
+    peers = literal_graph.loc[literal_graph["ts_code"].eq(target), "peer_code"].head(11)
+    frames["daily"].loc[
+        frames["daily"]["trade_date"].eq(signal) & frames["daily"]["ts_code"].isin(peers),
+        "amount",
+    ] = np.nan
+    literal = build_surge_features(
+        frames, calendar, literal_graph, SurgeFeatureContract(calendar, (signal,), "literal")
+    )
+    revised = build_surge_features(
+        frames,
+        calendar,
+        _graph(calendar, frames, boards),
+        SurgeFeatureContract(calendar, (signal,)),
+    )
+    assert literal.revision == "literal"
+    assert literal.features.set_index("ts_code").loc[target, "eligibility_status"] == "eligible"
+    revised_row = revised.features.set_index("ts_code").loc[target]
+    assert revised_row["eligibility_status"] == "unknown"
+    assert revised_row["eligibility_reason"] == "peer_evidence_insufficient"
+
+
+def test_missing_down_limit_is_unknown(
+    market: tuple[tuple[date, ...], dict[str, pd.DataFrame], dict[str, int]],
+) -> None:
+    calendar, frames, boards = market
+    signal = next(day for day in calendar if day.month == 7)
+    frames["stock_limit"].loc[
+        frames["stock_limit"]["trade_date"].eq(signal)
+        & frames["stock_limit"]["ts_code"].eq("000001.SZ"),
+        "down_limit",
+    ] = np.nan
+    result = build_surge_features(
+        frames,
+        calendar,
+        _graph(calendar, frames, boards),
+        SurgeFeatureContract(calendar, (signal,)),
+    )
+    row = result.features.set_index("ts_code").loc["000001.SZ"]
+    assert row["eligibility_status"] == "unknown"
+    assert row["eligibility_reason"] == "down_limit_unknown"
 
 
 def test_missing_neighbor_amount_renormalizes_only_that_feature(

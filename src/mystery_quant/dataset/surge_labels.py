@@ -266,7 +266,9 @@ def _event(
             break
         assert bar.open is not None and bar.high is not None and bar.low is not None
         assert bar.close is not None and bar.down_limit is not None
-        result["intraday_order_ambiguous"] = bool(bar.low <= stop and bar.high >= target)
+        result["intraday_order_ambiguous"] = bool(
+            stop < bar.open < target and bar.low <= stop and bar.high >= target
+        )
         base: Decimal | int
         if bar.open <= stop:
             reason, base = "stop_gap", bar.open

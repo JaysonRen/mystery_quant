@@ -63,9 +63,17 @@ def test_d2_gap_stop_uses_worse_open_and_double_touch_is_flagged() -> None:
     bars.loc[2, ["open", "low", "high", "close"]] = [9.2, 9.1, 11.0, 9.5]
     events = _events(bars)
     assert set(events["exit_reason"]) == {"stop_gap"}
-    assert events["intraday_order_ambiguous"].all()
+    assert not events["intraday_order_ambiguous"].any()
     assert (events["exit_price"] < 9.2).all()
     assert (events["net_return"] < 0).all()
+
+
+def test_d2_intraday_double_touch_is_ambiguous() -> None:
+    bars = _bars()
+    bars.loc[2, ["open", "low", "high", "close"]] = [10.0, 9.1, 11.0, 9.5]
+    events = _events(bars)
+    assert events["intraday_order_ambiguous"].all()
+    assert set(events["exit_reason"]) == {"stop_touch"}
 
 
 def test_d4_suspension_blocks_exit_and_resumption_is_revision_only() -> None:

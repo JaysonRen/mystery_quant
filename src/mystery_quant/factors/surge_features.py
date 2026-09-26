@@ -77,6 +77,7 @@ class SurgeFeatureResult:
 
     features: pd.DataFrame
     feature_quality: pd.DataFrame
+    revision: Revision
 
 
 def _board(code: str) -> int | None:
@@ -170,10 +171,10 @@ def build_peer_graph(
     if len(nodes) < 2:
         return pd.DataFrame(columns=list(EDGE_COLUMNS))
     matrix = residual.loc[:, nodes].to_numpy(dtype=np.float64, copy=True).T
-    matrix -= matrix.mean(axis=1, keepdims=True)
-    matrix /= np.sqrt(np.sum(matrix * matrix, axis=1, keepdims=True))
     if contract.revision == "literal":
         matrix = matrix.astype(np.float32)
+    matrix -= matrix.mean(axis=1, keepdims=True)
+    matrix /= np.sqrt(np.sum(matrix * matrix, axis=1, keepdims=True))
     rows: list[tuple[object, ...]] = []
     for start in range(0, len(nodes), 256):
         correlations = matrix[start : start + 256] @ matrix.T
@@ -185,7 +186,7 @@ def build_peer_graph(
                 selected = np.argpartition(-values, candidate_count - 1)[:candidate_count]
                 peers = sorted(
                     (int(index) for index in selected if values[index] > 0),
-                    key=lambda index: (-float(values[index]), nodes[index]),
+                    key=lambda index: -float(values[index]),
                 )
             else:
                 peers = sorted(
@@ -328,6 +329,7 @@ def build_surge_features(
                 ]
             ),
             pd.DataFrame(columns=list(QUALITY_COLUMNS)),
+            contract.revision,
         )
     daily = raw_frames["daily"]
     open_ = _wide(daily, "open", dates, codes)
@@ -342,6 +344,7 @@ def build_surge_features(
     turnover = _wide(raw_frames["daily_basic"], "turnover_rate", dates, codes)
     circ_mv = _wide(raw_frames["daily_basic"], "circ_mv", dates, codes)
     up_limit = _wide(raw_frames["stock_limit"], "up_limit", dates, codes)
+    down_limit = _wide(raw_frames["stock_limit"], "down_limit", dates, codes)
     st = _status_matrix(raw_frames["status"], "st_status", dates, codes)
     suspend = _status_matrix(raw_frames["status"], "suspend_status", dates, codes)
     a = close.where(close.gt(0)) * factor
@@ -481,12 +484,17 @@ def build_surge_features(
                 reason = "risk_or_suspension_marked"
             elif not np.isfinite(float(str(up_limit.at[day, code]))):
                 reason = "up_limit_unknown"
+            elif not np.isfinite(float(str(down_limit.at[day, code]))):
+                reason = "down_limit_unknown"
             elif close_value >= float(str(up_limit.at[day, code])) - (
                 0.005 if contract.revision == "literal" else 0.01
             ):
                 reason = "at_up_limit"
-            elif int(str(metrics.at[code, "count_r3"])) < 10 or any(
-                not np.isfinite(float(str(record[f"peer_{name}"]))) for name in _PEER_INPUTS
+            elif int(str(metrics.at[code, "count_r3"])) < 10 or (
+                contract.revision != "literal"
+                and any(
+                    not np.isfinite(float(str(record[f"peer_{name}"]))) for name in _PEER_INPUTS
+                )
             ):
                 reason = "peer_evidence_insufficient"
             else:
@@ -528,4 +536,6 @@ def build_surge_features(
             *MODEL_COLUMNS,
         ],
     )
-    return SurgeFeatureResult(features, pd.DataFrame(quality, columns=list(QUALITY_COLUMNS)))
+    return SurgeFeatureResult(
+        features, pd.DataFrame(quality, columns=list(QUALITY_COLUMNS)), contract.revision
+    )

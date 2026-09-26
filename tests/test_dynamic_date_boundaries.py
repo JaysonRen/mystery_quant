@@ -387,7 +387,9 @@ def test_documented_default_date_has_no_obsolete_literal() -> None:
     paths = sorted(
         path
         for path in [*root.glob("*.md"), *(root / "docs").rglob("*.md")]
-        if "archive" not in path.relative_to(root).parts and not path.name.startswith("tmp-")
+        if "archive" not in path.relative_to(root).parts
+        and path.name != "surge-peer-v1-algorithm-audit.md"
+        and not path.name.startswith("tmp-")
     )
     paths.append(root / "config" / "settings.yaml")
     paths.append(root / "src" / "mystery_quant" / "constants.py")
@@ -400,3 +402,5 @@ def test_documented_default_date_has_no_obsolete_literal() -> None:
     ]
 
     assert offenders == []
+    audit = root / "docs" / "surge-peer-v1-algorithm-audit.md"
+    assert "2026-08-21" in audit.read_text(encoding="utf-8")

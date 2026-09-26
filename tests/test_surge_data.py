@@ -137,6 +137,10 @@ def test_midmonth_blocks_share_month_identity_and_keep_missing_market_day(
     )
     assert first["source_hash"] == second["source_hash"]
     assert first["source_bounds"][0] < "2024-07-01"
+    assert first["sources"][STOCK_ST_DATASET]["observation_rows"] == len(july)
+    assert first["sources"][STOCK_ST_DATASET]["observation_columns"] == list(
+        get_table_schema("meta.dataset_partition_observation").column_names
+    )
     status = pd.read_csv(tmp_path / "a" / "input_status.csv")
     missing = status.loc[
         (status["signal_date"] == july[1].isoformat()) & (status["ts_code"] == "600001.SH")
@@ -150,6 +154,28 @@ def test_midmonth_blocks_share_month_identity_and_keep_missing_market_day(
     assert good["st_status"] == "not_marked"
     assert good["pct_chg_fraction"] == pytest.approx(0.02)
     assert good["amount_yuan"] == pytest.approx(50_000_000)
+
+
+def test_status_grid_uses_stocks_seen_by_each_signal_day(
+    fake_repository: FakeRepository, tmp_path: Path
+) -> None:
+    july = tuple(day for day in fake_repository.dates if day.month == 7)
+    daily = fake_repository.frames[STOCK_DAILY_DATASET]
+    prior = daily.iloc[[0]].copy()
+    prior.loc[:, "trade_date"] = fake_repository.dates[fake_repository.dates.index(july[0]) - 1]
+    prior.loc[:, "ts_code"] = "000003.SZ"
+    new = daily.iloc[[0]].copy()
+    new.loc[:, "trade_date"] = july[2]
+    new.loc[:, "ts_code"] = "000004.SZ"
+    fake_repository.frames[STOCK_DAILY_DATASET] = pd.concat([daily, prior, new], ignore_index=True)
+    prepare_surge_month(fake_repository, july[0], july[0], july[1], tmp_path / "first")
+    first = pd.read_csv(tmp_path / "first" / "input_status.csv", dtype={"ts_code": str})
+    assert "000003.SZ" in set(first["ts_code"])
+    assert "000004.SZ" not in set(first["ts_code"])
+    assert set(first.loc[first["ts_code"].eq("000003.SZ"), "missing_reason"]) == {"daily_missing"}
+    prepare_surge_month(fake_repository, july[0], july[2], july[2], tmp_path / "later")
+    later = pd.read_csv(tmp_path / "later" / "input_status.csv", dtype={"ts_code": str})
+    assert "000004.SZ" in set(later["ts_code"])
 
 
 def test_unknown_st_observation_does_not_mean_unmarked(

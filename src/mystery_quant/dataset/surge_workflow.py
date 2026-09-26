@@ -148,6 +148,8 @@ def prepare_surge_month(
             "observation_hash": _frame_hash(
                 audit, audit_schema.column_names, ("dataset", "partition_date", "run_id")
             ),
+            "observation_rows": len(audit),
+            "observation_columns": list(audit_schema.column_names),
             "observation_run_ids": sorted(audit["run_id"].dropna().astype(str).unique().tolist()),
         }
 
@@ -171,11 +173,12 @@ def prepare_surge_month(
 
     daily = raw[STOCK_DAILY_DATASET].copy()
     daily["trade_date"] = pd.to_datetime(daily["trade_date"]).dt.date
-    symbols = sorted(daily.loc[daily["trade_date"].isin(sessions), "ts_code"].unique())
     block_days = tuple(day for day in sessions if signal_start <= day <= signal_end)
+    first_seen = daily.groupby("ts_code")["trade_date"].min()
     grid = pd.MultiIndex.from_product(
-        [block_days, symbols], names=["signal_date", "ts_code"]
+        [block_days, sorted(first_seen.index)], names=["signal_date", "ts_code"]
     ).to_frame(index=False)
+    grid = grid.loc[grid["signal_date"].ge(grid["ts_code"].map(first_seen))]
     bars = daily.rename(columns={"trade_date": "signal_date"})
     status = grid.merge(
         bars, on=["signal_date", "ts_code"], how="left", validate="one_to_one", indicator=True

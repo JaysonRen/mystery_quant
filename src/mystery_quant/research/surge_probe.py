@@ -11,7 +11,7 @@ from typing import Literal, cast
 import numpy as np
 import pandas as pd
 
-from mystery_quant.factors.surge_features import Revision
+from mystery_quant.factors.surge_features import Revision, SurgeFeatureResult
 from mystery_quant.strategies.surge_policy import SCENARIOS
 
 Recipe = Literal["shape_only", "peer_diffusion"]
@@ -35,7 +35,7 @@ _FEATURES = (
 _RAW = {
     "daily": ("trade_date", "ts_code", "close", "high", "amount"),
     "adj_factor": ("trade_date", "ts_code", "adj_factor"),
-    "stock_limit": ("trade_date", "ts_code", "up_limit"),
+    "stock_limit": ("trade_date", "ts_code", "up_limit", "down_limit"),
     "status": ("trade_date", "ts_code", "st_status", "suspend_status"),
 }
 _CANDIDATE_COLUMNS = (
@@ -83,11 +83,15 @@ _SUMMARY_COLUMNS = (
     "signals",
     "resolved_count",
     "not_bought_count",
-    "execution_unknown_count",
+    "insufficient_lot_budget_count",
+    "entry_unknown_count",
+    "exit_unknown_count",
     "exit_blocked_count",
     "pending_count",
+    "right_censored_count",
     "corporate_action_unknown_count",
     "label_missing_count",
+    "unpaired_resolved_count",
     "other_status_count",
     "mean_net_return",
 )
@@ -141,8 +145,7 @@ def _rank(values: pd.Series, mask: pd.Series) -> pd.Series:
 
 
 def freeze_surge_rule_candidates(
-    features: pd.DataFrame,
-    feature_quality: pd.DataFrame,
+    feature_result: SurgeFeatureResult,
     raw_frames: Mapping[str, pd.DataFrame],
     calendar: Sequence[date],
     signal_dates: Sequence[date],
@@ -151,8 +154,7 @@ def freeze_surge_rule_candidates(
     """Freeze fixed box/repair rule rankings using T-known evidence only.
 
     Args:
-        features: Task-three features, including graph and peer statistics.
-        feature_quality: Task-three per-feature valid-neighbor counts.
+        feature_result: Task-three features, quality, and calculation identity.
         raw_frames: Daily, adjustment, limit, and normalized status frames.
         calendar: Complete ordered market sessions through each signal date.
         signal_dates: Explicit sessions to freeze; no window is selected here.
@@ -163,6 +165,10 @@ def freeze_surge_rule_candidates(
     """
     if revision not in ("literal", "calculation_revision"):
         raise ValueError("unsupported surge calculation revision")
+    if feature_result.revision != revision:
+        raise ValueError("feature and rule calculation revisions differ")
+    features = feature_result.features
+    feature_quality = feature_result.feature_quality
     if any(left >= right for left, right in pairwise(calendar)):
         raise ValueError("calendar must be strictly increasing")
     selected_dates = tuple(sorted(set(signal_dates)))
@@ -222,7 +228,15 @@ def freeze_surge_rule_candidates(
         peer_quality, on=["signal_date", "ts_code"], how="left", validate="one_to_one"
     )
     observations = []
-    for field in ("close", "amount", "up_limit", "adj_factor", "st_status", "suspend_status"):
+    for field in (
+        "close",
+        "amount",
+        "up_limit",
+        "down_limit",
+        "adj_factor",
+        "st_status",
+        "suspend_status",
+    ):
         observations.append(
             daily.loc[
                 daily["trade_date"].isin(selected_dates), ["trade_date", "ts_code", field]
@@ -264,6 +278,7 @@ def freeze_surge_rule_candidates(
         "close",
         "amount",
         "up_limit",
+        "down_limit",
         "adj_factor",
         "amount20",
         "r3_prev",
@@ -305,6 +320,7 @@ def freeze_surge_rule_candidates(
             "risk_status_marked",
         ),
         (current["up_limit"].isna(), "up_limit_unknown"),
+        (current["down_limit"].isna(), "down_limit_unknown"),
         (current["close"].ge(current["up_limit"] - tick), "at_up_limit"),
         (current["adj_factor"].isna() | current["adj_factor"].le(0), "adjustment_unknown"),
         (
@@ -458,11 +474,12 @@ def summarize_surge_rule_probe(frozen: SurgeRuleFreeze, events: pd.DataFrame) ->
         raise ValueError("surge event columns are incomplete")
     if events.duplicated(["signal_date", "ts_code", "cost_scenario"]).any():
         raise ValueError("duplicate surge scenario event")
-    if not set(events["cost_scenario"]).issubset(SCENARIOS):
+    scenario_names = tuple(f"{scenario}bp" for scenario in SCENARIOS)
+    if not set(events["cost_scenario"]).issubset(scenario_names):
         raise ValueError("unsupported surge cost scenario")
     if not events.empty and set(events["calculation_revision"]) != {frozen.revision}:
         raise ValueError("rule and event calculation revisions differ")
-    scenarios = pd.DataFrame({"cost_scenario": SCENARIOS})
+    scenarios = pd.DataFrame({"cost_scenario": scenario_names})
     candidates = (
         frozen.candidates.assign(_join_key=1)
         .merge(scenarios.assign(_join_key=1), on="_join_key")
@@ -478,27 +495,39 @@ def summarize_surge_rule_probe(frozen: SurgeRuleFreeze, events: pd.DataFrame) ->
     linked["net_return"] = _finite(linked["net_return"])
     linked["outcome"] = "other_status"
     linked.loc[linked["_merge"].eq("left_only"), "outcome"] = "label_missing"
-    linked.loc[linked["exit_status"].isin(["pending_label", "right_censored"]), "outcome"] = (
-        "pending"
-    )
+    linked.loc[linked["exit_status"].eq("pending_label"), "outcome"] = "pending"
+    linked.loc[linked["exit_status"].eq("right_censored"), "outcome"] = "right_censored"
     linked.loc[linked["exit_status"].eq("corporate_action_unknown"), "outcome"] = (
         "corporate_action_unknown"
     )
     linked.loc[linked["exit_status"].eq("exit_limit_blocked"), "outcome"] = "exit_blocked"
-    linked.loc[linked["exit_status"].isin(["exit_unknown", "entry_unknown"]), "outcome"] = (
-        "execution_unknown"
+    linked.loc[linked["exit_status"].eq("exit_unknown"), "outcome"] = "exit_unknown"
+    linked.loc[linked["exit_status"].eq("entry_unknown"), "outcome"] = "entry_unknown"
+    linked.loc[linked["entry_status"].eq("not_bought"), "outcome"] = "not_bought"
+    linked.loc[linked["entry_status"].eq("insufficient_lot_budget"), "outcome"] = (
+        "insufficient_lot_budget"
     )
-    linked.loc[
-        linked["entry_status"].isin(["not_bought", "insufficient_lot_budget"]), "outcome"
-    ] = "not_bought"
     linked.loc[
         linked["exit_status"].eq("resolved_proxy") & linked["net_return"].notna(), "outcome"
     ] = "resolved"
+    if frozen.revision == "literal":
+        resolved_pairs = (
+            events.loc[
+                events["exit_status"].eq("resolved_proxy") & _finite(events["net_return"]).notna()
+            ]
+            .groupby(["signal_date", "ts_code"])["cost_scenario"]
+            .nunique()
+        )
+        common_keys = set(resolved_pairs.index[resolved_pairs.eq(len(SCENARIOS))])
+        is_common = pd.Series(
+            list(zip(linked["signal_date"], linked["ts_code"], strict=True)), index=linked.index
+        ).isin(common_keys)
+        linked.loc[linked["outcome"].eq("resolved") & ~is_common, "outcome"] = "unpaired_resolved"
     linked = linked.drop(columns="_merge")
     summaries = []
     for recipe in ("shape_only", "peer_diffusion"):
         for rank_group in ("Top1", "Top5"):
-            for scenario in SCENARIOS:
+            for scenario in scenario_names:
                 subset = linked.loc[
                     linked["recipe"].eq(recipe)
                     & linked["cost_scenario"].eq(scenario)
@@ -514,11 +543,15 @@ def summarize_surge_rule_probe(frozen: SurgeRuleFreeze, events: pd.DataFrame) ->
                         len(subset),
                         len(resolved),
                         int(subset["outcome"].eq("not_bought").sum()),
-                        int(subset["outcome"].eq("execution_unknown").sum()),
+                        int(subset["outcome"].eq("insufficient_lot_budget").sum()),
+                        int(subset["outcome"].eq("entry_unknown").sum()),
+                        int(subset["outcome"].eq("exit_unknown").sum()),
                         int(subset["outcome"].eq("exit_blocked").sum()),
                         int(subset["outcome"].eq("pending").sum()),
+                        int(subset["outcome"].eq("right_censored").sum()),
                         int(subset["outcome"].eq("corporate_action_unknown").sum()),
                         int(subset["outcome"].eq("label_missing").sum()),
+                        int(subset["outcome"].eq("unpaired_resolved").sum()),
                         int(subset["outcome"].eq("other_status").sum()),
                         float(resolved.mean()) if len(resolved) else np.nan,
                     )

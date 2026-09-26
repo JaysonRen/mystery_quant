@@ -212,13 +212,15 @@ def echo_platform_result(result: PlatformRunResult) -> None:
         "none" if result.prediction_candidates is None else str(result.prediction_candidates)
     )
     failed_stage = result.failed_stage or "none"
+    disabled_modules = ",".join(result.disabled_modules) or "none"
     typer.echo(
         f"platform-run status={result.status} run_date={result.run_date} "
         f"data_mode={result.data_mode} target_date={result.target_date} "
         f"dataset_mode={dataset_mode} model_mode={model_mode} "
         f"model_run_id={model_run_id} prediction_candidates={candidates} "
         f"missing_partitions={missing} failed_datasets={len(result.failed_datasets)} "
-        f"failed_stage={failed_stage} error_type={error_type}",
+        f"failed_stage={failed_stage} error_type={error_type} "
+        f"disabled_modules={disabled_modules}",
         err=result.status != "succeeded",
     )
     if result.model_validation is not None:
@@ -234,7 +236,8 @@ def echo_platform_failure(run_date: date, error: Exception) -> None:
             f"data_mode={result.data_mode} target_date={result.target_date} "
             f"dataset_mode={result.dataset_mode or 'not_run'} model_mode=not_run "
             f"model_run_id=none prediction_candidates=none "
-            f"failed_stage={error.stage} error_type={type(error.__cause__).__name__}",
+            f"failed_stage={error.stage} error_type={type(error.__cause__).__name__} "
+            f"disabled_modules={','.join(result.disabled_modules) or 'none'}",
             err=True,
         )
         return

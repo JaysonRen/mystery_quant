@@ -507,6 +507,90 @@ def test_platform_failed_data_stage_skips_dataset_and_model(
     assert calls == []
 
 
+def test_platform_disabled_database_uses_dataset_date_without_accessing_raw_state(
+    platform_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = platform_settings.model_copy(
+        update={
+            "platform_modules": platform_settings.platform_modules.model_copy(
+                update={
+                    "database": platform_settings.platform_modules.database.model_copy(
+                        update={"enabled": False}
+                    )
+                }
+            )
+        }
+    )
+    calls: list[str] = []
+    workflow = DailyPlatformWorkflow(
+        settings,
+        dataset_workflow=SimpleNamespace(
+            build=lambda: (
+                calls.append("dataset")
+                or SimpleNamespace(mode="incremental", latest_daily_date=date(2024, 1, 4))
+            )
+        ),
+        trainer=SimpleNamespace(
+            train=lambda **kwargs: (
+                calls.append("train")
+                or SimpleNamespace(mode="skipped_unchanged", run_id="test", validation=None)
+            )
+        ),
+        today=lambda: date(2024, 1, 5),
+    )
+    monkeypatch.setattr(
+        workflow.storage,
+        "has_raw_sync_state",
+        lambda: pytest.fail("disabled database stage accessed raw state"),
+    )
+
+    result = workflow.run()
+
+    assert calls == ["dataset", "train"]
+    assert result.data_mode == "disabled"
+    assert result.target_date == date(2024, 1, 4)
+    assert result.disabled_modules == ("数据库同步",)
+
+
+def test_platform_disabled_dataset_and_model_only_run_database_stage(
+    platform_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    modules = platform_settings.platform_modules
+    settings = platform_settings.model_copy(
+        update={
+            "platform_modules": modules.model_copy(
+                update={
+                    "dataset": modules.dataset.model_copy(update={"enabled": False}),
+                    "model": modules.model.model_copy(update={"enabled": False}),
+                }
+            )
+        }
+    )
+    workflow = DailyPlatformWorkflow(
+        settings,
+        dataset_workflow=SimpleNamespace(build=lambda: pytest.fail("dataset was called")),
+        trainer=SimpleNamespace(train=lambda **kwargs: pytest.fail("trainer was called")),
+        predictor=SimpleNamespace(predict=lambda: pytest.fail("predictor was called")),
+        today=lambda: date(2024, 1, 5),
+    )
+    monkeypatch.setattr(workflow.storage, "has_raw_sync_state", lambda: True)
+    monkeypatch.setattr(
+        workflow,
+        "_run_incremental",
+        lambda *args, **kwargs: PlatformRunResult(
+            "succeeded", date(2024, 1, 5), "incremental", date(2024, 1, 5)
+        ),
+    )
+
+    result = workflow.run()
+
+    assert result.dataset_mode is None
+    assert result.model_mode is None
+    assert result.disabled_modules == ("CSV数据集", "模型训练或预测")
+
+
 def test_platform_dataset_and_model_failures_are_attributed(
     platform_settings: Settings,
 ) -> None:

@@ -27,7 +27,7 @@ from mystery_quant.model.contract import ModelMode, ModelPredictionResult, Model
 from mystery_quant.model.workflow import LimitUpModelPredictor, LimitUpModelTrainer
 from mystery_quant.utils.trading_calendar import latest_available_trading_date
 
-PlatformDataMode = Literal["initialized", "incremental"]
+PlatformDataMode = Literal["initialized", "incremental", "disabled"]
 PlanCallback = Callable[[RawLatestPlan], None]
 ModelProgressCallback = Callable[[str], None]
 
@@ -70,6 +70,7 @@ class PlatformRunResult:
     prediction_candidates: int | None = None
     model_validation: Mapping[str, object] | None = None
     failed_stage: Literal["data", "dataset", "model"] | None = None
+    disabled_modules: tuple[str, ...] = ()
 
 
 class PlatformWorkflowError(DataError):
@@ -177,7 +178,20 @@ class DailyPlatformWorkflow:
         if current_time.tzinfo is None or current_time.utcoffset() is None:
             raise ValueError("current time must be timezone-aware")
         run_date = current_time.astimezone(ZoneInfo("Asia/Shanghai")).date()
-        if self.storage.has_raw_sync_state():
+        modules = self.settings.platform_modules
+        disabled_modules = tuple(
+            module.name
+            for module in (modules.database, modules.dataset, modules.model)
+            if not module.enabled
+        )
+        if not self.settings.platform_modules.database.enabled:
+            data_result = PlatformRunResult(
+                STATUS_SUCCEEDED,
+                run_date,
+                "disabled",
+                self.settings.final_backfill_date or run_date,
+            )
+        elif self.storage.has_raw_sync_state():
             data_result = self._run_incremental(
                 run_date,
                 current_time,
@@ -193,17 +207,24 @@ class DailyPlatformWorkflow:
                 preflight_callback=preflight_callback,
             )
         if data_result.status != STATUS_SUCCEEDED:
-            return replace(data_result, failed_stage="data")
-        return self._run_downstream(data_result)
+            return replace(data_result, failed_stage="data", disabled_modules=disabled_modules)
+        return self._run_downstream(replace(data_result, disabled_modules=disabled_modules))
 
     def _run_downstream(self, data_result: PlatformRunResult) -> PlatformRunResult:
+        with_dataset = data_result
+        if self.settings.platform_modules.dataset.enabled:
+            try:
+                dataset = self._get_dataset_workflow().build()
+            except (DataError, OSError, ValueError) as exc:
+                raise PlatformWorkflowError("dataset", data_result) from exc
+            target_date = data_result.target_date
+            if data_result.data_mode == "disabled" and dataset.latest_daily_date is not None:
+                target_date = dataset.latest_daily_date
+            with_dataset = replace(data_result, dataset_mode=dataset.mode, target_date=target_date)
+        if not self.settings.platform_modules.model.enabled:
+            return with_dataset
         try:
-            dataset = self._get_dataset_workflow().build()
-        except (DataError, OSError, ValueError) as exc:
-            raise PlatformWorkflowError("dataset", data_result) from exc
-        with_dataset = replace(data_result, dataset_mode=dataset.mode)
-        try:
-            if data_result.target_date == data_result.run_date:
+            if with_dataset.target_date == with_dataset.run_date:
                 prediction = self._get_predictor().predict()
                 return replace(
                     with_dataset,

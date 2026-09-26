@@ -8,7 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -49,6 +49,31 @@ class AdaptiveMemorySettings(BaseModel):
         if self.min_csv_rows > self.max_csv_rows:
             raise ValueError("memory min_csv_rows must not exceed max_csv_rows")
         return self
+
+
+class PlatformModuleSettings(BaseModel):
+    """Display name and enabled state of a daily platform stage."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    enabled: StrictBool = True
+
+
+class PlatformModulesSettings(BaseModel):
+    """Stages selected for the root daily run command."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    database: PlatformModuleSettings = Field(
+        default_factory=lambda: PlatformModuleSettings(name="数据库同步")
+    )
+    dataset: PlatformModuleSettings = Field(
+        default_factory=lambda: PlatformModuleSettings(name="CSV数据集")
+    )
+    model: PlatformModuleSettings = Field(
+        default_factory=lambda: PlatformModuleSettings(name="模型训练或预测")
+    )
 
 
 class SwingUniverseSettings(_SwingModel):
@@ -265,6 +290,7 @@ class Settings(BaseSettings):
     """Configure raw-data, dataset, model, and research paths."""
 
     timezone: str = DEFAULT_TIMEZONE
+    platform_modules: PlatformModulesSettings = Field(default_factory=PlatformModulesSettings)
     db_path: Path = Path("data/market.duckdb")
     backup_dir: Path = Path.home() / "mystery_quant_backups"
     dataset_output_dir: Path = Path("outputs/datasets")

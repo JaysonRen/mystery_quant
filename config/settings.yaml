@@ -1,5 +1,17 @@
 # 非敏感默认配置；真实密钥只允许放在根目录 .env。
 timezone: Asia/Shanghai
+# 仅控制根命令 mystery-quant run；独立研究命令仍需显式调用
+platform_modules:
+  database:
+    name: 数据库同步
+    enabled: true
+  dataset:
+    name: CSV数据集
+    enabled: true
+  model:
+    name: 模型训练或预测
+    enabled: true
+
 db_path: data/market.duckdb
 dataset_output_dir: outputs/datasets
 dataset_batch_size: 20

@@ -167,7 +167,7 @@ uv run --no-sync pytest tests/test_swing_round2.py::test_streaming_labels_match_
 ## 8. 后续阶段状态
 
 - M2 固定规则基线保留为 `research_rejected`；不调参、不补选随机 seed、不重新解释为通过。
-- Round2 审计合同明确：M2 规则亏损本身不阻止已预注册的 M3；是否继续模型比较应依据固定配方自己的校准、完整账户和成本证据，而不是规则相对随机控制的优势。参见[Round2 审计与阶段门槛](../mystery_quant_round2_audit.md)。
+- Round2 审计合同明确：M2 规则亏损本身不阻止已预注册的 M3；是否继续模型比较应依据固定配方自己的校准、完整账户和成本证据，而不是规则相对随机控制的优势。参见[Round2 审计与阶段门槛](mystery_quant_round2_audit.md)。
 - 当前 generation 的最新成熟信号日为 `2026-09-04`。后续模型训练必须显式声明 cutoff；建议本轮先用此最新成熟日作为固定比较截止点，并记录它来自 generation 的成熟日期，不是从收益结果挑选。以下长任务尚未执行：
 
 ```powershell
@@ -177,4 +177,4 @@ uv run --no-sync mystery-quant swing train --recipe lgbm_pair_v2 --cutoff 2026-0
 
 - 两个固定配方各自训练和校准完成后再进入 M4 模型/规则账户比较。M4 不通过时不进入 M5；只有冻结政策通过回顾性经济门槛后，才另行记录前瞻观察。开发完成、历史研究支持和未来实盘有效仍是三个不同状态。
 
-合同依据：[Round2 开发合同](../mystery_quant_round2_development.md)、[Round2 审计与阶段门槛](../mystery_quant_round2_audit.md)。
+合同依据：[Round2 开发合同](mystery_quant_round2_development.md)、[Round2 审计与阶段门槛](mystery_quant_round2_audit.md)。

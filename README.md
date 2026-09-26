@@ -1,6 +1,6 @@
 # mystery_quant
 
-独立 V3 研究目前提供 `mystery-quant swing v3 plan --generation ID --cutoff YYYY-MM-DD`、`mystery-quant swing v3 diagnose --plan PLAN.json --research-run PATH`、`mystery-quant swing v3 prepare --plan PLAN.json` 和 `mystery-quant swing v3 pilot --plan PLAN.json`。计划绑定已有 generation 的观测市场日历；诊断核对规则账户现金及费用，未取得匹配的价格路径证据时标记缺失；prepare 按市场日制作gzip窄月度侧表；pilot 只执行首折拟合、两段校准和账户预算检查，不自动执行后两折。首折真实运行在校准B因入场不足停止，评价段及后两折未执行，详见[首折证据归档](docs/archive/swing-v3-first-fold-insufficient-evidence-20260925.md)与[V3 开发合同](docs/mystery_quant_v3_development.md)。
+独立 V3 研究目前提供 `mystery-quant swing v3 plan --generation ID --cutoff YYYY-MM-DD`、`mystery-quant swing v3 diagnose --plan PLAN.json --research-run PATH`、`mystery-quant swing v3 prepare --plan PLAN.json` 和 `mystery-quant swing v3 pilot --plan PLAN.json`。计划绑定已有 generation 的观测市场日历；诊断核对规则账户现金及费用，未取得匹配的价格路径证据时标记缺失；prepare 按市场日制作gzip窄月度侧表；pilot 只执行首折拟合、两段校准和账户预算检查，不自动执行后两折。首折真实运行在校准B因入场不足停止，评价段及后两折未执行，详见[首折证据归档](docs/archive/swing-v3-first-fold-insufficient-evidence-20260925.md)与[V3 历史开发合同](docs/archive/mystery_quant_v3_development.md)。
 
 非商用个人 A 股研究平台，使用 Tushare、DuckDB、CSV 和 LightGBM。数据库同步、数据集构建、模型训练与预测，以及独立冻结排序观察已经实现；`short_swing_v1` 的 P0/P1 基础和 P2 独立规则 build/research/predict 入口已实现。后续 Round2 独立模型研究已有固定配方训练和校准记录，均未通过研究门槛；日常 profile 和自动交易仍暂缓。`reso` 研究模块提供显式钉钉通知，但不属于日常自动策略。结果与证据边界见[实验归档](docs/archive/experiment-consolidation-20260924.md)。
 
@@ -35,6 +35,7 @@ uv sync --extra dev
 
 | 配置 | 默认值或作用 |
 | --- | --- |
+| `platform_modules.database/dataset/model` | 根命令 `run` 的三个阶段；每项用中文 `name` 标识、`enabled: true/false` 控制执行，默认全开 |
 | `db_path` | `data/market.duckdb` |
 | `backup_dir` | 用户目录下 `mystery_quant_backups`；可用 `MQ_BACKUP_DIR` 指定项目外目录 |
 | `dataset_output_dir` / `dataset_batch_size` | `outputs/datasets` / 20 个信号日 |
@@ -55,6 +56,8 @@ uv run --no-sync mystery-quant run
 由 Windows 任务计划或 cron 在供应商数据发布后调用一次；仓库没有常驻调度器。支持 `--request-interval` 和 `--preflight/--no-preflight`，默认预检。
 
 流程为数据库 → CSV → 模型，上游失败停止下游：
+
+在 `config/settings.yaml` 修改 `platform_modules` 下对应模块的 `enabled` 即可跳过该阶段；`name` 仅用于辨认，不影响执行。关闭数据库后，模型目标日优先采用本次生成的数据集最新行情日；若未生成数据集，则采用 `final_backfill_date` 或运行日。关闭数据集仍运行模型时，模型读取已有 CSV，缺少所需数据或权重会按现有规则报错。`swing`、`swing v3`、`research`、`reso` 等独立研究命令不受这些开关控制，也不会被 `run` 自动触发。
 
 - 无活动库，或合法空库且无可复用状态：临时库全量同步、校验后原子安装；非法 schema 非破坏性失败。
 - 已有可复用状态：通过交易日历和成功分区观测补缺，不反复请求已确认空分区。
@@ -125,10 +128,9 @@ outputs/
 | [CPU 缓存实现](docs/platform-dataset-model-cpu-optimization-plan.md) | 当前缓存、旧方案替代关系、性能证据边界 |
 | [模型验收与运行记录](docs/model-correctness-observation-acceptance.md) | 正确性矩阵、运行快照、人工长任务和观察 |
 | [数据层验收](docs/data-layer-acceptance.md) | raw-only 回归与人工数据库验收 |
-| [short_swing_v1 开发合同](docs/mystery_quant_02_development_contract.md) | P0/P1 基础、P2 规则入口边界、政策和后续阶段定义 |
-| [revision 4 优化背景](docs/lightgbm_limit_up_optimization.md) | 标签对齐背景，不另立开发合同 |
-| [旧涨停实验](docs/archive/limit-up-experiment-history.md) / [共振策略失败](docs/archive/multi-factor-resonance-failure-lessons.md) | 历史归档，旧入口不恢复 |
-| [9 月 9 日审计](docs/tmp-dataset-model-audit-20260909.md) / [9 月 11 日复盘](docs/tmp-optimization-review-20260911.md) | 临时研究快照，不替代当前状态 |
+| [short_swing_v1 历史合同](docs/archive/mystery_quant_02_development_contract.md) | P0/P1 基础、P2 规则入口的历史政策；不是新研究授权 |
+| [revision 4 优化背景](docs/archive/lightgbm_limit_up_optimization.md) | 历史标签对齐背景，不另立开发合同 |
+| [实验知识索引](docs/archive/README.md) | 失败证据、停止点与各代历史方案；不恢复旧入口 |
 | [因子模块](src/mystery_quant/factors/README.md) | 技术特征实现与未来财务因子边界 |
 
 功能修改的离线检查顺序：
@@ -150,7 +152,7 @@ P2 仍不实现模型训练/预测、模型晋级、日常 profile、通知、�
 
 ## 短持有事件研究
 
-流程1—5已实现并完成小样本验收：新增 `research short-holding-export` 从 repository 分批导出冻结研究输入，`research short-holding-evaluate` 验证输入身份后写入独立运行目录。冻结股票池、阶段、门槛、验收证据和全历史长任务命令见 [短持有研究开发记录](docs/short-holding-research-development.md)。下述直接CSV命令仍保留用于自备输入。
+流程1—5已实现并完成小样本验收：新增 `research short-holding-export` 从 repository 分批导出冻结研究输入，`research short-holding-evaluate` 验证输入身份后写入独立运行目录。冻结股票池、阶段、门槛、验收证据和全历史长任务命令见 [短持有历史开发记录](docs/archive/short-holding-research-development.md)；全历史拒绝结果见[实验知识索引](docs/archive/README.md)。下述直接CSV命令仍保留用于自备输入。
 
 `research short-holding` 已实现独立 CSV 研究：T日收盘固定 Top10，前5为买入候选、后5为观察候选，分别统计且不替补。主期限为 T+1 开盘至 T+3 收盘，辅助期限为 T+2/T+4 收盘。三个期限独立报告，不事后选最佳期限。
 

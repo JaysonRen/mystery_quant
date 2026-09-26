@@ -16,7 +16,7 @@ revision 3 复盘时的首要问题是训练效用与业务目标错位，不是
 
 ## 2. 实施范围与状态
 
-数据集 revision 4、模型 revision 2 迁移已完成；后续正确性扩展采用 training semantics revision 1。本文保留升级理由与设计说明，不再独立充当开发合同，也不要求重新迁移或重跑优化。唯一有效规则见 [数据集与模型合同](platform-dataset-model-development-plan.md)，正式运行及观察状态见 [验收记录](model-correctness-observation-acceptance.md)。旧 revision 3 CSV/权重不兼容当前合同，但当前已有新合同产物。
+数据集 revision 4、模型 revision 2 迁移已完成；后续正确性扩展采用 training semantics revision 1。本文保留升级理由与设计说明，不再独立充当开发合同，也不要求重新迁移或重跑优化。唯一有效规则见 [数据集与模型合同](../platform-dataset-model-development-plan.md)，正式运行及观察状态见 [验收记录](../model-correctness-observation-acceptance.md)。旧 revision 3 CSV/权重不兼容当前合同，但当前已有新合同产物。
 
 ## 3. 数据集与标签
 

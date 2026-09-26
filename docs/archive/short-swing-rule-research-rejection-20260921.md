@@ -89,4 +89,4 @@ one_sided_95_lower_bound = -3.990904602270694e-05
 
 产物行数核对：`trial_registry.csv` 201 行、`candidate_intents.csv` 36,180 行、`orders.csv` 49,010 行、`fills.csv` 25,660 行、`trades.csv` 12,830 行、`nav.csv` 473,154 行；`folds.csv` 和 `oof_predictions.csv` 按 P2 规则研究合同为空文件，仅保留表头。
 
-本归档对应的开发合同为[short_swing_v1 开发合同](../mystery_quant_02_development_contract.md)。后续若重新开启 P3，必须另行形成固定候选合同和审批记录，不能把本次拒绝结果当作调参授权。
+本归档对应的开发合同为[short_swing_v1 开发合同](mystery_quant_02_development_contract.md)。后续若重新开启 P3，必须另行形成固定候选合同和审批记录，不能把本次拒绝结果当作调参授权。

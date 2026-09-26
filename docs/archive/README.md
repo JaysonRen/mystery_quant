@@ -1,0 +1,22 @@
+# 历史实验与失败经验索引
+
+本目录保存当时的假设、合同、运行身份、拒绝原因及证据边界；**不是**当前开发任务列表或策略推荐。以下数字摘自相应日期的归档，未对活动数据库重新计算收益。2026-09-26 只核查了下文列出的部分本地 JSON 是否仍存在；文件存在不能代替哈希、行数或经济复核。每次新研究应从新的假设、时点、冻结指标与停止条件开始，不在拒绝后的样本上调阈值宣称通过。
+
+| 实验 / 证据 | 已核验的历史决定 | 可复用的经验和未完成事项 |
+| --- | --- | --- |
+| [旧涨停 v1/v2](limit-up-experiment-history.md) | 命中率与排名改善未稳定转成费后账户收益；旧入口已清理 | 不跨标签或股票池拼接成绩；须以可交易账户和成本检验，而非分类指标晋级 |
+| [多因子共振](multi-factor-resonance-failure-lessons.md) | 研究门槛拒绝、缺输入字段的运行失败、因子筛选拒绝是三种不同状态；未做锁定测试 | 保持源数据、模型和研究字段同一身份；工程能运行不等于经济增量或全市场无效 |
+| [短持有 CSV 事件研究](experiment-consolidation-20260924.md) / [历史输入合同](short-holding-research-development.md) | 2026-09-15 全历史最终段三条规则的收益与相对随机胜率下界均未同时大于零；停止继续 | 日历与可用时点统一；未知执行、受阻退出、未买入单独计数，不将 CSV 事件统计冒充真实成交 |
+| [short_swing_v1 固定规则](short-swing-rule-research-rejection-20260921.md) / [设计审计](mystery_quant_01_design_audit.md) / [P2 合同](mystery_quant_02_development_contract.md) | 201 trial 已完成但规则仅 62 笔，总收益 -2.912380%，25 bp -5.854080%，`research_rejected` | 样本和绝对收益门槛同时审视；保留旧规则为基线，不能依据本次结果搜 seed、期限或阈值 |
+| [Round2 M1/M2](swing-round2-m2-rule-research-20260924.md) / [审计](mystery_quant_round2_audit.md) / [历史合同](mystery_quant_round2_development.md) | M1 更正批次、日历、延期退出语义；M2 2,460 笔、基本收益 -75.245280%，25 bp -96.683820%，`research_rejected` | 批次长度不能改变研究样本；相对 199/200 个也亏损的随机账户占优不等于盈利。历史比较并非独立样本外 |
+| [Round2 M3](experiment-consolidation-20260924.md) | 固定线性模型和树模型均被校准经济价值门槛拒绝；原树模型一次不收敛，修正求解后仍不盈利 | 区分求解器失败与经济失败；M4 完整账户比较和 M5 前瞻观察无已完成证据，不发布模型指针 |
+| [V3 首折](swing-v3-first-fold-insufficient-evidence-20260925.md) / [审计](mystery_quant_v3_audit.md) / [历史合同](mystery_quant_v3_development.md) | V3-1 `completed` 但校准 B 只有 4 笔、2 个入场日，`insufficient_evidence`；评价段与后两折未执行 | 与 V3-0 现金归因属于不同计划 ID；成本、入场前涨幅、规则现金损益须分解，不能把小样本负收益或缺证说成完整策略结论 |
+| [revision 4 优化背景](lightgbm_limit_up_optimization.md) / [模型验收](../model-correctness-observation-acceptance.md) | 两次受控优化在内层被拒；后续普通训练不等于候选晋级 | 验证窗口不是独立最终测试；前瞻观察另有冻结与捕获状态，不能由训练完成推断有效 |
+
+## 证据与清理边界
+
+各实验的 run ID、哈希、样本数、成本压力和局限由表内原档保存。[2026-09-24 汇总](experiment-consolidation-20260924.md)还记录了当时隔离目录的准确清理清单，不把它误称为已释放空间。归档文档只能保存摘要；要复算必须保留对应 `outputs/` 原件及输入快照。2026-09-26 只读确认 V3 的 `plan.json`、侧表 `manifest.json`、首折 `result.json`，短持有 `uncertainty.json` 和 Round2 线性模型 `calibration.json` 仍在本机；未检查全部运行目录，也未重新核对存储的 SHA-256。
+
+本次将第一版设计审计、P2 合同、短持有冻结合同、Round2 两份合同、V3 两份合同和旧优化背景共八份文档从 `docs/` 移入本目录，保留原文与历史提交。`docs/` 顶层保留当前架构、编码规范、平台数据/模型合同、数据与模型验收记录、CPU 缓存技术说明及迁移清单。历史合同里的「待实施」「下一阶段」与当时命令只是时间点记录，实际能力以当前 CLI 和源码为准。本次唯一从版本库删除的文件是 `scripts/.gitkeep`：该目录没有实际脚本，占位内容仍可从 Git 历史恢复；没有删除实验报告或业务代码。
+
+不清理活动库、`.env`、`outputs/` 的正式 generation、研究报告、模型权重、指针或归档引用的原件。只有在核实具体目录已无指针或审计依赖、记录精确清单及原始哈希，并明确可以失去逐行复核能力时，才考虑后续删除。新经济研究需另立假设和继续/停止标准；不得用已有拒绝结果反向选参数。

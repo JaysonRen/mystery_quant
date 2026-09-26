@@ -4,7 +4,7 @@
 **文件日期：** 2026-09-17<br>
 **审阅仓库：** `JaysonRen/mystery_quant`<br>
 **代码基准：** `5bd82bf3e0faba8eabb0c1b529072460dd5735c7`<br>
-**配套文件：** `mystery_quant_02_development_contract.md`
+**配套文件：** `../mystery_quant_02_development_contract.md`
 
 > 本文件是研究设计审计，不是投资收益证明，也不是已经完成的回测报告。已核对用户上传的数据盘点、指定提交的相关源码和归档记录；没有获得活动 DuckDB、完整历史研究产物或用户券商成交记录，没有运行真实数据训练或资金账户回测。以下阈值是事前登记的初始方案，不是回测优化出的“最佳参数”。
 

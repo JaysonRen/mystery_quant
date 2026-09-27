@@ -181,3 +181,21 @@ uv run --no-sync mystery-quant research short-holding factors.csv prices.csv --r
 默认输出位于配置 `research_output_dir/short_holding/`，可用 `--output outputs/research/example` 指定：`selected.csv`、三个 `trades_*d.csv`、`summary.json`、`groups.csv`、`uncertainty.json`、`parameters.json`、`excluded.csv`。分组包含前5、后5、Top10、板块、年度、信号日及显式阶段；规则模式为主期限前5对随机参考提供固定种子、5交易日移动区块的双侧95%区间，不将股票事件当独立样本。没有足够配对日期时明确标记不足，不自动给出继续/晋级结论。重复运行替换同名报告。
 
 这是理想化单笔事件研究，非真实成交记录；人工买入/放弃及成交价应另行记录，不回写机械规则成绩。日线不能复原9:30—10:00路径，复权因子代理不等于现金分红账本；该 CSV 研究仍不输出组合净值、年化或组合回撤，组合账户基础由独立的 P1 typed-event 模块提供，二者不互换结果。现有 `evaluate_open_to_close` 仅保留为不含执行证据的基础价格函数，CLI 使用完整事件研究路径。
+
+## surge_peer_v1 只读复现
+
+任务 4–5 的长时间复现须显式运行，当前负诊断与 `recommendation_ready=false` 不变。在仓库根目录使用同一个新 `run_id` 分别执行原审计脚本和工程修订；活动库只读，输出位于 `outputs/surge_peer_v1/<run_id>/original/` 与 `revision/`，已有同名模式目录不会覆盖。详细合同见[开发书](docs/surge-peer-v1-development.md)。
+
+```powershell
+$env:UV_PROJECT_ENVIRONMENT = Join-Path $env:TEMP 'mystery_quant_task1_venv'
+$env:PYTHONPATH = "src"
+$runId = "review-contract-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+$runId
+uv run --no-sync python -m mystery_quant.research.surge_replay --mode original --run-id $runId
+if ($LASTEXITCODE -ne 0) { throw '原样复现失败' }
+uv run --no-sync python -m mystery_quant.research.surge_replay --mode revision --run-id $runId
+if ($LASTEXITCODE -ne 0) { throw '工程修订复现失败' }
+$runId
+```
+
+原样模式保存冻结脚本哈希、数据库文件哈希和两份原始控制台日志；工程修订模式按月保存来源身份、特征、规则候选、双场景事件、校准及测试期预测。两者证据层级不同，不能仅凭同名收益字段直接覆盖原诊断。运行完成后检查各模式 `manifest.json` 的 `execution_status`，并保留全部输出供人工验收；不发布模型权重或候选推荐。

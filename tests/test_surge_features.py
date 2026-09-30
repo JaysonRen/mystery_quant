@@ -116,6 +116,43 @@ def test_fixed_columns_and_future_perturbation(
     assert original.features["log_circ_mv"].iloc[0] == pytest.approx(np.log(100_000))
 
 
+def test_input_status_blocks_unknown_and_invalid_candidates(
+    market: tuple[tuple[date, ...], dict[str, pd.DataFrame], dict[str, int]],
+) -> None:
+    calendar, frames, boards = market
+    signal = next(day for day in calendar if day.month == 7)
+    statuses = pd.DataFrame(
+        {
+            "signal_date": [signal] * 48,
+            "ts_code": [f"{number:06d}.SZ" for number in range(1, 49)],
+            "input_status": ["invalid", "unknown", *(["valid"] * 46)],
+            "missing_reason": ["ohlc_inconsistent", "daily_missing", *([""] * 46)],
+        }
+    )
+    contract = SurgeFeatureContract(calendar, (signal,))
+    graph = _graph(calendar, frames, boards)
+    result = build_surge_features(frames, calendar, graph, contract, statuses)
+    rows = result.features.set_index("ts_code")
+    for code, state, detail in (
+        ("000001.SZ", "invalid", "ohlc_inconsistent"),
+        ("000002.SZ", "unknown", "daily_missing"),
+    ):
+        assert rows.loc[code, "eligibility_status"] == "unknown"
+        assert rows.loc[code, "eligibility_reason"] == f"input_{state}"
+        assert rows.loc[code, "source_quality_flags"] == f"{state}:{detail}"
+    assert rows.loc["000003.SZ", "source_quality_flags"] == ""
+    assert tuple(result.features.columns[-25:]) == MODEL_COLUMNS
+
+    for altered, message in (
+        (statuses.drop(index=0), "does not cover"),
+        (pd.concat([statuses, statuses.iloc[[0]]]), "duplicate"),
+        (statuses.assign(input_status=["bad", *(["valid"] * 47)]), "unknown surge"),
+        (statuses.drop(columns="missing_reason"), "incomplete"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            build_surge_features(frames, calendar, graph, contract, altered)
+
+
 def test_literal_graph_matches_float32_argpartition_order(
     market: tuple[tuple[date, ...], dict[str, pd.DataFrame], dict[str, int]],
 ) -> None:

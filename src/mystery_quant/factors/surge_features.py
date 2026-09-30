@@ -266,6 +266,7 @@ def build_surge_features(
     calendar: tuple[date, ...],
     graph: pd.DataFrame,
     contract: SurgeFeatureContract,
+    input_status: pd.DataFrame | None = None,
 ) -> SurgeFeatureResult:
     """Compute fixed T-known columns and per-feature peer evidence.
 
@@ -275,6 +276,7 @@ def build_surge_features(
         calendar: Ordered observed market sessions, including rolling history.
         graph: Frozen monthly directed edges from :func:`build_peer_graph`.
         contract: Requested signal dates and calculation identity.
+        input_status: Validated task-one status for signal-date stock keys.
 
     Returns:
         Fixed-column features and separate feature-quality rows.
@@ -308,6 +310,18 @@ def build_surge_features(
         if name not in raw_frames:
             raise ValueError(f"missing surge source frame: {name}")
         _validate_keys(raw_frames[name], columns, name)
+    status_by_key: pd.DataFrame | None = None
+    if input_status is not None:
+        status_columns = {"signal_date", "ts_code", "input_status", "missing_reason"}
+        if not status_columns.issubset(input_status.columns):
+            raise ValueError("surge input status columns are incomplete")
+        if input_status[["signal_date", "ts_code"]].isna().any().any():
+            raise ValueError("surge input status key is missing")
+        if input_status.duplicated(["signal_date", "ts_code"]).any():
+            raise ValueError("duplicate surge input status key")
+        if not input_status["input_status"].isin(("valid", "unknown", "invalid")).all():
+            raise ValueError("unknown surge input status value")
+        status_by_key = input_status.set_index(["signal_date", "ts_code"])
     latest = max(contract.signal_dates)
     dates = tuple(day for day in calendar if day <= latest)
     codes = sorted(
@@ -332,6 +346,7 @@ def build_surge_features(
             contract.revision,
         )
     daily = raw_frames["daily"]
+    first_seen = daily.groupby("ts_code")["trade_date"].min()
     open_ = _wide(daily, "open", dates, codes)
     high = _wide(daily, "high", dates, codes)
     low = _wide(daily, "low", dates, codes)
@@ -421,13 +436,28 @@ def build_surge_features(
         )
         amount20 = amount.loc[:day].tail(20)
         for code in codes:
+            source_status = "valid"
+            source_reason = ""
+            if status_by_key is not None:
+                key = (day, code)
+                if key not in status_by_key.index:
+                    if day >= first_seen[code]:
+                        raise ValueError("surge input status does not cover feature keys")
+                    source_status = "unknown"
+                    source_reason = "before_first_seen"
+                else:
+                    source_status = str(status_by_key.at[key, "input_status"])
+                    reason_value = status_by_key.at[key, "missing_reason"]
+                    source_reason = "" if pd.isna(reason_value) else str(reason_value)
             record: dict[str, object] = {
                 "signal_date": day,
                 "ts_code": code,
                 "graph_asof": cutoff,
                 "eligibility_status": "unknown",
                 "eligibility_reason": "",
-                "source_quality_flags": "",
+                "source_quality_flags": (
+                    "" if source_status == "valid" else f"{source_status}:{source_reason}"
+                ),
             }
             for name, day_series in day_values.items():
                 record[name] = float(str(day_series.get(code, np.nan)))
@@ -460,7 +490,9 @@ def build_surge_features(
             daily_amount = float(str(amount.at[day, code]))
             st_status = st.at[day, code]
             suspend_status = suspend.at[day, code]
-            if not has_graph_node:
+            if source_status != "valid":
+                reason = f"input_{source_status}"
+            elif not has_graph_node:
                 reason = "graph_node_missing"
             elif not np.isfinite(close_value):
                 reason = "daily_price_unknown"
@@ -511,7 +543,9 @@ def build_surge_features(
                 else:
                     reason = ""
             record["eligibility_status"] = (
-                "eligible"
+                "unknown"
+                if source_status != "valid"
+                else "eligible"
                 if not reason
                 else "unknown"
                 if reason == "graph_node_missing" or "unknown" in reason or "insufficient" in reason

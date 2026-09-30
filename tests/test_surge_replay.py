@@ -230,6 +230,45 @@ def test_multiple_suspension_records_remain_unknown(repository: FakeRepository) 
     assert row["suspend_status"] == "unknown"
 
 
+def test_invalid_input_cannot_become_replay_candidate(
+    repository: FakeRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signal = next(day for day in repository.dates if day.month == 7)
+    code = "000001.SZ"
+    daily = repository.frames[STOCK_DAILY_DATASET]
+    daily.loc[daily["trade_date"].eq(signal) & daily["ts_code"].eq(code), "open"] = 12.0
+    monkeypatch.setattr(surge_replay, "_signals", lambda _: ({signal}, {signal}))
+    output = tmp_path / "invalid-input"
+    surge_replay.run_surge_revision(repository, output)
+    month = output / "months" / "2023-07"
+    status = pd.read_csv(month / "contract" / "input_status.csv")
+    row = status.loc[status["ts_code"].eq(code) & status["signal_date"].eq(str(signal))].iloc[0]
+    assert row["input_status"] == "invalid"
+    features = pd.read_csv(month / "features.csv.gz")
+    feature = features.loc[features["ts_code"].eq(code)].iloc[0]
+    assert feature["eligibility_status"] == "unknown"
+    assert feature["eligibility_reason"] == "input_invalid"
+    assert feature["source_quality_flags"] == "invalid:ohlc_inconsistent"
+    for name in ("rule_candidates", "model_candidates"):
+        path = month / f"{name}.csv.gz"
+        if path.is_file():
+            assert code not in set(pd.read_csv(path)["ts_code"])
+
+
+def test_sparse_model_dates_allow_intervening_input_status(
+    repository: FakeRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    july = tuple(day for day in repository.dates if day.month == 7)
+    monkeypatch.setattr(surge_replay, "_signals", lambda _: (set(), {july[0], july[2]}))
+    output = tmp_path / "sparse-model"
+    surge_replay.run_surge_revision(repository, output)
+    month = output / "months" / "2023-07"
+    status = pd.read_csv(month / "contract" / "input_status.csv")
+    features = pd.read_csv(month / "features.csv.gz")
+    assert set(status["signal_date"]) == {str(day) for day in july[:3]}
+    assert set(features["signal_date"]) == {str(july[0]), str(july[2])}
+
+
 def test_revision_stops_when_consumed_source_changes(
     repository: FakeRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

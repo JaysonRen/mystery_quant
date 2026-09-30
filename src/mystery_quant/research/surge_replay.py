@@ -408,6 +408,12 @@ def run_surge_revision(
         month_dir = output_dir / "months" / month_name
         contract_dir = month_dir / "contract"
         identity = prepare_surge_month(repository, month, days[0], days[-1], contract_dir)
+        input_status = pd.read_csv(contract_dir / "input_status.csv", dtype={"ts_code": str})
+        input_status["signal_date"] = pd.to_datetime(input_status["signal_date"]).dt.date
+        if input_status.duplicated(["signal_date", "ts_code"]).any():
+            raise ValueError(f"duplicate surge input status key in {month_name}")
+        if not input_status["signal_date"].between(days[0], days[-1]).all():
+            raise ValueError(f"surge input status outside signal block in {month_name}")
         for name in ("input_status.csv", "source_identity.json"):
             path = contract_dir / name
             record: dict[str, Any] = {"bytes": path.stat().st_size, "sha256": _sha256(path)}
@@ -421,6 +427,16 @@ def run_surge_revision(
         raw, observations, snapshot = _source_snapshot(repository, first, tail)
         dated_raw = {name: _dated(frame) for name, frame in raw.items()}
         daily = dated_raw[STOCK_DAILY_DATASET]
+        signal_bars = daily.loc[daily["trade_date"].isin(days), ["trade_date", "ts_code"]]
+        status_keys = input_status[["signal_date", "ts_code"]].rename(
+            columns={"signal_date": "trade_date"}
+        )
+        if (
+            not pd.MultiIndex.from_frame(signal_bars)
+            .isin(pd.MultiIndex.from_frame(status_keys))
+            .all()
+        ):
+            raise ValueError(f"surge input status does not cover daily bars in {month_name}")
         status = _normalized_status(daily, raw, observations)
         history = daily.merge(
             status[["trade_date", "ts_code", "st_status"]],
@@ -450,6 +466,7 @@ def run_surge_revision(
             month_calendar,
             graph,
             SurgeFeatureContract(month_calendar, days, "calculation_revision"),
+            input_status,
         )
         features_with_revision = features.features.copy()
         features_with_revision.insert(

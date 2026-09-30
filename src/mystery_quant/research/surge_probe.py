@@ -219,7 +219,9 @@ def freeze_surge_rule_candidates(
         - 1
     )
     amount20 = (wide("amount") * 1000).rolling(20, min_periods=20).median()
-    current = features.loc[features["signal_date"].isin(selected_dates), list(_FEATURES)].copy()
+    current = features.loc[features["signal_date"].isin(selected_dates)].reindex(
+        columns=[*_FEATURES, "eligibility_reason"]
+    )
     peer_quality = feature_quality.loc[
         feature_quality["feature_name"].eq("peer_r3"),
         ["signal_date", "ts_code", "valid_peer_count"],
@@ -295,7 +297,9 @@ def freeze_surge_rule_candidates(
     box_high = current["board"].map({0: 1.02, 1: 1.03, 2: 1.03})
     repair_low = current["board"].map({0: -0.25, 1: -0.35, 2: -0.35})
     repair_high = current["board"].map({0: -0.08, 1: -0.12, 2: -0.12})
-    current["rule_reason"] = ""
+    current["rule_reason"] = current["eligibility_reason"].where(
+        current["eligibility_reason"].isin(("input_invalid", "input_unknown")), ""
+    )
     # 顺序只决定单个主原因；缺失与已知不合格始终分开记录。
     checks = (
         (current["board"].isna() | ~current["board"].isin([0, 1, 2]), "board_unknown"),

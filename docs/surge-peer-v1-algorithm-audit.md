@@ -1,12 +1,13 @@
 # surge_peer_v1：算法详细审计与先导实验记录
 
-> 审计日期：2026-09-26。配套文件：[开发与复现合同](surge-peer-v1-development.md)。
+> 原始审计日期：2026-09-26；最新复现证据：2026-09-28；文档与产物核验：2026-09-29。配套文件：[开发与复现合同](surge-peer-v1-development.md)、[收尾与下一轮诊断路线图](surge-peer-v1-next-development.md)。
 >
 > **结论：当前配方未通过先导诊断，停止扩大构建、训练和推荐开发。**
-> 已完成的是活动库只读盘点、固定规则事件诊断和两个固定输入组的模型消融。
+> 2026-09-26 完成活动库只读盘点、固定规则事件诊断和两个固定输入组的模型消融；2026-09-27 完成两轮同配方只读复现及部分工程修订产物。
 > 没有完整 5 万元账户回放，没有独立前瞻观察，没有策略通过、权重晋级或实盘推荐。
 >
-> 本文件保存本次会话输出中的数字、算法定义和实际执行脚本；不是旧研究产物或本次逐笔成交文件的备份。
+> 本文件保留原始会话数字、算法定义和实际执行脚本，并补记本地复现产物；它不是逐笔真实成交记录。
+> 第 1—7 节保留原始审计口径，后续进展见第 8.4—8.6 节。任务 6 汇总已交付，原型逐键缺口登记后结束当前追补；新的失败诊断尚未实施，任务 7 继续冻结。
 
 ## 1. 结论、证据层级与停止决定
 
@@ -25,14 +26,14 @@
 
 固定规则与学习模型使用不同资格、时间和样本量，不能从这张表推断模型相对规则的优劣。有效消融是同一学习窗口内的 17 列与 25 列比较；本次结果没有提供联动特征改善最推荐标的的证据。
 
-| 证据层 | 本次具备的内容 | 不具备的内容 |
+| 证据层 | 2026-09-26 原始审计具备的内容 | 当时不具备的内容 |
 | --- | --- | --- |
 | 数据事实 | 只读 SQL 的表、行数、日期、字段可用性与分区观测 | 历史供应商版本、新闻/行业归属知识时点 |
 | 原型运行 | 两份脚本成功完成，原生 LightGBM 两个消融拟合 | 可维护的正式模块、fake SDK/完整回归验收 |
 | 经济观察 | 在明确简化下的负代理收益、样本数量、压力结果 | 完整可交易账户、不确定性下界、无偏独立样本外 |
 | 人工交易 | 已明确目标和计划边界 | 真实委托、成交、条件单触发、资金曲线 |
 
-当前机器可读决定应为：
+2026-09-26 原始诊断的机器可读决定如下；2026-09-27 的复现身份与结论见第 8.4 节：
 
 ```json
 {
@@ -216,7 +217,7 @@ V3-0 对旧 M2 的现金归因记录毛损益 +1,277,980 分、费用及冲击 5
 | A17 | 首次 sklearn 包装接口失败，后改原生 API | 是工程故障，不是经济拒绝原因 | 仅保留 native 成功结果，不新增依赖 |
 | A18 | 无逐笔 CSV、权重、完整输入指纹和 RSS | 摘要不能完成逐笔审计和资源上限证明 | 后续复现新增身份与逐项产物，不补造原件 |
 
-未对 A05、A08 等问题做反事实收益复算。因此只能确认实现存在相应限制，不能量化它们解释了多少亏损，也不能把技术修订当作策略复活依据。
+在 2026-09-26 原始审计时，未对 A05、A08 等问题做反事实收益复算。因此当时只能确认实现存在相应限制，不能量化它们解释了多少亏损。后续组合修订与状态见第 8.4—8.6 节；仍没有逐项隔离的反事实收益归因，不能把技术修订当作策略复活依据。
 
 ## 6. 固定规则实验完整摘要
 
@@ -388,9 +389,114 @@ shape Top1 其余状态为最低股数不足 4、未买入 4、公司行为未�
 
 本轮目标既包括费后价值也包括大涨。可卖窗触价与盈利率可以方向相反；以费用后均值模型替代涨停分类，是一个待检验设计，不证明它最适合用户目标。根据本次结果没有继续证据。
 
+### 8.4 2026-09-27 同配方复现与工程修订补记
+
+本地保留 `outputs/surge_peer_v1/review-20260927-130116/` 和 `outputs/surge_peer_v1/review-contract-20260927-165515/` 两轮原样与修订产物。两轮 `original` 的 `rule-probe`、`model-probe` 均为退出码 0，`revision` manifest 均为 `execution_status=completed`；两轮 `model_evaluation.csv.gz` 内容一致，记录的活动库 SHA-256 同为 `1a62e22bc4bd1b272e80ad0c1ac7f50f08244469eeccf8e401c2f43a07a5ee9d`。这些是同一数据库与同一冻结窗口的重复复现，不是新增独立样本外检验。
+
+以 `review-contract-20260927-165515` 为审计引用身份：其 `original/manifest.json` 标记 `same_recipe_read_only_replay`，两份嵌入脚本原样运行并只保存 stdout 与脚本哈希，没有逐笔原型 CSV；`revision/manifest.json` 标记 `same_recipe_date_truncated_replay`、`calculation_revision`、`continue_full_build=false`、`recommendation_ready=false`，保存了分月来源身份、规则候选及双场景事件、校准、预测和模型评估。修订回放只覆盖冻结信号日期及所需前后窗口，不能描述为全历史构建或原诊断的逐笔精确对账。
+
+| 工程修订的 2024 年一季度模型 Top1，25bp/边场景 | 冻结信号 | 已解决 | 已解决事件平均净收益 |
+| --- | ---: | ---: | ---: |
+| 个股＋市场，未按正分过滤 | 58 | 53 | -0.6574% |
+| 个股＋市场＋联动，未按正分过滤 | 58 | 49 | -1.6319% |
+
+上表直接取自 `revision/model_evaluation.csv.gz`，与第 1 节的 2026-09-26 原始原型数字口径不同，不覆盖原表。工程修订中 25bp/边的规则 Top5 汇总也仍为负：`shape_only` 为 870 个信号、788 个已解决、已解决均值 -0.7677%；`peer_diffusion` 为 798 个信号、714 个已解决、已解决均值 -0.3995%。这里按各月已解决数加权汇总 `months/YYYY-MM/rule_metrics.csv.gz`，未解决事件不填零。原型规则与修订规则的数量和均值有差异；原型未保存逐笔行，尚无可审计的逐键 `correction_diff.csv.gz`，因此不作逐笔原因归因。
+
+后续任务 6 的离线对账已在 `outputs/surge_peer_v1/review-contract-20260927-165515/report/` 保存 `metrics.json`、`audit.md` 和 `manifest.json`。报告校验所消费文件哈希，按逐事件状态重算月度规则指标，按冻结预测与 25bp 事件重算模型评估；原样日志与修订结果仅作汇总层比较。输入状态共 1,878,278 行 `valid`、9,036 行 `daily_missing`，无 `invalid` 行。任务 1 状态传递后来已由离线测试修正；本段真实产物仍是修正前证据，不能当作修正后复现验收。原型未保存逐笔行，仍不能生成可信的逐键 `correction_diff.csv.gz`。报告的合成测试与真实数据报告分开记录，没有重新运行活动库复现。没有完整 5 万元账户、独立前瞻观察、策略通过或推荐发布；负结果与证据缺口共同支持维持停止决定，不据此调整经济参数。
+
+### 8.5 2026-09-28 状态传递修复后复现验收
+
+验收身份为 `status-fix-20260928-194626`，原样、工程修订和[本地对账报告](../outputs/surge_peer_v1/status-fix-20260928-194626/report/audit.md)分别保存在同名 run 的 `original/`、`revision/`、`report/`。两份复现 manifest 均为 `execution_status=completed`，原样 `rule-probe` 和 `model-probe` 退出码均为 0；数据库 SHA-256 同为 `1a62e22bc4bd1b272e80ad0c1ac7f50f08244469eeccf8e401c2f43a07a5ee9d`。修订版 21 个月的 216 个已列文件哈希全部匹配，报告 manifest 对两份来源 manifest 及 `metrics.json`、`audit.md` 的哈希也匹配；修订 manifest 记录的状态传递相关源码哈希与验收时工作树一致。
+
+逐键核验 `input_status.csv`、`features.csv.gz` 与规则候选：状态表合计 1,878,278 行 `valid`、9,036 行 `unknown`，无 `invalid`；其中落在信号日特征表的 6,439 条非 `valid` 行全部为 `eligibility_status=unknown`，原因区分 `input_unknown`，没有进入 1,668 条规则候选。307,756 条模型特征均为合格行，461,512 条预测记录的键均能在模型特征中找到。真实窗口没有 `invalid` 行，不能以此代替无效行情的离线合成回归测试；用户手动运行的全套 pytest 结果未纳入本次产物验收记录。
+
+报告重算的 25bp/边 Top1 仍为负：规则 `shape_only` 174 个信号、164 个已解决、均值 -1.1540%；`peer_diffusion` 166 个信号、148 个已解决、均值 -0.6568%。模型未按正分过滤的 `own_and_market` 为 58 个信号、53 个已解决、均值 -0.6574%；`own_market_and_peers` 为 58 个信号、49 个已解决、均值 -1.6319%。规则与模型汇总、输入状态分布均与 9 月 27 日报告一致，因为同一冻结窗口没有触发新的无效输入；这是修复后的流程验收，不是独立样本外验证。`continue_full_build=false`、`recommendation_ready=false` 不变。原型仍无逐笔行，不能生成可信的 `correction_diff.csv.gz`；任务 7、账户和推荐开发继续冻结。报告正文曾有一处过时的“状态尚未接入”表述，验收时以带日期更正替换并同步更新报告 manifest 哈希；生成器及其测试已修正。
+
+### 8.6 2026-09-29 文档收尾与下一轮诊断依据
+
+本节为本次文档交付的核验记录，不覆盖第 1—7 节原始数字或第 8.4—8.5 节历史验收。后续任务转入[新路线图](surge-peer-v1-next-development.md)，本次没有修改策略实现或重新运行实验。
+
+#### 8.6.1 运行身份与核验范围
+
+| 身份 | 已保存证据及本次处理 |
+| --- | --- |
+| `probe_20260926_literal` | 原始会话诊断及本文件脚本，未保存逐笔原件；保留原始口径 |
+| `review-20260927-130116` | original/revision manifest 均标记 completed；无 report manifest，作为早期复现记录 |
+| `review-contract-20260927-165515` | original/revision 均 completed，有 report manifest；第 8.4 节的状态修复前证据 |
+| `status-fix-20260927-203447` | original completed；revision manifest 未标记 execution_status=completed，无 report manifest，不算完整修订验收 |
+| `status-fix-20260927-223019` | original completed；缺 revision/report manifest，不算完整修订验收 |
+| `status-fix-20260927-224615` | original/revision 均 completed，有 report manifest；保留此前完成记录，本次不逐文件重新核验此运行 |
+| `status-fix-20260928-194626` | 最新完整修复后证据；本次详细核验及下列结果表唯一引用身份 |
+
+本次直接读取最新运行的 manifest、报告及评估文件，并重新核验：
+
+- revision manifest 列出的 21 个月、216 个文件全部存在，大小和 SHA-256 全部匹配。
+- report manifest 引用的 original/revision manifest 及 metrics.json、audit.md 哈希全部匹配。
+- revision manifest 记录的 surge_workflow、surge_labels、surge_features、surge_backend、surge_probe、surge_replay 六个源码哈希均与当前工作树一致；此清单不包括 surge_reporting，不能扩大为所有源码身份已验证。
+- 两个 manifest 记录的数据库身份仍为 `1a62e22bc4bd1b272e80ad0c1ac7f50f08244469eeccf8e401c2f43a07a5ee9d`；本次未打开活动库或重新计算该库哈希，不能据此宣称当前活动库与实验时一致。
+
+本次核对文件身份和已保存汇总，没有重新计算全部逐事件指标或重做第 8.5 节的状态逐键验收。第 8.5 节记录的 6,439 条状态核验属于此前验收；本次通过文件身份确认引用原件未变。工作树已有未提交源码、测试、README 和文档修改，本次保留它们，不将这些已有改动计为本次实现。
+
+#### 8.6.2 最新完整汇总
+
+来源为最新运行的 [metrics.json](../outputs/surge_peer_v1/status-fix-20260928-194626/report/metrics.json) 和 [model_evaluation.csv.gz](../outputs/surge_peer_v1/status-fix-20260928-194626/revision/model_evaluation.csv.gz)。以下“均值”均为已解决事件平均净收益。规则为 2021/2023/2025 一季度冻结窗口，模型为 2024 一季度测试窗口；模型表仅列原评估的 25bp/边场景，不补造模型 10bp 汇总。
+
+| 规则配方 | 排名 | 冲击/边 | 信号 | 已解决 | 均值 |
+| --- | --- | --- | ---: | ---: | ---: |
+| shape_only | Top1 | 10bp | 174 | 164 | -0.8938% |
+| shape_only | Top1 | 25bp | 174 | 164 | -1.1540% |
+| shape_only | Top5 | 10bp | 870 | 788 | -0.5034% |
+| shape_only | Top5 | 25bp | 870 | 788 | -0.7677% |
+| peer_diffusion | Top1 | 10bp | 166 | 149 | -0.3641% |
+| peer_diffusion | Top1 | 25bp | 166 | 148 | -0.6568% |
+| peer_diffusion | Top5 | 10bp | 798 | 715 | -0.1124% |
+| peer_diffusion | Top5 | 25bp | 798 | 714 | -0.3995% |
+
+| 模型配方 | 排名 | 政策 | 信号 | 已解决 | 25bp/边均值 |
+| --- | --- | --- | ---: | ---: | ---: |
+| own_and_market | Top1 | ungated_ranking | 58 | 53 | -0.6574% |
+| own_and_market | Top1 | calibrated_positive | 10 | 8 | -1.4066% |
+| own_and_market | Top5 | ungated_ranking | 290 | 265 | -1.0302% |
+| own_and_market | Top5 | calibrated_positive | 29 | 26 | -3.3918% |
+| own_market_and_peers | Top1 | ungated_ranking | 58 | 49 | -1.6319% |
+| own_market_and_peers | Top1 | calibrated_positive | 2 | 2 | -6.3770% |
+| own_market_and_peers | Top5 | ungated_ranking | 290 | 246 | -1.1830% |
+| own_market_and_peers | Top5 | calibrated_positive | 2 | 2 | -6.3770% |
+
+联动规则在基本成本下已经为负，不能仅归因为压力冲击；10bp/25bp 的已解决集合不同，不能直接用总体均值差作纯成本归因。加入联动的模型未提供改善证据；正分过滤样本很少且为负，优先诊断校准偏差与集中情况，不改门槛追逐盈利子组。Top1 与 Top5 的相同两笔正分事件也不是两组独立证据。
+
+#### 8.6.3 A01—A18 当前处置
+
+“已修订”只指对应工程行为已有实现与测试文件；本次未重跑测试，也不表示单项修订的收益贡献已被识别。原型逐项描述仍保留在第 5.1 节。一个事项含多种状态时分别列明，避免把账户未实现或历史证据缺失误写成已修复。
+
+| ID | 当前状态 | 实现、测试或产物依据与剩余边界 |
+| --- | --- | --- |
+| A01 | 已披露限制 | [数据合同实现](../src/mystery_quant/dataset/surge_workflow.py)与原开发书第 2.2 节保留 observed_calendar_only；[数据测试](../tests/test_surge_data.py)覆盖缺日，不构成官方日历完整性证明 |
+| A02 | 已披露限制 | 最新 revision manifest 的 known_limitations 与来源快照只支持日期截断；没有完整历史供应商知识时点 |
+| A03 | 已修订；真实覆盖有限 | [复现编排](../src/mystery_quant/research/surge_replay.py)消费观测和 input_status 并传入特征；[复现测试](../tests/test_surge_replay.py)覆盖 invalid，真实状态验收见第 8.5 节，其窗口没有 invalid 行 |
+| A04 | 已修订；日内证据仍受限 | [政策](../src/mystery_quant/strategies/surge_policy.py)使用开盘停牌语义；[标签测试](../tests/test_surge_labels.py)覆盖复牌、D4 停牌及日内暂停未知；不证明实际成交 |
+| A05 | 已修订 | [特征](../src/mystery_quant/factors/surge_features.py)逐列有效集合归一化；[特征测试](../tests/test_surge_features.py)覆盖邻居成交额缺失；未隔离测量单项收益贡献 |
+| A06 | 已修订 | 同一特征实现及测试覆盖月初冻结和并列排序；原样 argpartition 身份保留，不覆盖原图 |
+| A07 | 独立事件已修订；账户阶段冻结 | [政策 buy_quantity](../src/mystery_quant/strategies/surge_policy.py)按冲击后价格、股数规则和含费预算计算；[标签测试](../tests/test_surge_labels.py)覆盖预算与股数。跨事件共享现金、仓位和风险预算仍属任务 7 |
+| A08 | 已修订；原型逐键归因缺证 | [标签实现](../src/mystery_quant/dataset/surge_labels.py)对执行与公司行为检查使用实际访问范围；标签测试覆盖退出后公司行为不影响修订收益。描述性触价仍看其自身定义的窗口，不等于实际止盈 |
+| A09 | 已披露限制；账户阶段冻结 | 标签保留 exit_limit_blocked 和空收益，D4 停牌测试覆盖；尚无延期占仓与可卖退出的账户路径，不补零、不释放虚构现金 |
+| A10 | 已修订；配对诊断待做 | 标签与[规则汇总](../src/mystery_quant/research/surge_probe.py)分别保存双场景；标签测试覆盖不同退出日期，规则测试覆盖状态分母。共同已解决样本的系统诊断列入新路线图 D1 |
+| A11 | 已披露限制 | 标签显式标记 intraday_order_ambiguous；标签测试覆盖双触价与跳空。日线代理仍不能证明成交顺序或严格上下界 |
+| A12 | 已修订；解释边界保留 | 标签分开保存触价、先于止损代理、次日收盘涨停与净收益；D1 禁卖等标签测试存在。target_before_stop_proxy 源自止盈退出原因，不是另一份独立成交证据 |
+| A13 | 已披露限制 | 附录 A 的 d4net 保留为原始简化描述，不能替代当前政策；新诊断不改退出期限，也不伪造独立 D4 反事实收益 |
+| A14 | 已修订 | 政策 cents/net_trade 复用金额分取整和费用计算，冲击不重复扣；标签测试覆盖费用场景。仍为代理现金流，不是券商账单 |
+| A15 | 已披露限制；账户阶段冻结 | 原开发书第 9 节与任务 7 仍为设计；目前报告是独立事件均值，无共享资金 NAV、CAGR 或真实账户收益 |
+| A16 | 固定定义已披露 | 特征实现和原开发书第 3—4 节保留完整当日 raw 横截面基准；未来扰动测试存在，不因结果改成更有利基准 |
+| A17 | 已修订 | [模型后端](../src/mystery_quant/model/surge_backend.py)使用 native LightGBM；[模型测试](../tests/test_surge_model.py)包含 native API 冒烟，本次未执行，不新增 sklearn 依赖 |
+| A18 | 修订产物身份已补；原始证据仍缺失 | 最新 revision 有逐事件、预测、输入身份和哈希；original 仍只有日志，没有逐笔原型和原始权重，也无原运行峰值 RSS。按 correction_diff_status 登记缺口并结束当前追补，不声称完整逐笔审计 |
+
+任务 1—5 的工程交付、状态修复及任务 6 汇总可核对；任务 6 的逐键部分未交付，登记后结束当前追补。D1 执行/成本诊断、D2 校准/联动诊断已使用保存产物完成；D3 [决策](surge-peer-v1-diagnostic-decision.md)为结束当前研究，不因诊断完成而调 v1 参数或解锁任务 7。
+
+`continue_full_build=false`、`recommendation_ready=false` 不变。没有新增独立样本外、前瞻、账户或人工成交证据；本次核验成功不会自动解锁任务 7。
+
 ## 9. 当前可做工作与文档验收
 
-本次只新增本文件和开发合同，保存完整脚本和摘要，并检查：
+2026-09-26 原始文档交付只新增本文件和开发合同，保存完整脚本和摘要，当时检查：
 
 1. 两份 Markdown 为合法 UTF-8，链接、引用路径及字段名称真实存在。
 2. 八张 raw 行数合计为 54,962,454；逐年 daily 行数合计为 10,803,716，分别与对应总数一致。
@@ -399,7 +505,11 @@ shape Top1 其余状态为最低股数不足 4、未买入 4、公司行为未�
 5. 两个嵌入脚本可以提取并编译，语义不因换行、Markdown fence 或转义损坏；不执行真实实验。
 6. git diff 检查只有这两份文档；不写数据库、模型指针、源码和配置。
 
-这不是功能实现验收。未来正确性修订须使用 fake/合成/临时数据，按开发合同逐卡进行。当前不新增 surge CLI，不建立复杂全历史数据集，也不让 Luna 自动转入账户和日常推荐。
+上述清单只描述原始文档交付，不否认第 8.4 节补记的后续工程实现与只读复现。当前仍不建立复杂全历史数据集，也不自动转入账户和日常推荐。
+
+2026-09-29 本次交付新增后续路线图，并更新本审计和原开发书。文档验收包括三份文件的 UTF-8、相对链接、源码接口、最新结果表、停止标志及 git diff --check；附录两个原脚本仅提取、核对第 11.1 节哈希并编译，不执行。第 8.6 节明确本次实际核验范围；没有重跑功能测试、活动库实验或训练，也没有改写本地报告及其 manifest。文档/代码交付、离线验收、真实证据和未完成事项分开报告。
+
+本次校验结果：三份文档 UTF-8 解码及相对文件链接检查通过；第 8.6.2 节 16 行结果与已保存 metrics 逐项一致；特征接口说明与源码 AST 一致；两个附录脚本编译通过且哈希保持第 11.1 节原值。三份目标文档之外的 238 个 Git 已跟踪或非忽略未跟踪文件内容摘要与开工基线一致，已有用户改动保留；git diff --check 通过。上述检查不代表本次重跑功能测试或新实验。
 
 ## 10. 外部原始资料与适用边界
 

@@ -1,16 +1,18 @@
 # surge_peer_v1：四日潜在大涨研究开发与复现合同
 
-> 日期：2026-09-26。读者：GPT-6 Luna Max 开发智能体及人工复核者。
+> 初版日期：2026-09-26；进度核对：2026-09-29。读者：开发者及人工复核者。
 >
-> 配套文件：[算法详细审计](surge-peer-v1-algorithm-audit.md)。
+> 配套文件：[算法详细审计](surge-peer-v1-algorithm-audit.md)；后续任务入口：[收尾与下一轮诊断路线图](surge-peer-v1-next-development.md)。
 >
 > **当前状态：先导诊断为负，停止扩大构建、训练和推荐开发。**
-> 本次交付只有两份 Markdown；下文拟建模块、测试、接口和输出均不是已实现功能。
-> 已发生的真实数据库只读实验与尚未进行的离线工程验收必须分开报告。
+> 任务 1—5 已有源码和离线测试文件；任务 6 已完成现有产物支持的汇总对账，逐键差异仍缺原型逐笔证据；任务 7 未启动。
+> 2026-09-28 `status-fix-20260928-194626` 已完成状态传递修复后的同配方只读复现与报告验收；工程交付、离线测试和真实数据结果仍须分开报告。
+> 2026-09-29 文档收尾：任务 6 汇总已交付，原型逐键缺口登记后结束当前追补；后续先诊断已保存产物，不调整 v1 经济参数或自动启动任务 7。
+> 2026-09-29 后续诊断：D1/D2 已对保存产物完成只读诊断；D3 决定结束当前研究。见[诊断决策](surge-peer-v1-diagnostic-decision.md)。
 
 ## 0. 给开发智能体的执行指令
 
-将下面这段作为未来执行复现任务的起始指令；它不是本次文档交付自动启动代码开发的授权：
+以下是后续核对现有复现证据及处理剩余报告工作的约束；不是自动启动新的真实实验或账户开发的授权：
 
 > 先阅读 AGENTS.md、docs/coding-standard.md、docs/architecture.md、本文件和配套审计。
 > 查看工作树，保留所有已有改动。先报告当前任务卡、输入、输出和允许修改的文件，再做这一张卡。
@@ -20,7 +22,7 @@
 > 不把缺失、未买入、受阻退出、公司行为未知或尾部未成熟标签填成零收益。
 > 不用今天的行业、上市状态或存续股票列表筛选历史样本。
 > 每张卡先通过 fake/合成/临时文件测试，再报告已实现、已测试、真实证据、剩余缺口四项。
-> 当前只允许文档交付及同配方复现审计；任务 7 为冻结设计，禁止自动实施。
+> 当前仅核对已保存的同配方复现证据及报告缺口；任务 7 为冻结设计，禁止自动实施。
 > 复现为负或证据不足时保存结果并停止。技术错误可以修正，但必须保留原结果、新版本和差异归因。
 > 不自动运行全历史构建、完整训练、模型晋级、根级 run、真实回补、通知、交易、commit 或 push。
 
@@ -30,8 +32,8 @@
 
 | 对象 | 当前事实 | 开发者如何处理 |
 | --- | --- | --- |
-| 原始诊断 `probe_20260926_literal` | 固定规则和两个消融模型已在内存运行；没有保存权重或逐笔 CSV | 用审计附录原样复现，保留已知简化和输出定义 |
-| 审计后的 `surge_peer_v1` 实现合同 | 下文定义；没有源代码实现、完整账户或真实前瞻结果 | 正确性修订单独标记 `calculation_revision`，不得冒用原诊断数字 |
+| 原始诊断 `probe_20260926_literal` | 当时只在内存运行；2026-09-27 两轮 `original` 原样复现保存了脚本身份和 stdout，仍无逐笔原型 CSV 或权重 | 保留原诊断口径，不以工程修订数字覆盖 |
+| 审计后的 `surge_peer_v1` 实现合同 | 任务 1—5 已实现并有离线测试文件；9 月 28 日的状态传递修复后复现已验收，任务 6 的汇总报告已交付，逐键原型差异仍缺证据 | 使用独立 `calculation_revision` 身份，按配套审计核对真实证据与缺口 |
 | 账户及人工候选功能 | 只有第 9 节设计 | 当前停止，不能因测试通过而自动开发或发布 |
 
 审计提出的缺失权重、费用预算、场景状态、并列邻居等问题，不是已经测量出的收益改善。任何修订都先给出技术原因和合成反例，之后才允许做同配方对照；不通过改变经济条件来修复负收益。
@@ -323,53 +325,59 @@ Top1 是已冻结 Top5 的第一名；开盘未买入、最低股数不足和未
 
 该模型得分是经过偏移校准的代理收益估计，不是涨停概率或“大涨概率”。8%/12% 命中必须另外检验；只改善均值也不能声称已经实现用户的大涨目标。
 
-## 8. 未来复现接口、输出与模块边界
+## 8. 复现接口、输出与模块边界
 
-本节全部是**拟建接口**。当前没有 surge CLI，没有这些文件或通过证据；不要复制本节路径并声称已有实现。本次交付也不修改 config、公共 Python API、README 用法或根级 run。
+任务 1—5 已有独立研究模块和 `python -m mystery_quant.research.surge_replay` 显式入口；没有 surge CLI 子命令、账户或推荐入口。任务 6 的汇总报告已交付；原型逐键差异因原件未保存而登记为证据缺口，不能把完整合同写成已交付。
 
 ### 8.1 最小模块安排
 
-| 层 | 拟建位置 / 可复用边界 | 责任 |
+| 层 | 当前位置 / 可复用边界 | 责任与进度 |
 | --- | --- | --- |
 | 数据访问 | 复用 DataRepository 的 get_raw/get_trading_dates/get_partition_observations | 无新增供应商调用；只有数据层连接 DuckDB |
 | 合同及数据集 | `selection/surge_contract.py`、`dataset/surge_workflow.py` | 固定列、参数、月度窗口、CSV 与身份，分块编排 |
 | 因子 | `factors/surge_features.py` | 合格节点、月度邻居、25 列纯计算 |
 | 政策与标签 | `strategies/surge_policy.py`、`dataset/surge_labels.py` | 费用、执行代理、分场景状态；不读取数据库 |
 | 模型 | `model/surge_backend.py` | 只消费派生 CSV，两个固定消融拟合及校准 |
-| 研究编排/报告 | `research/surge_probe.py`、`research/surge_reporting.py` | 复现、差异和证据汇总，禁止发布推荐指针 |
+| 研究编排/报告 | `research/surge_probe.py`、`research/surge_replay.py`、`research/surge_reporting.py` 已实现 | 冻结规则、显式只读复现和汇总层对账已实现；逐键差异缺原型逐笔证据，禁止发布推荐指针 |
 | 账户/推荐 | 第 9 节冻结设计 | 不进入当前开发任务 |
 
 不为这一轮新建通用图框架、自动调参平台、统一插件系统或第二个数据存储。按月处理，前缀覆盖真实月初前 120 日及必要滚动窗口，标签覆盖到信号块末尾+4。不能截取分块内的局部历史替代月度图。
 
-建议复现模块公开函数保持窄接口，标注类型及 Google 风格 docstring：
+已实现的窄接口如下；统一汇总对账与人可读报告已交付，逐键原型对账仍无原件支持：
 
 ```text
-build_peer_graph(history_frame, board_map, graph_asof, contract) -> edges_frame
-build_surge_features(raw_frames, calendar, graph, contract) -> features_frame
-build_surge_labels(frozen_candidates, forward_bars, calendar, contract) -> events_frame
-fit_surge_ablation(features_csv, events_csv, split, contract) -> calibration_result
-summarize_surge_probe(frozen_candidates, events, predictions, manifest) -> evidence
+build_peer_graph(history_frame, board_map, graph_asof, contract) -> pd.DataFrame
+build_surge_features(raw_frames, calendar, graph, contract, input_status=None) -> SurgeFeatureResult
+build_surge_labels(frozen_candidates, forward_bars, calendar, contract) -> pd.DataFrame
+fit_surge_ablation(features_csv, events_csv, split, contract) -> SurgeAblationResult
+summarize_surge_rule_probe(frozen, events) -> SurgeRuleSummary
+run_surge_original(output_dir, *, project_root) -> dict
+run_surge_revision(repository, output_dir, *, source_file=None) -> dict
+build_surge_report(run_dir) -> Path
 ```
 
-上面的名称和输入职责固定，具体 dataclass 只封装实际需要的字段；不为 DataFrame 再建一套通用表框架。函数名代表未来接口，不是当前可 import 的 API。
+`build_surge_features` 的 `input_status` 类型为 `pd.DataFrame | None`，包含 `signal_date,ts_code,input_status,missing_reason`；显式修订复现传入任务 1 的状态表，`unknown/invalid` 阻止相关行进入合格候选。可选参数用于兼容独立计算调用，不表示正式复现可以省略状态证据。
+
+`build_surge_report` 只读取已完成的原样与修订目录，在不存在的 `report/` 下写汇总与审计；现有原样日志不能支持逐键对账，不为 DataFrame 再建通用表框架。
 
 ### 8.2 派生文件合同
 
-未来所有文件仅写 `outputs/surge_peer_v1/<run_id>/`。采用 CSV.gz 和小型 JSON；不引入 Parquet 依赖。按月分片，不生成千万行宽表作为启动前提。
+现有显式复现写入 `outputs/surge_peer_v1/<run_id>/original/` 和 `revision/`；月度 CSV.gz 位于 `revision/months/YYYY-MM/`。`review-contract-20260927-165515/report/` 与 `status-fix-20260928-194626/report/` 均有统一 `metrics.json`、`audit.md` 和报告 manifest，来自各自已保存产物，不是再次运行原实验。以下保留完整目标合同；逐键 `correction_diff.csv.gz` 尚无证据可生成。不引入 Parquet 依赖或全历史宽表。
 
 | 文件 | 键 / 必备字段 |
 | --- | --- |
 | `manifest.json` | 第 2.2 节身份字段；输出清单、行数、字节、校验哈希 |
 | `calendar.csv` | `session_date,session_index,calendar_source,calendar_quality` |
-| `edges/YYYY-MM.csv.gz` | `graph_asof,ts_code,peer_code,peer_rank,correlation,window_start,window_end,calculation_revision`；键 graph_asof+ts_code+peer_code |
-| `features/YYYY-MM.csv.gz` | `signal_date,ts_code,graph_asof,eligibility_status,eligibility_reason,source_quality_flags`、25 个固定特征；键 signal_date+ts_code |
-| `feature_quality/YYYY-MM.csv.gz` | `signal_date,ts_code,feature_name,valid_peer_count,missing_reason`；模型列不因此增加 |
-| `events/YYYY-MM.csv.gz` | `signal_date,ts_code,cost_scenario,entry_date,deadline_date,entry_status,exit_status,exit_date,exit_reason,fill_kind,quantity,entry_price,exit_price,buy_cost,sell_proceeds,net_return,intraday_order_ambiguous,corporate_action_status` 及第 6.3 节五类标签的分场景字段 |
+| `months/YYYY-MM/edges.csv.gz` | `graph_asof,ts_code,peer_code,peer_rank,correlation,window_start,window_end,calculation_revision`；键 graph_asof+ts_code+peer_code |
+| `months/YYYY-MM/features.csv.gz` | `signal_date,ts_code,graph_asof,eligibility_status,eligibility_reason,source_quality_flags`、25 个固定特征；键 signal_date+ts_code |
+| `months/YYYY-MM/feature_quality.csv.gz` | `signal_date,ts_code,feature_name,valid_peer_count,missing_reason`；模型列不因此增加 |
+| `months/YYYY-MM/events.csv.gz` | `signal_date,ts_code,cost_scenario,entry_date,deadline_date,entry_status,exit_status,exit_date,exit_reason,fill_kind,quantity,entry_price,exit_price,buy_cost,sell_proceeds,net_return,intraday_order_ambiguous,corporate_action_status` 及第 6.3 节五类标签的分场景字段 |
+| `months/YYYY-MM/rule_metrics.csv.gz`、`model_evaluation.csv.gz` | 已保存的月度规则和模型摘要；不得替代完整的统一报告 |
 | `predictions.csv.gz` | `recipe,split,signal_date,ts_code,raw_prediction,calibration_delta,score,rank,positive_selected`；含冻结排名，不按已知收益删行 |
 | `calibration.json` | 两配方原生参数、训练日期、样本数、Top5 已解决数、delta、状态 |
-| `metrics.json` | 分配方/年份/板块/TopK/筛选政策/成本场景汇总；分母和未解决数量齐全 |
+| `report/metrics.json` | 已保存产物的分配方/年份/板块/TopK/筛选政策/成本场景汇总；分母、状态计数和原样/修订汇总差异齐全 |
 | `correction_diff.csv.gz` | 原始与工程修订按键对齐，记录输入/特征/排名/状态/收益变化及原因；无变化也写表头 |
-| `audit.md` | 人可读结论、证据局限、四类完成状态与停止决定 |
+| `report/audit.md`、`report/manifest.json` | 人可读结论、证据局限、停止决定及所消费 manifest 和报告文件哈希 |
 
 `net_return` 和五类标签均可空；预测 score 不是已实现收益。事件主键为 signal_date+ts_code+cost_scenario；配方通过冻结候选/预测表关联，避免给相同事件复制不同盈亏。CSV 布尔用 true/false，未知为空；JSON 不允许 NaN。
 
@@ -415,9 +423,11 @@ summarize_surge_probe(frozen_candidates, events, predictions, manifest) -> evide
 
 ## 10. 七张实现任务卡
 
-以下测试文件和模块均为拟建。带 pytest 的命令只在对应卡实现后运行；文档交付阶段不创建这些代码文件。每张卡的完成报告固定包含：工程变更、离线测试、真实复现证据、未完成事项。
+截至 2026-09-29，任务 1—5 的模块及对应离线测试文件已存在；任务 6 的汇总报告与状态对账已验收，逐键差异仍缺原型逐笔证据，任务 7 冻结。下面保留各卡的合同与验收命令；文件存在及真实复现完成不等于本次文档修订重新运行了测试。完成报告仍分别列出工程变更、离线测试、真实复现证据和未完成事项。
 
 ### 任务 1：冻结输入与数据合同
+
+**进度：已实现，`tests/test_surge_data.py` 已存在；已保存的修订产物记录了月度输入身份。**
 
 - 前置：阅读协作规范、核对工作树、确认当前研究停止；只做有明确范围的复现审计。
 - 允许模块：`selection/surge_contract.py`、`dataset/surge_workflow.py`、`tests/test_surge_data.py`；优先复用 repository，不为了本轮扩大公共 API。
@@ -431,6 +441,8 @@ summarize_surge_probe(frozen_candidates, events, predictions, manifest) -> evide
 
 ### 任务 2：时间轴、费用和执行标签
 
+**进度：已实现，`tests/test_surge_labels.py` 已存在；修订产物保存了双成本场景事件。**
+
 - 前置：任务 1 完成；先标明 literal 与工程修订。
 - 允许模块：`strategies/surge_policy.py`、`dataset/surge_labels.py`、`tests/test_surge_labels.py`。
 - 输入：冻结候选、D1—D4 的 typed bars/status、日历、费用合同。
@@ -442,6 +454,8 @@ summarize_surge_probe(frozen_candidates, events, predictions, manifest) -> evide
 - 停止条件：无法解释原脚本与修订标签差异，或算出不可支付的账户交易却称为真实成交。
 
 ### 任务 3：联动图与 25 列特征
+
+**进度：已实现，`tests/test_surge_features.py` 已存在；月度图、特征和质量表已保存。**
 
 - 前置：任务 1；无需训练或真实供应商请求。
 - 允许模块：`factors/surge_features.py`、`tests/test_surge_features.py`。
@@ -455,6 +469,8 @@ summarize_surge_probe(frozen_candidates, events, predictions, manifest) -> evide
 
 ### 任务 4：固定规则负对照
 
+**进度：已实现，`tests/test_surge_rule.py` 已存在；原样日志与修订月度规则指标已保存。**
+
 - 前置：任务 2、3 完成；保留审计附录原脚本。
 - 允许模块：`research/surge_probe.py`、`tests/test_surge_rule.py`。
 - 输入：规则资格、图/特征、冻结日期、事件标签。
@@ -466,6 +482,8 @@ summarize_surge_probe(frozen_candidates, events, predictions, manifest) -> evide
 - 停止条件：需要改形态、月份或权重才与报告一致；负收益不是修规则的理由。
 
 ### 任务 5：固定模型消融与校准
+
+**进度：已实现，`tests/test_surge_model.py` 已存在；多轮同窗口修订评估表一致，经济结果仍为负。**
 
 - 前置：任务 2、3；只对有限窗口复现，不全历史训练。
 - 允许模块：`model/surge_backend.py`、`tests/test_surge_model.py`。
@@ -479,6 +497,10 @@ summarize_surge_probe(frozen_candidates, events, predictions, manifest) -> evide
 
 ### 任务 6：报告、差异与停止决定
 
+**2026-09-29 收尾决定：汇总报告已交付；原型逐键差异登记为证据缺口，结束当前追补。** 下段“部分完成”描述原完整合同的履约范围，不是要求继续重跑原实验。逐键产物不标为已交付，也不伪造空表表示无差异；新的执行、成本和校准诊断移至[后续路线图](surge-peer-v1-next-development.md)。
+
+**进度：部分完成。** `research/surge_reporting.py` 已对 9 月 27 日和 28 日的已保存原样日志与修订产物完成哈希、规则状态、模型评估和汇总层对账；两次均生成 `report/metrics.json`、`report/audit.md`、`report/manifest.json`，`tests/test_surge_reporting.py` 提供合成验收。原样脚本只保存汇总 stdout，没有逐笔原型 CSV，故逐键 `correction_diff.csv.gz` 仍不可得；不得凭汇总值伪造逐笔配对。任务 1 的 `input_status` 已接入任务 3 特征资格及规则冻结；9 月 28 日 `status-fix-20260928-194626` 的修复后复现验收见[审计补记](surge-peer-v1-algorithm-audit.md)和[本地报告](../outputs/surge_peer_v1/status-fix-20260928-194626/report/audit.md)：6,439 条信号日非 `valid` 特征行均为 `unknown`，无违规进入规则候选；本窗口无 `invalid` 行，其行为仍由离线合成测试覆盖。25bp/边结论仍为负，继续标志仍为 false，不把报告完成视作继续经济研究的授权。
+
 - 前置：已取得对应实验的冻结排名与所有状态，不能只给已解决交易。
 - 允许模块：`research/surge_reporting.py`、`tests/test_surge_reporting.py`。
 - 输入：候选、标签、预测、校准和来源身份。
@@ -490,6 +512,8 @@ summarize_surge_probe(frozen_candidates, events, predictions, manifest) -> evide
 - 停止条件：计数不守恒、产物身份不一致、任何形式的事后择优或静默覆盖。
 
 ### 任务 7：账户和人工推荐
+
+**进度：冻结，未实现。**
 
 - 前置：**当前不满足**；本轮负诊断不允许自动启动。需要新的继续依据与明确任务范围。
 - 允许模块：当前无；未来边界为 backtest、selection 和 CLI，不能修改根级 run 默认行为。
@@ -504,6 +528,8 @@ summarize_surge_probe(frozen_candidates, events, predictions, manifest) -> evide
 ## 11. 验收清单、交付格式与停止条件
 
 ### 11.1 必须覆盖的行为
+
+本表是完整合同的验收目标，不代表每项已通过；`REPORT-01` 的汇总与状态对账已完成，但逐键差异缺少原型逐笔证据；`BUDGET-01` 的账户风险预算属冻结的任务 7。
 
 | 测试 ID | 场景 / 预期 |
 | --- | --- |
@@ -526,9 +552,9 @@ summarize_surge_probe(frozen_candidates, events, predictions, manifest) -> evide
 
 ### 11.2 验收命令与本次范围
 
-本次仅文档交付：检查 UTF-8、相对链接、代码引用、嵌入脚本语法、参数和已报告数字一致性，以及 `git diff --check`。嵌入脚本只做 compile/静态核对，**不因文档校验自动运行真实数据实验**。
+2026-09-29 本次交付为三份文档：新增后续路线图，更新本开发书和配套审计。检查 UTF-8、相对链接、代码引用、嵌入脚本哈希、参数和已报告数字一致性，以及 `git diff --check`。**不因文档校验重新运行真实数据实验**。已有离线测试文件及 9 月 27—28 日的只读复现属于此前交付，本次分别核对其存在与本地产物，不把存在性写成新运行记录。任务 6 原型逐键差异保留为缺口，任务 7 冻结，后续诊断尚未实施。
 
-未来代码实现完成后，标准检查按顺序执行：
+后续功能修改的标准检查按顺序执行：
 
 ```text
 uv run --no-sync ruff check .

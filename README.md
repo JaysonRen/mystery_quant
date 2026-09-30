@@ -187,7 +187,7 @@ uv run --no-sync mystery-quant research short-holding factors.csv prices.csv --r
 任务 4–5 的长时间复现须显式运行，当前负诊断与 `recommendation_ready=false` 不变。在仓库根目录使用同一个新 `run_id` 分别执行原审计脚本和工程修订；活动库只读，输出位于 `outputs/surge_peer_v1/<run_id>/original/` 与 `revision/`，已有同名模式目录不会覆盖。详细合同见[开发书](docs/surge-peer-v1-development.md)。
 
 ```powershell
-$env:UV_PROJECT_ENVIRONMENT = Join-Path $env:TEMP 'mystery_quant_task1_venv'
+$env:UV_PROJECT_ENVIRONMENT = (Resolve-Path .venv).Path
 $env:PYTHONPATH = "src"
 $runId = "review-contract-" + (Get-Date -Format "yyyyMMdd-HHmmss")
 $runId
@@ -199,3 +199,32 @@ $runId
 ```
 
 原样模式保存冻结脚本哈希、数据库文件哈希和两份原始控制台日志；工程修订模式按月保存来源身份、特征、规则候选、双场景事件、校准及测试期预测。两者证据层级不同，不能仅凭同名收益字段直接覆盖原诊断。运行完成后检查各模式 `manifest.json` 的 `execution_status`，并保留全部输出供人工验收；不发布模型权重或候选推荐。
+
+对已经完成且同时含 `original/`、`revision/` 的 run，可单独生成一次离线对账报告。沿用上面的项目环境与 `PYTHONPATH`，将 `$runId` 设为尚无 `report/` 的既有运行身份：
+
+```powershell
+uv run --no-sync python -m mystery_quant.research.surge_reporting --run-dir (Join-Path 'outputs/surge_peer_v1' $runId)
+```
+
+报告写入该 run 的 `report/metrics.json`、`report/audit.md` 和 `report/manifest.json`，会校验所消费文件的哈希及状态计数，不覆盖已有目录。原样脚本未保存逐笔原型行，所以报告只提供汇总层差异，不生成逐键 `correction_diff.csv.gz`；运行报告不会重新读取活动库、训练模型或改变停止决定。
+
+已完成运行可另行生成 D1/D2 只读诊断；必须给出新的诊断 ID，已有目录不覆盖。下例读取已保存的修复后运行，正式诊断和 D3 决策见[诊断决策](docs/surge-peer-v1-diagnostic-decision.md)：
+
+```powershell
+uv run --no-sync python -m mystery_quant.research.surge_reporting --run-dir outputs/surge_peer_v1/status-fix-20260928-194626 --diagnostic-run-id my-diagnostic-id
+```
+
+诊断只读保存的派生 CSV/JSON，并在 `outputs/surge_peer_v1/diagnostics/<diagnostic_run_id>/` 写入状态、成本、标签、校准和分层表及 `metrics.json`、`audit.md`、`manifest.json`。结果为探索性日线代理证据；`continue_full_build=false`、`recommendation_ready=false`，不启动账户或推荐。
+
+报告和诊断入口使用 `tqdm` 显示来源校验、分月读取、模型对账、汇总和发布进度，Loguru 记录阶段耗时、完成路径及失败阶段/异常类型。可选 `--log-file` 仅接受仓库 `outputs/` 下的路径，独占创建，已有日志拒绝覆盖。报告与诊断均先在临时目录写完后发布；失败或 Ctrl+C 会关闭进度条和日志，分别返回退出码 1 或 130。进度按完成的阶段和月份更新，不代表单个文件内部的字节进度。
+
+工程收尾的标准离线检查和可控小样本作业由开发代理执行；预计超过 10 分钟或无法可靠估计耗时的大规模产物处理由用户手动运行。以下命令用于手动重新诊断保存产物，使用唯一 ID 和独立日志文件，不启动真实构建、训练或复现：
+
+```powershell
+$diagnosticId = 'engineering-review-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 8))
+$diagnosticLog = Join-Path 'outputs/surge_peer_v1/logs' ($diagnosticId + '.log')
+uv run --no-sync python -m mystery_quant.research.surge_reporting --run-dir outputs/surge_peer_v1/status-fix-20260928-194626 --diagnostic-run-id $diagnosticId --log-file $diagnosticLog
+if ($LASTEXITCODE -ne 0) { throw "诊断失败，退出码 $LASTEXITCODE；请检查 $diagnosticLog" }
+```
+
+本轮工程收尾保留 D3 结束当前研究的决定；上述命令只生成新的探索性工程产物，不替换历史正式诊断。

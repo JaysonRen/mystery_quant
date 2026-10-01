@@ -34,4 +34,5 @@ Tushare -> data.fetcher/provider_client -> data.raw_sync/pagination -> DuckDB ra
 - `mystery-quant run` 是一次性日常入口，由 `platform_workflow.DailyPlatformWorkflow` 顺序编排数据库同步、CSV 数据集和模型训练或预测。`config/settings.yaml` 中 `platform_modules` 可独立关闭阶段；上游失败停止下游，自动运行不做模型优化、研究、交易或组合回测。
 - `data`、`dataset`、`model` 提供独立操作命令。正式数据集和模型的固定技术合同见 [平台数据集与模型合同](platform-dataset-model-development-plan.md)，已发生的训练与观察证据见 [模型验收](model-correctness-observation-acceptance.md)。
 - `research short-holding*` 是独立 CSV 事件研究；`swing` 的 P2/Round2 和 `swing v3` 是独立历史研究入口；`reso` 是另一组研究命令。它们不会自动加入 `run`。旧实验的合同与拒绝结果在 [归档](archive/README.md)，不能用历史 CLI 存在推断策略已通过。
+- `research surge-v2 audit` 提供独立 V2-1 输入审计：selection 冻结合同，dataset 经 repository 分月读取 raw/最新分区观测，记录逐股质量与消费内容 SHA-256；CLI 装配日志和进度。检查点与发布文件只写 `outputs/surge_peer_v2/<research_id>/`，恢复须核验完整块和来源身份。工程完成、输入覆盖和研究结论分别保存；后续 build/study/freeze/final/review 尚未实现，不接入 `run`。冻结参数与手动长任务边界见 [开发合同](surge-peer-v2-development.md)。
 - raw/meta 留在 DuckDB；派生数据、模型、预测、研究记录留在 `outputs/`，本地原件和指针不提交 Git。密钥仅在根 `.env`，非敏感默认配置在 `config/settings.yaml`。源码、参数化 SQL 和数据契约才是新修改的实时权威；归档只说明历史计划及结果。

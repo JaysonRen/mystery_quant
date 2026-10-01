@@ -230,3 +230,42 @@ if ($LASTEXITCODE -ne 0) { throw "诊断失败，退出码 $LASTEXITCODE；请�
 本轮工程收尾保留 D3 结束当前研究的决定；上述命令只生成新的探索性工程产物，不替换历史正式诊断。
 
 2026-09-30 用户手动诊断 `engineering-review-20260930-221555-2e51671b` 已完成，耗时 19.28 秒；工程复核通过，11 张诊断表与历史正式结果一致。开发、离线验收、手动诊断及复核均已完成，详细记录和本地验证原件索引见[路线图第 6 节](docs/surge-peer-v1-next-development.md#6-2026-09-30-工程收尾)。账户与推荐继续冻结。
+
+
+## surge_peer_v2 输入审计（V2-1）
+
+已实现独立 `research surge-v2 audit`，按冻结合同分月读取 raw 和最新分区观测，保存历史逐股质量、精确快照名称、来源内容 SHA-256 与可恢复检查点。它不加入日常 `run`。build/study/freeze/final/review 尚未实现，参数与停止边界见[开发合同](docs/surge-peer-v2-development.md)。
+
+全历史审计属于手动长任务。在仓库根目录 PowerShell 执行以下命令，保留输出的研究 ID 和日志路径供复核：
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$researchId = 'surge-v2-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+$runDir = Join-Path 'outputs/surge_peer_v2' $researchId
+$logDir = Join-Path $runDir 'logs'
+New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+$logPath = Join-Path $logDir ('audit-' + [guid]::NewGuid().ToString('N') + '.log')
+Write-Host ('research_id=' + $researchId + ' log=' + $logPath)
+uv run --no-sync mystery-quant research surge-v2 audit --research-id $researchId --cutoff 2026-09-10 --log-file $logPath
+$auditExitCode = $LASTEXITCODE
+Write-Host ('audit exit_code=' + $auditExitCode + ' log=' + $logPath)
+if ($auditExitCode -ne 0) { throw ('audit 失败或中断，exit_code=' + $auditExitCode) }
+$auditManifest = Get-Content -LiteralPath (Join-Path $runDir 'audit/manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+Write-Host ('execution_status=' + $auditManifest.execution_status + ' coverage_status=' + $auditManifest.coverage_status + ' research_verdict=' + $auditManifest.research_verdict)
+```
+
+只有未完成 audit 才使用 `--resume`，沿用原 `$researchId`，生成新的 `$logPath`；已完成目录和已有日志拒绝覆盖。默认显示 tqdm，Loguru 记录源读取、月份完成、来源身份、耗时和脱敏错误；`--no-progress` 只关闭进度条。退出码为完成 0、工程错误 1、参数/身份冲突 2、中断 130。
+
+产物位于 `outputs/surge_peer_v2/<research_id>/audit/`：contract、manifest、calendar、source_summary、source_hashes、coverage、disclosures 及 months 下 quality/coverage/funnel。`coverage_status=gaps_recorded` 表示缺口仍需复核；`research_verdict=pending` 和 `recommendation_ready=false`，不表示策略通过。来源根哈希仅覆盖消费字段和分区观测，不是活动库全文件哈希。中断半块留在 `.work/`，不会发布为完成结果。
+
+本轮验收只使用 fake/合成数据和临时库；真实全历史输入尚未验收。
+
+历史全套 pytest 约 559 秒，新增 V2-1 测试后预计超过 10 分钟，依开发合同第 11.1 节交付手动全套检查。下面的包装器按顺序执行四项标准检查，显示进程输出活动及耗时，Loguru 记录阶段退出码；失败停止后续检查，Ctrl+C 返回 130。日志独占创建，原始命令输出显示在控制台，文件日志只保存阶段状态。
+
+```powershell
+$checkLog = Join-Path 'outputs/surge_peer_v2/checks' ('checks-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.log')
+uv run --no-sync python scripts/check_surge_v2.py --log-file $checkLog
+$checkExitCode = $LASTEXITCODE
+Write-Host ('checks exit_code=' + $checkExitCode + ' log=' + $checkLog)
+if ($checkExitCode -ne 0) { throw ('标准检查失败或中断，exit_code=' + $checkExitCode) }
+```

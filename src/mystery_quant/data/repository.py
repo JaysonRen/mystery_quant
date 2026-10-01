@@ -97,6 +97,24 @@ class DuckDBRepository:
         """
         self.storage = storage
 
+    def get_source_identity(self) -> dict[str, object]:
+        """Return non-sensitive file metadata for detecting changes during a scan.
+
+        Returns:
+            Main-file and WAL metadata; these are hints, not content fingerprints.
+        """
+        path = self.storage.db_path.resolve()
+        wal = path.with_name(path.name + ".wal")
+        result: dict[str, object] = {"kind": "duckdb", "path": str(path)}
+        for label, candidate in (("main", path), ("wal", wal)):
+            exists = candidate.is_file()
+            result[f"{label}_exists"] = exists
+            if exists:
+                stat = candidate.stat()
+                result[f"{label}_size"] = stat.st_size
+                result[f"{label}_mtime_ns"] = stat.st_mtime_ns
+        return result
+
     def get_raw(
         self,
         dataset: str,

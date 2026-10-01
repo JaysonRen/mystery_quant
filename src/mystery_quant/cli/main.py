@@ -11,6 +11,7 @@ from mystery_quant.cli.platform_workflows import register_platform_workflow_comm
 from mystery_quant.cli.presentation import configure_cli_logging
 from mystery_quant.cli.research_workflows import register_research_commands
 from mystery_quant.cli.reso_workflows import register_reso_commands
+from mystery_quant.cli.surge_v2_workflows import register_surge_v2_commands
 from mystery_quant.cli.swing_workflows import register_swing_workflow_commands
 from mystery_quant.config import get_settings
 from mystery_quant.notify.dingtalk import send_markdown
@@ -43,6 +44,7 @@ register_dataset_workflow_commands(dataset_app)
 register_model_workflow_commands(model_app)
 register_platform_workflow_command(app)
 register_research_commands(research_app)
+register_surge_v2_commands(research_app)
 register_swing_workflow_commands(swing_app)
 register_reso_commands(reso_app)
 

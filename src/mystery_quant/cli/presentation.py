@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Mapping
+from contextlib import suppress
 from datetime import date
 from pathlib import Path
 from typing import TextIO
@@ -39,7 +40,9 @@ def configure_cli_logging() -> None:
     global _CLI_LOGGING_CONFIGURED
     if _CLI_LOGGING_CONFIGURED:
         return
-    logger.remove()
+    # 仅替换 Loguru 初始控制台 sink，保留其他调用方持有的 sink。
+    with suppress(ValueError):
+        logger.remove(0)
     logger.add(
         _write_loguru_message,
         format="{time:YYYY-MM-DD HH:mm:ss} | {level: <8} | {message}",

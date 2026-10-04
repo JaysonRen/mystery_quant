@@ -6,6 +6,7 @@ import csv
 import hashlib
 import json
 import os
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -14,7 +15,9 @@ from typing import Final
 
 import numpy as np
 import pandas as pd
+from loguru import logger
 
+from mystery_quant.config import resolve_project_path
 from mystery_quant.selection.dataset_contract import (
     DAILY_COLUMNS,
     DATASET_CONTRACT_REVISION,
@@ -625,3 +628,40 @@ def _state_dates(state: Mapping[str, object], name: str) -> tuple[date, ...]:
 
 def _date_text(value: date | None) -> str | None:
     return value.isoformat() if value is not None else None
+
+
+def replace_with_sharing_retry(source: Path, destination: Path) -> None:
+    """Atomically install artifacts with bounded Windows access-conflict retries."""
+    delays = (0.1, 0.2, 0.4, 0.8, 1.0, 1.0, 1.0)
+    operation = "directory_publish" if source.is_dir() else "file_replace"
+    if not source.is_dir() and destination.suffix == ".json":
+        operation = "json_checkpoint_replace"
+    output_root = resolve_project_path(Path("outputs")).resolve()
+    resolved_destination = destination.resolve()
+    relative_path = (
+        resolved_destination.relative_to(output_root).as_posix()
+        if resolved_destination.is_relative_to(output_root)
+        else "outside_outputs"
+    )
+    for attempt in range(len(delays) + 1):
+        try:
+            os.replace(source, destination)
+            return
+        except PermissionError as exc:
+            winerror = getattr(exc, "winerror", None)
+            retry = winerror in (5, 32, 33) and attempt < len(delays)
+            # 不输出异常原文、绝对路径或帧变量；持续拒绝访问仍保留两份原件。
+            logger.warning(
+                "artifact_replace_failed operation={} output_path={} attempt={} "
+                "max_attempts={} errno={} winerror={} retry={}",
+                operation,
+                relative_path,
+                attempt + 1,
+                len(delays) + 1,
+                exc.errno,
+                winerror,
+                retry,
+            )
+            if not retry:
+                raise
+            time.sleep(delays[attempt])

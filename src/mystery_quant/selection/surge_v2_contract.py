@@ -5,34 +5,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import date
-from typing import Any, Final
+from typing import Any
 
 from mystery_quant.data.schemas import get_table_schema
+from mystery_quant.factors.surge_v2_quality import SOURCE_FIELDS as SOURCE_FIELDS
 from mystery_quant.selection.surge_v2_spec import RESEARCH_SPECIFICATION
-
-SOURCE_FIELDS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
-    (
-        "raw.stock_daily",
-        (
-            "ts_code",
-            "trade_date",
-            "open",
-            "high",
-            "low",
-            "close",
-            "pre_close",
-            "pct_chg",
-            "amount",
-            "vol",
-        ),
-    ),
-    ("raw.stock_adj_factor", ("ts_code", "trade_date", "adj_factor")),
-    ("raw.stock_daily_basic", ("ts_code", "trade_date", "turnover_rate", "circ_mv")),
-    ("raw.stock_limit", ("ts_code", "trade_date", "pre_close", "up_limit", "down_limit")),
-    ("raw.stock_st", ("ts_code", "trade_date", "type", "type_name")),
-    ("raw.stock_suspend", ("ts_code", "trade_date", "suspend_type", "suspend_timing")),
-    ("raw.stock_basic", ("ts_code", "snapshot_date", "name")),
-)
 
 
 class SurgeV2IdentityError(ValueError):

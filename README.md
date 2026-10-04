@@ -232,9 +232,9 @@ if ($LASTEXITCODE -ne 0) { throw "诊断失败，退出码 $LASTEXITCODE；请�
 2026-09-30 用户手动诊断 `engineering-review-20260930-221555-2e51671b` 已完成，耗时 19.28 秒；工程复核通过，11 张诊断表与历史正式结果一致。开发、离线验收、手动诊断及复核均已完成，详细记录和本地验证原件索引见[路线图第 6 节](docs/surge-peer-v1-next-development.md#6-2026-09-30-工程收尾)。账户与推荐继续冻结。
 
 
-## surge_peer_v2 输入审计（V2-1）
+## surge_peer_v2 审计、研究、复核与冻结（V2-1 至 V2-6）
 
-已实现独立 `research surge-v2 audit`，按冻结合同分月读取 raw 和最新分区观测，保存历史逐股质量、精确快照名称、来源内容 SHA-256 与可恢复检查点。它不加入日常 `run`。build/study/freeze/final/review 尚未实现，参数与停止边界见[开发合同](docs/surge-peer-v2-development.md)。
+已实现独立 `research surge-v2 audit`、`build`、`study`、`review --scope study`、`freeze`、`final` 和 `review --scope final`。audit 保存历史逐股质量、精确快照名称、来源内容 SHA-256 与可恢复检查点；build 生成固定 24 列特征、24 组候选、独立事件标签及日期切分；study 编排 24 组规则账户与条件双输出模型，保存排序和建议候选身份。真实阶段逐一手动运行并复核。研究不加入日常 `run`；study 与 final 只读复核均已实现，工程完成不表示真实研究已通过。参数与停止边界见[开发合同](docs/surge-peer-v2-development.md)。
 
 全历史审计属于手动长任务。在仓库根目录 PowerShell 执行以下命令，保留输出的研究 ID 和日志路径供复核：
 
@@ -260,7 +260,107 @@ Write-Host ('execution_status=' + $auditManifest.execution_status + ' coverage_s
 
 本轮验收只使用 fake/合成数据和临时库；真实全历史输入尚未验收。
 
-历史全套 pytest 约 559 秒，新增 V2-1 测试后预计超过 10 分钟，依开发合同第 11.1 节交付手动全套检查。下面的包装器按顺序执行四项标准检查，显示进程输出活动及耗时，Loguru 记录阶段退出码；失败停止后续检查，Ctrl+C 返回 130。日志独占创建，原始命令输出显示在控制台，文件日志只保存阶段状态。
+audit 完成后先复核 manifest、coverage、disclosures 和来源身份，再手动执行 build。沿用上述研究 ID；如果重新打开 PowerShell，先恢复 `$researchId`、`$runDir` 和 `$logDir`。不要将以下命令自动接在 audit 后面：
+
+```powershell
+$auditManifest = Get-Content -LiteralPath (Join-Path $runDir 'audit/manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($auditManifest.execution_status -cne 'completed' -or $auditManifest.research_id -cne $researchId) { throw 'audit 身份或完成状态不匹配' }
+$buildLog = Join-Path $logDir ('build-' + [guid]::NewGuid().ToString('N') + '.log')
+uv run --no-sync mystery-quant research surge-v2 build --research-id $researchId --log-file $buildLog
+$buildExitCode = $LASTEXITCODE
+Write-Host ('build exit_code=' + $buildExitCode + ' log=' + $buildLog)
+if ($buildExitCode -ne 0) { throw ('build 失败或中断，exit_code=' + $buildExitCode) }
+$buildManifest = Get-Content -LiteralPath (Join-Path $runDir 'build/manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+Write-Host ('execution_status=' + $buildManifest.execution_status + ' raw_read_cutoff=' + $buildManifest.raw_read_cutoff + ' research_verdict=' + $buildManifest.research_verdict)
+```
+
+build 只读取至 `2026-03-10`，最终段仅保存日历切分元数据。产物为 `build/manifest.json`、`splits.csv`，以及 `months/<月份>/features.csv.gz`、`quality.csv.gz`、`candidates.csv.gz`、`execution.csv.gz`、`events.csv.gz`。候选表保留空队列和排序未知原因，事件净收益未知为空。独立事件预算一万元，不能把事件均值当成共享账户收益。
+
+纯计算账户入口 `backtest.surge_v2_account.run_surge_v2_account` 显式接受 v2 限制，返回订单、成交、现金、持仓与 NAV；匹配和区块统计入口在 `research.surge_v2_statistics`。study 分别启动八个年度与补充段账户，重放 10/25bp、止损优先/目标优先场景，保留未知路径和期末持仓；账户标签按实际成交门槛计算。
+
+build 中断后沿用原 ID，另建独占日志，并加 `--resume`；恢复校验父 audit、合同、build 自身代码、日历、研究来源和完整块。账户状态保存现金、持仓、订单、峰值、暂停状态、日历索引、隔夜预算及内容校验值。新增 build 代码不会因为 audit 的旧代码身份不同而强制重做 audit；来源/父产物改变则停止。audit 保存三月研究前缀摘要，使 build 无须读取最终 raw 来验证来源。
+
+build 完成后先复核 manifest、splits、候选、删失标签和来源身份，再手动 study。沿用原 ID，在复核完成前不要自动接续运行：
+
+```powershell
+$buildManifest = Get-Content -LiteralPath (Join-Path $runDir 'build/manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($buildManifest.execution_status -cne 'completed' -or $buildManifest.research_id -cne $researchId -or $buildManifest.raw_read_cutoff -cne '2026-03-10') { throw 'build 身份或研究截止不匹配' }
+$studyLog = Join-Path $logDir ('study-' + [guid]::NewGuid().ToString('N') + '.log')
+uv run --no-sync mystery-quant research surge-v2 study --research-id $researchId --log-file $studyLog
+$studyExitCode = $LASTEXITCODE
+Write-Host ('study exit_code=' + $studyExitCode + ' log=' + $studyLog)
+if ($studyExitCode -ne 0) { throw ('study 失败或中断，exit_code=' + $studyExitCode) }
+$selection = Get-Content -LiteralPath (Join-Path $runDir 'study/selection.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+Write-Host ('proposed_status=' + $selection.proposed_candidate.status + ' research_verdict=' + $selection.research_verdict)
+```
+
+study 输出试验账本、规则/模型汇总、selection.json 和各任务账户、控制、统计、权重及校准。模型仅在机制规则合格后训练，固定 120 轮和最低样本；全部合格候选参与拟合，辅助特征 NaN 原样保留。模型未满足替代条件则保留规则；建议身份尚未正式冻结，`research_verdict=pending`、`recommendation_ready=false`。
+
+study 中断后新建独占日志，沿用 ID 并加 `--resume`。完整账户日和控制任务可恢复；未完成 fit 从第一轮重做，完整双权重经哈希验证后才跳过。新增 study 代码不要求重做历史父阶段；来源、父产物或 study 自身代码变化会停止。另开 PowerShell 可用 `Get-Content -LiteralPath $studyLog -Tail 30 -Wait` 监控日志；日志含阶段、任务、来源身份与耗时，Ctrl+C 只停止该监控窗口。退出码继续使用 0/1/2/130。
+
+study 完成后手动执行只读复核；它核验父链、来源、任务完整性、账本、匹配统计、模型参数与选择，不训练或重放账户。工程复核通过仍不代表策略通过：
+
+```powershell
+$reviewLog = Join-Path $logDir ('review-study-' + [guid]::NewGuid().ToString('N') + '.log')
+uv run --no-sync mystery-quant research surge-v2 review --research-id $researchId --scope study --log-file $reviewLog
+$reviewExitCode = $LASTEXITCODE
+Write-Host ('review exit_code=' + $reviewExitCode + ' log=' + $reviewLog)
+if ($reviewExitCode -ne 0) { throw ('study 复核失败，exit_code=' + $reviewExitCode) }
+$verification = Get-Content -LiteralPath (Join-Path $runDir 'review/study/verification.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+if (-not $verification.verification_passed) { throw '工程复核未通过，停止冻结' }
+```
+
+复核通过后再手动 freeze。模型使用唯一 final_fit 切分重拟合双权重；仅消费研究派生表和截至 2026-03-10 已知的联合标签：
+
+```powershell
+$freezeLog = Join-Path $logDir ('freeze-' + [guid]::NewGuid().ToString('N') + '.log')
+uv run --no-sync mystery-quant research surge-v2 freeze --research-id $researchId --log-file $freezeLog
+$freezeExitCode = $LASTEXITCODE
+Write-Host ('freeze exit_code=' + $freezeExitCode + ' log=' + $freezeLog)
+if ($freezeExitCode -ne 0) { throw ('freeze 失败或中断，exit_code=' + $freezeExitCode) }
+$freezeManifest = Get-Content -LiteralPath (Join-Path $runDir 'freeze/manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+Write-Host ('freeze_status=' + $freezeManifest.freeze_status + ' frozen_sha256=' + $freezeManifest.frozen_recipe_sha256)
+if ($freezeManifest.freeze_status -eq 'no_candidate') { Write-Host '本轮停止，不调整参数或切换候选' }
+```
+
+review 输出 manifest、verification 和 audit.md；freeze 输出 manifest、decision、选择审计，成功时另有冻结配方及必要双权重。模型最终拟合不足登记 no_candidate，不退回规则。两阶段不支持 `--resume`；中断保留独立诊断临时目录，下次从头尝试并新建日志，已有完成目录拒绝覆盖。当前拒绝 `--scope final`。退出码 0 表示工程完成，包括有效 no_candidate；工程复核失败为 1，参数/身份冲突为 2，中断为 130。研究 pending，推荐 false。在另一窗口用 `Get-Content -LiteralPath $reviewLog -Tail 30 -Wait` 或 `$freezeLog` 监控。
+
+真实前置阶段完成并复核且 freeze_status=frozen 后，手动运行唯一配方的最终半年回测。此命令首次生成和消费最终段特征、候选、模型预测及收益，不训练或更换候选：
+
+```powershell
+$freezeManifest = Get-Content -LiteralPath (Join-Path $runDir 'freeze/manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($freezeManifest.freeze_status -cne 'frozen') { throw '没有唯一冻结配方，本轮停止' }
+$frozenSha = (Get-FileHash -LiteralPath (Join-Path $runDir 'freeze/frozen_recipe.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($frozenSha -cne $freezeManifest.frozen_recipe_sha256) { throw '冻结 SHA 不匹配' }
+$finalLog = Join-Path $logDir ('final-' + [guid]::NewGuid().ToString('N') + '.log')
+uv run --no-sync mystery-quant research surge-v2 final --research-id $researchId --frozen-sha256 $frozenSha --log-file $finalLog
+$finalExitCode = $LASTEXITCODE
+Write-Host ('final exit_code=' + $finalExitCode + ' log=' + $finalLog)
+if ($finalExitCode -ne 0) { throw ('final 失败或中断，exit_code=' + $finalExitCode) }
+$finalMetrics = Get-Content -LiteralPath (Join-Path $runDir 'final/metrics.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+Write-Host ('research_verdict=' + $finalMetrics.research_verdict + ' recommendation_ready=' + $finalMetrics.recommendation_ready)
+```
+
+final 保存 03-11 至 09-10 的逐月派生表及四个独立账户场景（10/25bp × 两种触价顺序），metrics 中分别报告收益、回撤、已解决交易/日期/命中分母、匹配不利区间和联合结论。03-12 为首个买入机会，不承接研究持仓；09-04 之后不完整标签保持删失，期末不强制清仓。缺口可能影响结论时登记 insufficient_evidence，只有全部门槛满足且敏感性不反转才为 historical_proxy_passed；推荐始终 false。退出码 0 表示工程完成，也包括 research_rejected / insufficient_evidence，必须查看 metrics。
+
+中断后保留原 ID、冻结 SHA，另建独占日志并加 `--resume`。来源、父链、权重、代码、日历或检查点变化会停止；完整账户日、控制任务和月块可恢复，半块不计完成。已完成 final 拒绝覆盖，不换配方重试。另开窗口使用 `Get-Content -LiteralPath $finalLog -Tail 30 -Wait` 监控。final 完成后执行下方只读复核，原 final 产物与冻结权重保持原件。
+
+最后执行最终只读复核。它核验完整来源链、四场景账本、实际标签、匹配统计和联合结论，不训练、预测或重放账户。全文件哈希与来源核验耗时可能超过十分钟，真实作业由用户手动运行：
+
+```powershell
+$reviewFinalLog = Join-Path $logDir ('review-final-' + [guid]::NewGuid().ToString('N') + '.log')
+uv run --no-sync mystery-quant research surge-v2 review --research-id $researchId --scope final --log-file $reviewFinalLog
+$reviewFinalExitCode = $LASTEXITCODE
+Write-Host ('review final exit_code=' + $reviewFinalExitCode + ' log=' + $reviewFinalLog)
+if ($reviewFinalExitCode -ne 0) { throw ('最终复核失败或中断，exit_code=' + $reviewFinalExitCode) }
+$finalVerification = Get-Content -LiteralPath (Join-Path $runDir 'review/final/verification.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+Write-Host ('verification_passed=' + $finalVerification.verification_passed + ' research_verdict=' + $finalVerification.research_verdict)
+if (-not $finalVerification.verification_passed) { throw '最终工程核验失败，不能认可研究结论' }
+```
+
+最终复核独立保存 manifest、verification、重算 metrics、cost_pairs.csv 和 audit.md。身份损坏停止且不发布；身份有效的业务矛盾保存 verification_passed=false，退出码 1；有效研究拒绝或缺证可通过工程核验，退出码 0。两成本先分别报告，再配对共同交易并保留独有状态；差值不能称为纯手续费贡献。复核无 `--resume`，中断后用新日志从头执行；已有完成目录拒绝覆盖。另开窗口运行 `Get-Content -LiteralPath $reviewFinalLog -Tail 30 -Wait` 监控。历史代理通过仅支持另立未来观察合同，推荐、模型晋级和清理均不自动执行。
+
+V2-2 / V2-3 离线事实见开发合同第 14—15 节，V2-4 / V2-5 / V2-6 见第 16—18 节。真实 audit/build/study/review/freeze/final 的全链尚未完成。本次检查点修复的完整离线检查结果见下方恢复说明。历史全套 pytest 约 559 秒，新增 v2 测试后预计超过 10 分钟，依开发合同第 11.1 节交付手动全套检查。下面的包装器按顺序执行四项标准检查，显示进程输出活动及耗时，Loguru 记录阶段退出码；失败停止后续检查，Ctrl+C 返回 130。日志独占创建，原始命令输出显示在控制台，文件日志只保存阶段状态。
 
 ```powershell
 $checkLog = Join-Path 'outputs/surge_peer_v2/checks' ('checks-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.log')
@@ -269,3 +369,45 @@ $checkExitCode = $LASTEXITCODE
 Write-Host ('checks exit_code=' + $checkExitCode + ' log=' + $checkLog)
 if ($checkExitCode -ne 0) { throw ('标准检查失败或中断，exit_code=' + $checkExitCode) }
 ```
+
+### study 检查点修复与恢复（2026-10-04）
+
+本次修复已按顺序通过 Ruff 检查、格式检查、mypy 和完整 pytest：757 passed，耗时 2466.83 秒（约 41 分钟）。验收使用 fake/合成数据及临时输出；恢复 PowerShell 命令仅通过语法校验，真实归档和 study 重启尚未执行。
+
+本次错误 5 发生在每日账户 `account.json` 的原子替换：正式检查点保存到索引 34，临时文件写到 35，但完整账户及模型任务均未登记完成。错误 5 不足以判断当时的占用进程或具体权限原因。修复后 Windows 错误 5、32、33 最多尝试 8 次（总等待 4.5 秒）；持续失败仍停止并保留正式文件与临时原件。日志会区分检查点替换与目录发布，并记录受控输出相对路径和重试次数；CSV 中四个条件字段以可空布尔类型读取，保留缺失值。
+
+源码哈希变化后旧 study 不能直接 `--resume`。停止相关 study 进程后，在仓库根目录手动执行以下命令，将旧 study 工作目录移至唯一诊断目录，再重新开始 study。命令保留 audit/build、日志和全部旧 study 原件，不采用索引 35 的临时文件；未启动真实研究前，先完成上面的四项标准检查。归档或重启失败后立即停止，不反复归档新产生的工作目录。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$researchId = 'surge-v2-20261003-095226-644c0491'
+$runDir = (Resolve-Path -LiteralPath (Join-Path 'outputs/surge_peer_v2' $researchId)).Path
+if (Test-Path -LiteralPath (Join-Path $runDir '.study.lock')) { throw 'study 锁仍存在，请先确认相关进程已停止' }
+if (Test-Path -LiteralPath (Join-Path $runDir 'study')) { throw 'study 已发布完成，拒绝重启或覆盖' }
+$archiveName = 'study-before-repair-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N')
+$archiveDir = Join-Path (Join-Path $runDir 'diagnostics') $archiveName
+$archiveDir = [System.IO.Path]::GetFullPath($archiveDir)
+$runPrefix = $runDir.TrimEnd([char]'\') + '\'
+if (-not $archiveDir.StartsWith($runPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { throw '归档目标越界' }
+$studySources = @('.work/study', '.work/study-partials') | ForEach-Object {
+    $candidate = Join-Path $runDir $_
+    if (Test-Path -LiteralPath $candidate) {
+        $resolved = (Resolve-Path -LiteralPath $candidate).Path
+        if (-not $resolved.StartsWith($runPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { throw '归档来源越界' }
+        $resolved
+    }
+}
+if (-not $studySources) { throw '未找到旧 study 工作目录，停止归档' }
+New-Item -ItemType Directory -Path $archiveDir | Out-Null
+foreach ($sourceDir in $studySources) {
+    Move-Item -LiteralPath $sourceDir -Destination $archiveDir
+}
+Write-Host ('旧 study 原件已保存：' + $archiveDir)
+$studyLog = Join-Path (Join-Path $runDir 'logs') ('study-restart-' + [guid]::NewGuid().ToString('N') + '.log')
+uv run --no-sync mystery-quant research surge-v2 study --research-id $researchId --log-file $studyLog
+$studyExitCode = $LASTEXITCODE
+Write-Host ('study exit_code=' + $studyExitCode + ' log=' + $studyLog)
+if ($studyExitCode -ne 0) { throw ('study 未完成，请保留日志和检查点，exit_code=' + $studyExitCode) }
+```
+
+新代码运行后的普通中断，如果源码、父产物和来源身份均未变化，保留当前工作目录，以新日志文件和 `--resume` 继续；不要再次归档。可另开窗口使用 `Get-Content -LiteralPath $studyLog -Tail 30 -Wait` 监控。离线回归测试不代表真实 study 已完成或研究已通过。

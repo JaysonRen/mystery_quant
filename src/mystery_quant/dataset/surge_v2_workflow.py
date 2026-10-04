@@ -22,7 +22,12 @@ from mystery_quant.config import resolve_project_path
 from mystery_quant.data.lock import SingleWriterLock
 from mystery_quant.data.repository import DataRepository
 from mystery_quant.data.schemas import get_table_schema
-from mystery_quant.dataset.artifacts import file_fingerprint, write_frame, write_json
+from mystery_quant.dataset.artifacts import (
+    file_fingerprint,
+    replace_with_sharing_retry,
+    write_frame,
+    write_json,
+)
 from mystery_quant.dataset.surge_v2_quality import monthly_quality
 from mystery_quant.selection.surge_v2_contract import (
     SOURCE_FIELDS,
@@ -98,7 +103,7 @@ def _read_json(path: Path) -> dict[str, Any]:
 def _atomic_json(path: Path, value: dict[str, Any]) -> None:
     temporary = path.with_name(path.name + ".tmp-" + uuid4().hex)
     write_json(temporary, value)
-    os.replace(temporary, path)
+    replace_with_sharing_retry(temporary, path)
 
 
 def _code_identity() -> dict[str, str]:
@@ -108,6 +113,7 @@ def _code_identity() -> dict[str, str]:
         "selection/surge_v2_spec.py",
         "dataset/surge_v2_workflow.py",
         "dataset/surge_v2_quality.py",
+        "factors/surge_v2_quality.py",
         "dataset/artifacts.py",
         "data/repository.py",
         "data/repository_queries.py",
@@ -203,6 +209,16 @@ def _read_month(
                 "observation_sha256": source_frame_hash(
                     monthly_obs, schema.column_names, ("dataset", "partition_date", "run_id")
                 ),
+                "research_content_sha256": source_frame_hash(
+                    monthly.loc[monthly[date_column].le(date(2026, 3, 10))],
+                    fields,
+                    get_table_schema(dataset).key_columns,
+                ),
+                "research_observation_sha256": source_frame_hash(
+                    monthly_obs.loc[monthly_obs.partition_date.le(date(2026, 3, 10))],
+                    schema.column_names,
+                    ("dataset", "partition_date", "run_id"),
+                ),
             }
         )
     return raw, observations, hashes
@@ -228,7 +244,11 @@ def _emit(
 def _verify_files(directory: Path, metadata: dict[str, Any]) -> None:
     for name, identity in metadata.items():
         path = directory / name
-        if not path.is_file() or file_fingerprint(path) != identity:
+        if (
+            not path.resolve().is_relative_to(directory.resolve())
+            or not path.is_file()
+            or file_fingerprint(path) != identity
+        ):
             raise SurgeV2IdentityError("audit checkpoint content changed")
 
 
@@ -382,7 +402,7 @@ def _audit(
                 _verify_files(block, orphan["files"])
             else:
                 block.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(temporary, block)
+                replace_with_sharing_retry(temporary, block)
             metadata["files"]["block.json"] = file_fingerprint(block / "block.json")
             blocks[month] = metadata
             _atomic_json(work / "checkpoint.json", checkpoint)
@@ -438,6 +458,8 @@ def _audit(
             "observation_rows",
             "content_sha256",
             "observation_sha256",
+            "research_content_sha256",
+            "research_observation_sha256",
         ],
     )
     for field in ("fields", "keys"):
@@ -565,7 +587,7 @@ def _audit(
     ):
         raise SurgeV2IdentityError("audit code or calendar changed during publication")
     _atomic_json(publication / "manifest.json", manifest)
-    os.replace(publication, destination)
+    replace_with_sharing_retry(publication, destination)
     _emit(progress, "publication", 1, 1)
     logger.info(
         "surge_v2 audit_completed research_id={} attempt_id={} source_root_sha256={} "

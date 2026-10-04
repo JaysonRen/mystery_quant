@@ -1,7 +1,7 @@
 # surge_peer_v2：详细研究与开发合同
 
 > 制定日期：2026-10-01。合同 ID：`surge_peer_v2`；版本：`research_contract_v1`。
-> 状态：V2-1 代码交付：独立合同、输入审计、来源链、恢复和 `research surge-v2 audit` 已实现；真实全历史 audit 待用户手动运行。V2-2 至 V2-6 及其他 CLI 阶段仍为**待实现接口**。
+> 状态：V2-1 已提交并推送；V2-2 构建与 V2-3 固定规则研究、条件双输出模型及 `research surge-v2 study` 已实现，改动保留工作树供审阅。V2-4 选择冻结与 study 只读复核已实现；V2-5 唯一配方最终半年回测已实现；V2-6 最终只读复核已实现；真实阶段待手动运行及复核，尚无真实研究通过证据。
 > 已见结果、失败复盘和污染披露见[研究审计](surge-peer-v2-algorithm-audit.md)。遵守[编码规范](coding-standard.md)、[当前架构](architecture.md)和[协作规则](../AGENTS.md)。
 
 ## 1. 目标、身份与停止边界
@@ -10,7 +10,7 @@
 
 新合同声明 `research_authorized=true`、`research_verdict=pending`、`recommendation_ready=false`、`is_independent_out_of_sample=false`。最终研究结论使用 `historical_proxy_passed`（通过历史代理研究）、`research_rejected`（未通过）、`insufficient_evidence`（证据不足）。工程运行状态与研究结论分别保存。
 
-v1 继续标志、原件和 D3 决策不变。V2-0 交付两份文档，本轮按 V2-1 交付输入审计代码；后续代码和真实研究按任务卡分阶段交付。不加入日常 `run`，不安装正式模型指针，不产生当前推荐，不引入新供应商、分钟数据、依赖或通用策略框架。
+v1 继续标志、原件和 D3 决策不变。V2-0 交付两份文档，V2-1 交付输入审计，V2-2 交付纯计算与研究构建，V2-3 交付规则研究及条件模型编排；后续代码和真实研究按任务卡分阶段交付。不加入日常 `run`，不安装正式模型指针，不产生当前推荐，不引入新供应商、分钟数据、依赖或通用策略框架。
 
 冻结日期、收益目标、费用、参数表、模型、种子和验收条件后不按结果修改。技术修复需新工程修订身份和合成反例；保存受影响旧产物及差异。最终段已消费后发生实质修复，重算只能标为技术复核，不再声称首次冻结验收。
 
@@ -326,15 +326,15 @@ NAV 为现金＋实际记录股数×当日 raw 收盘价；mark_quality 分 curr
 
 ### 9.1 现有边界与新增接口
 
-V2-1 已提供 `SurgeV2Contract`、`audit_surge_v2_inputs` 及 CLI audit；其他接口按下表分层待实现，不更改 v1 常量与语义。冻结合同同时保存结构化参数与 V2-0 第 1—9 节原文快照；快照中的接口状态属于制定时点，不表示当前运行状态。
+V2-1 已提供 `SurgeV2Contract`、`audit_surge_v2_inputs` 及 CLI audit；V2-2 已实现纯计算与 CLI build；V2-3 已提供 `fit_surge_v2_models`、`run_surge_v2_study` 及 CLI study。V2-4 已提供 study 只读复核与冻结，V2-5 已提供 run_surge_v2_final，V2-6 已提供 review_surge_v2_final，不更改 v1 常量与语义。冻结合同同时保存结构化参数与 V2-0 第 1—9 节原文快照；快照中的接口状态属于制定时点，不表示当前运行状态。
 
-| 所在层 | 待实现职责/类型 | 输入与输出边界 |
+| 所在层 | 职责/类型（阶段状态见正文） | 输入与输出边界 |
 | --- | --- | --- |
 | selection | `SurgeV2Contract`、时序切分、冻结队列 | 纯配置与日历；合同 JSON、splits、候选；不访问数据库 |
 | dataset | `audit_surge_v2_inputs`、`build_surge_v2_dataset` | 注入 DataRepository；按月字段/观测校验、源摘要、CSV；只读 raw |
 | factors | v2 特征和质量计算 | 已验证 raw 帧与日历→24 列特征和有效性；无模型/账户依赖 |
-| strategies/dataset | v2 政策与独立事件标签 | 冻结参数、typed open/bar→事件与标签；费用复用现有 helper |
-| backtest | `SurgeV2BarEvent`、`run_surge_v2_account` | 冻结候选、开盘/后续日线事件→订单、成交、现金账、NAV；不读数据库 |
+| strategies/dataset | `SurgeV2BarEvent`、v2 政策与独立事件标签 | 冻结参数、typed open/bar→事件与标签；费用复用现有 helper |
+| backtest | `run_surge_v2_account` | 冻结候选、开盘/后续日线事件→订单、成交、现金账、NAV；不读数据库 |
 | model | `fit_surge_v2_models` | 研究 CSV、切分与固定参数→原生权重、校准和冻结预测 |
 | research | `run_surge_v2_study`、`freeze_surge_v2_recipe`、`run_surge_v2_final`、`review_surge_v2` | 显式产物身份→研究、冻结、单配方最终段、只读审核 |
 | CLI | `research surge-v2` 子命令 | 参数校验、工作流装配、进度、日志和退出码；不复制计算 |
@@ -462,7 +462,7 @@ uv run --no-sync pytest
 
 所有长研究命令默认开启 tqdm 和 Loguru，不能因缺 `--progress` 静默关闭。后续若新测试套件预计超限，也交付进程级 tqdm/Loguru 的手动包装命令，不能直接启动并等待超时；应用研究命令的监控按第 9.4 节验收。
 
-**`audit` 已实现；`build/study/freeze/final/review` 尚未实现，仍是冻结的开发接口。** 本轮不执行真实长任务；仅可手动运行 audit，核验报告后等待下一阶段代码交付。audit 支持 `--progress/--no-progress`，默认开启进度。
+**`audit/build/study/review --scope study/freeze/final/review --scope final` 已实现。** 不执行真实长任务；按 audit→人工复核→build→人工复核→study→review study→freeze→final→review final 分阶段手动运行。各阶段支持 `--progress/--no-progress`，默认开启进度。
 
 | 子命令 | 输入/选项 | 发布目录与前置条件 |
 | --- | --- | --- |
@@ -567,11 +567,10 @@ Invoke-SurgeV2Stage -Stage audit
 Invoke-SurgeV2Stage -Stage build
 ```
 
-第三步，固定预算研究，完成后提交 research_id 给代理复核：
+第三步，build 完成并人工复核后运行固定预算研究，完成后提交 research_id、退出码和日志给代理核对；study 只读复核在 V2-4 提前交付；此处执行 scope study：
 
 ```powershell
 Invoke-SurgeV2Stage -Stage study
-# 只读复核预计中短时由代理执行；超限时使用这一条手动命令。
 Invoke-SurgeV2Stage -Stage review -Scope study
 ```
 
@@ -584,7 +583,7 @@ Write-Host ('freeze_status=' + $freezeDecision.freeze_status)
 # no_candidate 表示本轮停止；不要继续 final 或调整参数。
 ```
 
-第五步，只有 freeze_status=frozen 时才运行唯一配方最终半年；然后只读复核，超限时手动：
+第五步，只有 freeze_status=frozen 时才运行唯一配方最终半年，然后执行最终只读复核；真实任务由用户手动运行：
 
 ```powershell
 Invoke-SurgeV2Stage -Stage final
@@ -608,9 +607,9 @@ Invoke-SurgeV2Stage -Stage build -Resume
 
 ## 12. V2-0 文档验收与交付记录
 
-本轮核对两份新文档的 UTF-8、相对链接、Markdown 代码块、保存汇总与验证 JSON 的数字、公式窗口长度、日期成熟边界、24 组组合、CLI 计划身份及现有分层/监控接口。PowerShell 代码块只做语法解析，不执行其中未来命令。
+V2-0 当轮核对两份新文档的 UTF-8、相对链接、Markdown 代码块、保存汇总与验证 JSON 的数字、公式窗口长度、日期成熟边界、24 组组合、CLI 计划身份及现有分层/监控接口。PowerShell 代码块只做语法解析，不执行其中未来命令。
 
-真实证据引用 v1 已保存结果和用户 2026-09-30 手动工程复核。当前 repository 的短只读查询只确认日期边界、交易日及分区观测，不称为全历史逐股覆盖验收。旧 393 项测试为历史通过记录；本轮纯文档不重跑四项功能检查或真实诊断。
+V2-0 的真实证据引用 v1 已保存结果和用户 2026-09-30 手动工程复核。当时 repository 的短只读查询只确认日期边界、交易日及分区观测，不称为全历史逐股覆盖验收。旧 393 项测试为历史通过记录；V2-0 纯文档不重跑四项功能检查或真实诊断。
 
 V2-0 交付分别报告：新增审计/开发合同；文档核验；引用的真实历史证据；当时待实现的 V2-1 至 V2-6。当前没有 v2 策略收益或有效性结论。派生证据只留 outputs；未经本次明确要求不 commit 或 push。
 
@@ -627,3 +626,103 @@ V2-0 交付分别报告：新增审计/开发合同；文档核验；引用的�
 历史全套 pytest 耗时 559 秒，加上新增 V2-1 离线测试预计超过 10 分钟。按第 11.1 节，代理执行三项静态检查及 V2-1/受影响模块离线回归；完整 pytest 通过 `scripts/check_surge_v2.py` 手动包装器交付，命令见 README。包装器按标准顺序执行四项检查，提供 tqdm 进程活动、Loguru 阶段日志和退出码，不执行任何真实研究阶段。
 
 2026-10-01 离线结果：`ruff check .`、`ruff format --check .`、`mypy src` 按顺序通过；`pytest tests/test_surge_v2_inputs.py tests/test_surge_data.py tests/test_repository_contracts.py tests/test_cli_contracts.py` 为 **50 项通过，168.85 秒**，其中 V2-1 新增 28 项。覆盖缺键/重复键/schema、非法非键值、精确快照、历史股票池、市场日窗口、来源哈希、全日期合成扫描、连续/恢复一致、半块/孤块、来源变更、日志路径与退出码、进度开关及既有入口兼容。文档 UTF-8/相对链接、PowerShell 示例语法和 audit CLI 帮助已核对。完整 pytest 仍待上述手动命令运行，不将 50 项回归记为全套通过。
+
+## 14. V2-2 纯计算与研究构建交付
+
+V2-1 发布提交为 `e2ab5a934485fac14e10ae52968d8b8777a63cef`，已推送 `origin/surge-peer-v1-engineering-closeout`，同时发布此前的文档提交 `6293b27`；远端无分叉，未强制推送。以上 50 项和三项静态检查是该发布时点的验收事实。V2-2 改动保留工作树，供审阅后另行发布。
+
+新增纯入口：`factors.surge_v2_features.build_surge_v2_features`、`selection.surge_v2_rules.build_surge_v2_candidates/build_surge_v2_splits/purge_surge_v2_labels`、`dataset.surge_v2_labels.replay_surge_v2_event`、`backtest.surge_v2_account.run_surge_v2_account`，以及 `research.surge_v2_statistics` 的匹配冻结、控制重放和统计函数。公共模型特征顺序固定为第 5.1 节 24 列，辅助字段缺失保留 NaN；公共资格、三种机制、24 配方、Top5 与空队列都留档。
+
+独立事件预算一万元，按 10/25bp 分别计算分价、股数及含费现金流。D1 禁卖；D2—D4 先开盘再日线，双触价支持固定两种敏感性顺序；D4 延期只尝试后续开盘。未知开盘不能用日线补成已知退出，公司行为不能用复权因子改变股份。开盘出售后盘后才发现权益不明时保留成交代理事实、未知权益义务及未知 NAV。可卖窗口标签继续观察原 D2—D4，政策净收益成熟日不得早于 D4 或实际延期退出日。
+
+共享账户显式传入五万元、两仓、每日一个新仓、25%/50% 投入、1% 计划风险及 10% 永久暂停限制。开盘递补只消费冻结 Top5 和开盘字段；隔夜预算在任何当日卖出前冻结。输出现金/费用、订单、成交、仓位、NAV 和未解决权益义务；恢复状态含现金、全部义务、日历索引、峰值、暂停和隔夜预算，并校验内容摘要。匹配池按 T 的板块及两项五分箱冻结；控制用策略实际买入预算/风险和自己的 ATR。未知策略标签取不利 0、未知控制取不利 1，已知未买入不补负标签；重采样固定五个实际买入日期、2,000 次及种子 20261001，保留未知日期的位置。
+
+`dataset.surge_v2_build.build_surge_v2_dataset` 和 CLI `research surge-v2 build --research-id ID --log-file PATH [--resume] [--no-progress]` 消费已完成 audit。raw 及观测读取严格止于 2026-03-10；三月研究前缀由 audit 单独登记摘要，build 不为验证来源读取最终段。audit/build 各记自身代码身份，build 不比较当前 audit 源码与历史 audit 的代码身份；但父合同、manifest、产物、日历和研究源变化停止。月份完整块原子安装后才计数，阶段完整后才发布 build。
+
+build 保存 `manifest.json`、`splits.csv` 和各月 features/quality/candidates/execution/events 压缩 CSV。同一股票/日期/止损/成本的独立标签复用事件键，避免 24 配方重复计算；每个信号月共享最多一年的窄执行事件，不构建全历史 raw 宽表。年度末和研究末端保持删失，延期标签须通过实际可知日的训练/校准边界筛选；最终段只登记日期切分元数据。
+
+V2-2 交付时真实 audit/build 未运行；先按第 11 节或 README 的 audit 命令完成并复核，再手动 build。工程完成不代表覆盖通过或策略通过；`research_verdict=pending`、`recommendation_ready=false`。当时完整 study、模型训练、freeze、final、review 留待后续阶段；当前 V2-3 状态见第 15 节，研究不加入日常 run。
+
+2026-10-01 离线验收：三项静态检查按标准顺序通过（255 个格式文件、159 个 source 类型检查文件）。六个相关测试模块共 **121 项不同反例/回归分批通过**：先运行 117 项（186.62 秒）；发布前父产物复验后重跑 build 的 15 项（69.27 秒）；新增合同/发布时父产物/两仓上限 3 项（11.34 秒）；CSV 日期往返修复后定向 7 项（11.77 秒）；补齐来源、月份和耗时日志后再验发布/连续恢复/CLI 3 项（33.25 秒）。重跑项不计为新增测试。回归命令使用 `--no-cov`，只关闭覆盖率采集，不连接真实供应商或活动数据库。
+
+已核对 README、架构、编码规范和两份 v2 文档的 UTF-8/相对链接及代码边界，新增 PowerShell 示例通过语法解析，build CLI 帮助与退出码通过验收。V2-1 的 50 项历史验收事实保留，当前回归不称为全套 pytest；全套仍使用 README 的 `scripts/check_surge_v2.py` 手动监控命令。
+
+## 15. V2-3 规则研究与条件双模型交付
+
+新增 `research.surge_v2_study.run_surge_v2_study` 与 CLI `research surge-v2 study --research-id ID --log-file PATH [--resume] [--no-progress]`。先验证已完成 audit/build 的合同、父 manifest、日历、文件哈希及研究源；raw 验证上限严格为 2026-03-10。study 自身代码身份独立登记，新增 study 不以历史父阶段代码差异要求重新扫描；父产物或消费源改变则停止。
+
+全部 24 组规则登记后，分别运行八年度及补充段、两种成本和两种双触价顺序，共 864 个规则账户任务。每段独立五万元起步，保留现金空仓的真实零收益、未知 NAV 和期末持仓。账户标签按实际买入价、目标价和股数计算；控制事件使用实际预算/风险上限，两触价场景分别重放。资格依据第 8.1 节年度门槛，排序依次比较全部冻结指标；后项未知且前项已经确定赢家时可选择，无法确定赢家时保留证据不足。
+
+`model.surge_v2.fit_surge_v2_models` 只消费派生表，对每个机制所选规则的全部合格候选拟合，包括 Top5 外样本。只用联合已知的 25bp 独立事件标签，严格按 splits 和实际可知日清除跨界标签。固定 24 列、原生 NaN、日期等权、参数/种子与 120 轮；训练/校准最低样本不提供放宽选项。固定 logit 截距二分及残差偏移后，先筛 score>0，再按校准概率、score、代码冻结 Top5，两成本共用队列。必要折不足、校准不可解或预测非有限时不能替代规则；替代还须年度门槛、25bp 中位数严格改善及已知命中率不下降。
+
+study 发布 manifest、trial_ledger、rule_summary、model_summary、account_summary 和 selection.json，以及 accounts/fits 下完整账户、标签、匹配、控制、统计、原生双权重与校准。试验账本记录父 manifest 与本阶段代码摘要。selection 保存机制选择、资格、排序指标、模型替代及建议身份；`freeze_status=pending`、`research_verdict=pending`、`recommendation_ready=false`，不产生正式冻结。
+
+检查点记录完整账户日、控制事件组和已完成 fit，完整块原子安装后才计数。JSON 恢复后的列顺序不影响压缩 CSV 身份；来源、父产物、代码、日历、块文件或检查点内容冲突时拒绝恢复。未完成 fit 从第 1 轮重做，完整双权重哈希有效才跳过；发布前再核对父链及运行期来源变化，失败不安装完成目录。已有完成目录和日志拒绝覆盖；独占日志、进度开关、脱敏、资源关闭与退出码 0/1/2/130 沿用现有 CLI。
+
+真实 audit/build/study 尚未运行；分阶段命令与日志监控见 README 和第 11 节。真实 build/study 均须等待前阶段完成并人工复核；此为 V2-3 交付时状态；V2-4 冻结与提前完成的 study 复核见第 16 节，final 及其复核仍未实现。V2-2 和本轮改动保留工作树，没有自动提交、推送、读取真实研究权重或写入活动库/正式指针。
+
+2026-10-01 工程验收：`ruff check .`、`ruff format --check .`、`mypy src` 按标准顺序通过（261 个格式文件、163 个 source 文件）。八个相关模块先完成 **164 项离线回归，448.90 秒**；折次切分记录、原生 LightGBM 异常脱敏和完整权重篡改反例补齐后，model/study 两模块 **44 项通过，259.87 秒**；评价标签扰动隔离及合同固定参数再验 **2 项通过，4.15 秒**；补齐匹配/重采样进度和试验账本 pending 状态后，标准静态检查与持仓/控制恢复、双权重复用、异常清理 **8 项定向复验通过，74.54 秒**。以上共 **166 项不同反例/回归分批通过**，重复运行不计新增；关闭覆盖率采集仅为控制离线运行耗时。
+
+study 合成项目覆盖 24 个规则完整登记、单年度四场景编排、账户日/持仓/控制恢复与连续产物字节一致、无合格规则零训练、半块不计数、父链/来源/代码/日历/检查点/双权重冲突、发布期变更停止、CLI 退出码/清理/脱敏与进度开关。八年度资格与全部排序使用可控合成汇总表验证；模型用 fake LightGBM 和 2,016 训练/520 校准行的临时合成样本验证参数、原生 NaN、120 轮回调、日期等权、样本边界、延迟成熟、校准、保存加载及冻结 Top5。未执行真实 864 任务研究，不将这些离线结果描述为真实策略证据。
+
+README、架构、编码规范和两份 v2 文档的 UTF-8、相对链接与当前源码边界已交叉核对；V2 PowerShell 命令通过语法解析，CLI help 只登记 audit/build/study。完整 pytest 继续由 README 的 `scripts/check_surge_v2.py` 按四项标准顺序手动监控，不记为全套通过。
+
+
+## 16. V2-4 选择冻结与 study 只读复核交付
+
+新增 `research.surge_v2_review.review_surge_v2_study` 与 `research.surge_v2_freeze.freeze_surge_v2_recipe`；CLI 注册 `review --scope study` 和 `freeze`，不支持 resume，拒绝 scope final。沿用 research_contract_v1，分别记录独立工程代码身份；新增阶段不要求历史父阶段改用当前源码。
+
+复核只读取已发布 audit/build/study，来源验证止于 2026-03-10。默认检查 24 个规则及 864 个规则账户任务，条件模型任务和跳过原因另核对；从保存状态、订单、成交、现金、持仓、NAV、标签、控制记录重算统计、年度资格、排序和替代，不调用训练或账户重放。核验固定特征顺序、原生权重参数、样本漏斗、校准和预测。有效研究失败或缺证可通过工程复核；身份损坏停止发布，工程发现项记录 verification_passed=false，禁止冻结。
+
+冻结消费通过且父身份匹配的复核，并重新计算选择；规则保存完整参数，模型使用唯一 final_fit 重拟合固定双输出。训练与校准仅消费 build 派生表及截至研究截止已知的联合标签，最终段不预测、不参与拟合。拟合或校准失败登记 no_candidate，不退回规则或换候选。冻结配方包含合同、排序、执行/账户/费用政策、特征顺序、切分、父身份、双权重及校准哈希；manifest 保存冻结文件 SHA-256。没有候选时不生成冻结配方。研究结论保持 pending，recommendation_ready=false。
+
+两个阶段使用阶段锁、独立诊断临时目录，写齐且哈希有效后原子发布；发布前复验父链、日历、消费源和自身代码。中断拟合保留诊断，下次从第一轮重做。已有完成目录拒绝覆盖。退出码沿用 0/1/2/130：有效 no_candidate 为 0，复核工程失败为 1，身份/参数冲突为 2，中断为 130。
+
+真实 audit→build→study→review study→freeze 命令与日志监控见 README 和第 11 节。各阶段需等待上阶段完成并复核；真实模型重拟合由用户手动运行。freeze_status=no_candidate 时本轮停止；V2-4 交付时 final、review --scope final 尚未实现；当前 final 与最终复核均已实现，见第 17—18 节。不写活动数据库、正式指针或权重，不自动 commit/push。
+
+2026-10-02 工程验收：`ruff check .`、`ruff format --check .`、`mypy src` 按标准顺序通过（264 个格式文件，165 个 source 文件）。V2-4 共 **50 项不同离线反例分批通过**：完整父链集成核验 24 个规则、单年度 96 个规则账户任务，禁止训练和账户重放，并验证 no_candidate 冻结、父链/来源/复核篡改与中断；另有 49 项定向验收，覆盖规则冻结、唯一模型 final_fit、拟合不足不回退、最终段扰动、实际成熟日、双权重及校准、现金/NAV/费用/账户限制、退出政策、控制未买入原因、默认 864 任务预算缺项、发布前代码/父产物冲突、CLI 路径/日志/完成目录/退出码/脱敏/资源关闭。49 项定向复验耗时 12.98 秒；重复执行不计新增。
+
+兼容回归：双模型 23 项，study/CLI 36 项（264.36 秒），输入/构建/纯计算/repository/v1 数据 107 项（222.48 秒），均通过。本轮合计 **216 项不同离线验收分批通过**；关闭覆盖采集仅用于控制耗时，不称为全套 pytest。模型使用 fake LightGBM 与临时合成原生 LightGBM 权重，未消费真实研究权重。默认 864 任务预算通过缺项反例核验，完整集成仅跑单年度 96 任务，不称为真实八年度研究验收。
+
+README、架构、编码规范和两份 v2 文档的 UTF-8、相对链接已交叉核对；V2 PowerShell 示例仅做语法解析，CLI help 仅注册已实现的五阶段。全套 pytest 继续用 README 的 `scripts/check_surge_v2.py` 手动监控；真实 audit/build/study/review/freeze 未运行，工程通过不代表研究通过。
+
+
+## 17. V2-5 唯一冻结配方最终半年回测交付
+
+新增 run_surge_v2_final 及 `research surge-v2 final --research-id ID --frozen-sha256 SHA --log-file PATH [--resume] [--no-progress]`。启动前核验完整父链、通过的 study 复核、冻结合同、配方及双权重、日历和来源；参数、manifest、冻结文件 SHA 三方一致，no_candidate 禁止启动。final 单独记录 final_evaluation_v1 与当前代码身份，不要求历史阶段改用新代码。
+
+dataset 经 repository 读取审计月份及最多 61 个市场日历史前缀，来源内容和分区观测对照 audit；03 月完整摘要用于身份核验，实际输出自 03-11 开始，09 月读数止于 09-10。候选函数新增可选单配方入口，默认研究仍为 24 组；final 只生成唯一基础规则，完整特征池用于控制匹配。模型只加载冻结 final_fit 双权重与校准做预测，所有成本共用 Top5，不训练或再校准。
+
+四场景独立五万元账户，复用现有执行、日线标签、控制任务及五日块统计；不导入 03-10 信号或持仓。期末不强制清仓，尾部及延期标签按实际成熟日保留未知。纯门槛入口分别记录收益、回撤、已解决联合已知交易、买入日期、命中次数和统计分母；明确失败、样本/区间/输入缺证及全部通过分别记录 research_rejected、insufficient_evidence、historical_proxy_passed。另一触价顺序联合结论不同时为证据不足，不用于换配方。必要输入、特征窗口或 ST/停牌状态未知的最终记录保守登记缺证，不删去缺口后宣称通过；名称缺失和模型辅助列 NaN 不单独阻止验收。推荐始终 false，final_review_status=pending。
+
+final 发布 manifest、metrics、audit、frozen_identity、source_hashes、逐月 features/quality/execution/candidates（模型另有 predictions）及四场景账户、labels、matching、controls、统计。`.work/final/` 保存有内容校验的检查点、完整月块、账户状态和控制任务；半块不计完成，恢复必须显式 resume 并核验全部身份。阶段锁、发布前再核验来源及父产物、完整产物原子安装，已有完成 final 拒绝覆盖。工程完成的失败/缺证结论返回 0，异常/身份冲突/中断沿用 1/2/130。真实 final 由用户在真实前置阶段复核且冻结成功后手动运行，命令与监控见 README 和第 11 节；V2-5 交付时最终只读复核尚未实现，当前 V2-6 见第 18 节。
+
+本轮仅 fake repository、合成日历/行情/父产物及临时权重离线验收；真实研究和全套 pytest 未运行，不 commit/push，不写活动库或正式指针。
+
+2026-10-02 工程验收：ruff check、ruff format --check、mypy src 按标准顺序通过（268 个格式文件、168 个 source 文件）。V2-5 **56 项不同离线用例分批通过**：55 项最终复验耗时 366.54 秒，另一个末日无下一市场日的反例耗时 9.83 秒；重复运行不计新增。覆盖唯一候选、127 个合成市场日、首个买入日、尾部删失/期末持仓、四场景、门槛等号及未知、敏感性、冻结模型零训练与权重不变、父链/来源/代码/检查点/日志冲突、半块与账户日恢复、进度开关、资源关闭及路径越界。父链集成使用真实 audit/build/freeze 实现，并明确使用合成 study/review 证据，不称为真实研究复核。
+
+输入/构建/纯计算/repository/v1 数据的 **107 项兼容回归通过，293.35 秒**。其他兼容批次结果在本轮结束时补充；全套 pytest 继续用 README 的 scripts/check_surge_v2.py 手动监控。文档 UTF-8、相对链接、V2 PowerShell 示例语法及 CLI 六阶段注册已核对，未执行这些真实阶段命令。
+
+
+## 18. V2-6 最终回测只读复核与审计收尾
+
+新增 research.surge_v2_final_review.review_surge_v2_final，CLI review 支持 scope study/final，返回类型化工程复核状态与重算研究结论。final 复核从已完成 manifest 获取冻结 SHA；不提供 resume，不训练、不加载模型预测、不重新生成特征或候选、不重放账户，也不计算其他策略最终收益。
+
+核验 audit→build→study→review study→freeze→final 全链、合同、父产物、冻结 SHA、权重、日历及全部文件身份；经 repository 逐月比对 audit 与 final 消费字段/分区观测，raw 上限 2026-09-10。复核独立记录 final_review_v1 与代码身份，历史阶段不要求改用当前代码。
+
+核对七个月块和四场景，依据保存特征检查唯一配方资格、百分位/模型正 score 排序与 Top5、空队列日期、固定校准应用及特征顺序。核验账本、开盘资格、实际成交阈值、费用、现金/NAV/估值、账户限制、延期退出和标签可知日，重算账户汇总、冻结匹配池、控制记录统计、五日块不利区间与联合门槛。按触价顺序配对两成本共同交易，保留独有交易、数量差异及未知收益；不把差值称为纯手续费贡献。
+
+review/final 独立发布 manifest.json、verification.json、metrics.json、cost_pairs.csv、audit.md；verification 保存父身份、发现项、状态漏斗、工程状态及重算结论。有效研究拒绝或缺证可通过工程复核；业务核验失败保存 verification_passed=false，研究认可状态 pending，退出码 1；身份损坏或运行中变化停止并不发布完成阶段，退出码 2；中断 130；工程核验通过为 0。原 final 与权重不改写，推荐始终 false，历史代理通过也只支持另立未来观察合同。
+
+阶段锁 .review-final.lock、每次独立临时目录、发布前复验全链/来源/日历/代码及原子安装沿用现有边界；完成目录拒绝覆盖。中断保留诊断，下次新日志从头复核。真实分阶段命令与日志监控见 README、第 11 节；真实前置产物尚未完成，真实复核未运行。
+
+2026-10-02 工程验收：ruff check、ruff format --check、mypy src 按标准顺序通过（270 个格式文件、169 个 source 文件）。V2-6 **64 项不同离线用例分批通过**：55 项复验耗时 267.17 秒；状态校验和、模型非正 score 空队列、CLI 冲突及路径越界的 7 项耗时 46.98 秒；模型保存预测校准/权重身份与完整父链的 2 项耗时 266.40 秒。此前重复执行不计新增。父链集成使用真实 audit/build/freeze/final 实现与 fake repository，study/review study 证据明确为合成，不描述为真实研究复核。
+
+冻结与 CLI 的 **64 项兼容回归通过，324.63 秒**；最终联合门槛/敏感性/日历/未知/空仓及 CLI 的 **26 项回归通过，15.53 秒**。本轮合计 **154 项不同离线用例分批通过**；全套 pytest 尚未执行，继续提供 README 的 scripts/check_surge_v2.py 手动监控命令。文档 UTF-8、相对链接及 V2 PowerShell 示例语法已核对（README 8 段、开发合同 7 段），仅解析示例，未执行真实命令。真实收益、真实来源覆盖与真实最终复核仍须分阶段手动运行后另行记录，不自动 commit/push。
+
+
+### study ????????2026-10-03?
+
+???? `study_dual_output_v2` ???? NAV ??? NumPy ??????? object ?????????????????????????????????????????????/fit ????????????????????????????????????????? Windows ?????32/33?????????????????????????
+
+????? study ????????????? `--resume`????????????????????????? study ??? `.work/study` ? `.work/study-partials` ???????????? `diagnostics/`??????? ID??????? `--resume` ???????? audit/build ?????????????????????????????????? `--resume`???????????????

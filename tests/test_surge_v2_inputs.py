@@ -482,7 +482,7 @@ def test_cli_exit_codes_cleanup_and_redaction(cli_environment, tmp_path, monkeyp
         logger.remove(held)
 
 
-def test_cli_only_exposes_audit_and_rejects_log_escape_and_reuse(
+def test_cli_exposes_implemented_stages_and_rejects_log_escape_and_reuse(
     cli_environment, tmp_path, monkeypatch
 ):
     def unexpected(*args, **kwargs):
@@ -499,7 +499,10 @@ def test_cli_only_exposes_audit_and_rejects_log_escape_and_reuse(
     assert log.read_text() == "keep"
     help_result = CliRunner().invoke(app, ["research", "surge-v2", "--help"])
     assert help_result.exit_code == 0
-    assert "audit" in help_result.output and "freeze" not in help_result.output
+    assert all(
+        stage in help_result.output for stage in ("audit", "build", "study", "review", "freeze")
+    )
+    assert "final" in help_result.output
 
 
 def test_cli_success_progress_switch_does_not_change_business_outputs(

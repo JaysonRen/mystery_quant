@@ -1,7 +1,7 @@
 # surge_peer_v2：详细研究与开发合同
 
 > 制定日期：2026-10-01。合同 ID：`surge_peer_v2`；版本：`research_contract_v1`。
-> 状态：V2-1 已提交并推送；V2-2 构建与 V2-3 固定规则研究、条件双输出模型及 `research surge-v2 study` 已实现，改动保留工作树供审阅。V2-4 选择冻结与 study 只读复核已实现；V2-5 唯一配方最终半年回测已实现；V2-6 最终只读复核已实现；真实阶段待手动运行及复核，尚无真实研究通过证据。
+> 当前状态（2026-10-05）：V2-1 至 V2-6 工程接口均已实现并进入已提交源码。真实 audit/build/study 已完成；study 的 864 个规则账户任务齐全，三个机制均无合格候选，模型按合同跳过。正式 study 只读复核已通过，freeze 已发布 no_candidate / insufficient_evidence 停止结果；真实 final 及最终复核未运行。研究尚无通过证据，推荐为 false。完整进度与停止结果见第 19 节。
 > 已见结果、失败复盘和污染披露见[研究审计](surge-peer-v2-algorithm-audit.md)。遵守[编码规范](coding-standard.md)、[当前架构](architecture.md)和[协作规则](../AGENTS.md)。
 
 ## 1. 目标、身份与停止边界
@@ -613,6 +613,8 @@ V2-0 的真实证据引用 v1 已保存结果和用户 2026-09-30 手动工程�
 
 V2-0 交付分别报告：新增审计/开发合同；文档核验；引用的真实历史证据；当时待实现的 V2-1 至 V2-6。当前没有 v2 策略收益或有效性结论。派生证据只留 outputs；未经本次明确要求不 commit 或 push。
 
+> 第 13—18 节为各阶段交付时点记录；其中“未运行”“尚未实现”和测试数量只描述当时状态。2026-10-05 的运行状态以第 19 节及其链接原件为准。
+
 ## 13. V2-1 输入审计交付
 
 入口：`research surge-v2 audit --research-id ID --cutoff 2026-09-10 --log-file PATH [--resume] [--no-progress]`。仅允许本次 run 的 logs 路径，已有日志和已完成 audit 拒绝覆盖；未完成目录须显式 resume。
@@ -721,8 +723,18 @@ review/final 独立发布 manifest.json、verification.json、metrics.json、cos
 冻结与 CLI 的 **64 项兼容回归通过，324.63 秒**；最终联合门槛/敏感性/日历/未知/空仓及 CLI 的 **26 项回归通过，15.53 秒**。本轮合计 **154 项不同离线用例分批通过**；全套 pytest 尚未执行，继续提供 README 的 scripts/check_surge_v2.py 手动监控命令。文档 UTF-8、相对链接及 V2 PowerShell 示例语法已核对（README 8 段、开发合同 7 段），仅解析示例，未执行真实命令。真实收益、真实来源覆盖与真实最终复核仍须分阶段手动运行后另行记录，不自动 commit/push。
 
 
-### study ????????2026-10-03?
+### study 检查点修复与恢复（2026-10-04）
 
-???? `study_dual_output_v2` ???? NAV ??? NumPy ??????? object ?????????????????????????????????????????????/fit ????????????????????????????????????????? Windows ?????32/33?????????????????????????
+修复沿用 `study_dual_output_v2`，完整源码 SHA-256 仍参与身份核验。NAV 中 NumPy 标量转换为 JSON 原生值，未知保持 null；恢复后的列顺序不改变 CSV 身份。每日检查点先写唯一临时文件再原子替换，完整任务块发布后才计数。Windows 错误 5、32、33 使用有上限的重试，失败保留正式文件与诊断原件；CSV 条件字段使用可空布尔类型。
 
-????? study ????????????? `--resume`????????????????????????? study ??? `.work/study` ? `.work/study-partials` ???????????? `diagnostics/`??????? ID??????? `--resume` ???????? audit/build ?????????????????????????????????? `--resume`???????????????
+旧代码中断工作目录已保留到独立 diagnostics，不以修复代码直接恢复旧身份。同一研究 ID 保留 audit/build，重新开始 study；后续同身份中断可显式 resume。该次 study 已于 2026-10-05 04:22 完成。详情见[当前架构](architecture.md#study-检查点修复与恢复2026-10-04)及[用法](../README.md#study-检查点修复与恢复2026-10-04)。
+
+## 19. 2026-10-05 真实研究验收与收尾
+
+研究 ID：`surge-v2-20261003-095226-644c0491`。真实 audit/build/study 分别于 10-03 10:44、10-03 18:31、10-05 04:22 完成（北京时间）。audit 和 build 的覆盖状态为 gaps_recorded，不能描述为输入无缺口；研究构建与 study 读取上限为 2026-03-10。
+
+864 个账户任务覆盖 24 配方 × 八年度及补充段 × 两成本 × 两触价顺序，无重复或缺项。652 个 NAV 完整、212 个未知。22 个配方因 annual_nav_unknown 缺证，h3-a1-b0-s0/s1 因年度门槛失败；三类模型按 no_qualified_rule 跳过。study 建议为 no_candidate，正式停止由下述 freeze 决策登记。
+
+212 个未知账户均存在因子变化未核验权益的持仓，去重后为 13 组股票/首次未知日期。全量归因逐项核对发布 build execution 的因子；因子变化不证明具体股份或分红，也不能排除供应商精度/修订影响。当前没有由这些未知记录直接证明的工程错误，不能用复权价格结清权益或删除未知账户。
+
+正式 study 复核于 2026-10-05 22:27 完成，退出码 0、verification_passed=true、findings=[]；freeze 于同日 23:58 完成，退出码 0，发布 no_candidate、decision_attribution=insufficient_evidence，不生成冻结配方。本轮研究停止，真实 final 与最终复核未运行。完整验收进度及原件见[本轮验收](surge-peer-v2-acceptance-20261005.md)。现有阶段接口无需新增，final 仅适用于存在合法唯一冻结配方的运行。

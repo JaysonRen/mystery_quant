@@ -1,5 +1,11 @@
 # mystery_quant
 
+2026-10-06：surge V2标签口径一致性修订已实现，86项计算测试通过；标准全套检查已完成并验收，789项测试通过。规则、脚本命令及旧研究身份边界见[标签一致性修订](docs/surge-v2-label-consistency-20261006.md)。
+
+2026-10-06后续：登记资格纯诊断已实现，24项反例及212条保存记录核验通过；本轮标准全套检查已于2026-10-07验收：854项测试通过、四阶段退出码0。当前状态、结果和交接入口见[诊断合同](docs/surge-equity-eligibility-contract-20261006.md)。
+
+2026-10-07：用户确认的微小因子精度政策已作为显式执行接口实现；真实V2入口继续采用严格默认。固定容差、事件优先、累计漂移与长任务交接见[新执行合同](docs/surge-factor-precision-contract-20261007.md)。本轮标准全套检查已验收：889项pytest通过，四阶段退出码0；新政策真实回测尚未运行。 新研究合同及各阶段继承已接入，新编排900项全套检查已通过，2026-10-08真实audit保存产物验收通过（523个文件，覆盖gaps_recorded），2026-10-09真实build保存产物验收通过，2026-10-10真实study保存产物验收通过，无候选，下一步study只读复核，见[独立研究合同](docs/surge-precision-research-contract-20261007.md)。
+
 独立 V3 研究目前提供 `mystery-quant swing v3 plan --generation ID --cutoff YYYY-MM-DD`、`mystery-quant swing v3 diagnose --plan PLAN.json --research-run PATH`、`mystery-quant swing v3 prepare --plan PLAN.json` 和 `mystery-quant swing v3 pilot --plan PLAN.json`。计划绑定已有 generation 的观测市场日历；诊断核对规则账户现金及费用，未取得匹配的价格路径证据时标记缺失；prepare 按市场日制作gzip窄月度侧表；pilot 只执行首折拟合、两段校准和账户预算检查，不自动执行后两折。首折真实运行在校准B因入场不足停止，评价段及后两折未执行，详见[首折证据归档](docs/archive/swing-v3-first-fold-insufficient-evidence-20260925.md)与[V3 历史开发合同](docs/archive/mystery_quant_v3_development.md)。
 
 非商用个人 A 股研究平台，使用 Tushare、DuckDB、CSV 和 LightGBM。数据库同步、数据集构建、模型训练与预测，以及独立冻结排序观察已经实现；`short_swing_v1` 的 P0/P1 基础和 P2 独立规则 build/research/predict 入口已实现。后续 Round2 独立模型研究已有固定配方训练和校准记录，均未通过研究门槛；日常 profile 和自动交易仍暂缓。`reso` 研究模块提供显式钉钉通知，但不属于日常自动策略。结果与证据边界见[实验归档](docs/archive/experiment-consolidation-20260924.md)。
@@ -236,6 +242,10 @@ if ($LASTEXITCODE -ne 0) { throw "诊断失败，退出码 $LASTEXITCODE；请�
 
 已实现独立 `research surge-v2 audit`、`build`、`study`、`review --scope study`、`freeze`、`final` 和 `review --scope final`。audit 保存历史逐股质量、精确快照名称、来源内容 SHA-256 与可恢复检查点；build 生成固定 24 列特征、24 组候选、独立事件标签及日期切分；study 编排 24 组规则账户与条件双输出模型，保存排序和建议候选身份。真实阶段逐一手动运行并复核。研究不加入日常 `run`；study 与 final 只读复核均已实现，工程完成不表示真实研究已通过。参数与停止边界见[开发合同](docs/surge-peer-v2-development.md)。
 
+2026-10-05：研究 `surge-v2-20261003-095226-644c0491` 的真实 audit/build/study 已完成，864 个规则账户任务齐全；22 个配方缺证、2 个年度门槛失败，三个机制模型按合同跳过。正式 study 复核已通过，freeze 已发布 no_candidate / insufficient_evidence 停止结果，最终半年尚未运行。完整进度、归因及停止结果见[本轮验收](docs/surge-peer-v2-acceptance-20261005.md)。
+
+2026-10-06：停止后的13组权益证据已完成首轮分级，定点因子复取命令已准备，由用户运行后另行验收。当前收益快照、证据缺口与运行边界见[权益后续诊断](docs/surge-peer-v2-equity-followup-20261006.md)。
+
 全历史审计属于手动长任务。在仓库根目录 PowerShell 执行以下命令，保留输出的研究 ID 和日志路径供复核：
 
 ```powershell
@@ -258,7 +268,7 @@ Write-Host ('execution_status=' + $auditManifest.execution_status + ' coverage_s
 
 产物位于 `outputs/surge_peer_v2/<research_id>/audit/`：contract、manifest、calendar、source_summary、source_hashes、coverage、disclosures 及 months 下 quality/coverage/funnel。`coverage_status=gaps_recorded` 表示缺口仍需复核；`research_verdict=pending` 和 `recommendation_ready=false`，不表示策略通过。来源根哈希仅覆盖消费字段和分区观测，不是活动库全文件哈希。中断半块留在 `.work/`，不会发布为完成结果。
 
-本轮验收只使用 fake/合成数据和临时库；真实全历史输入尚未验收。
+V2-1 开发交付时的离线验收使用 fake/合成数据和临时库；当前真实 audit 已完成，覆盖状态为 `gaps_recorded`，来源与业务复核进度见[本轮验收](docs/surge-peer-v2-acceptance-20261005.md)。离线结果与真实结果分别记录。
 
 audit 完成后先复核 manifest、coverage、disclosures 和来源身份，再手动执行 build。沿用上述研究 ID；如果重新打开 PowerShell，先恢复 `$researchId`、`$runDir` 和 `$logDir`。不要将以下命令自动接在 audit 后面：
 
@@ -360,7 +370,7 @@ if (-not $finalVerification.verification_passed) { throw '最终工程核验失�
 
 最终复核独立保存 manifest、verification、重算 metrics、cost_pairs.csv 和 audit.md。身份损坏停止且不发布；身份有效的业务矛盾保存 verification_passed=false，退出码 1；有效研究拒绝或缺证可通过工程核验，退出码 0。两成本先分别报告，再配对共同交易并保留独有状态；差值不能称为纯手续费贡献。复核无 `--resume`，中断后用新日志从头执行；已有完成目录拒绝覆盖。另开窗口运行 `Get-Content -LiteralPath $reviewFinalLog -Tail 30 -Wait` 监控。历史代理通过仅支持另立未来观察合同，推荐、模型晋级和清理均不自动执行。
 
-V2-2 / V2-3 离线事实见开发合同第 14—15 节，V2-4 / V2-5 / V2-6 见第 16—18 节。真实 audit/build/study/review/freeze/final 的全链尚未完成。本次检查点修复的完整离线检查结果见下方恢复说明。历史全套 pytest 约 559 秒，新增 v2 测试后预计超过 10 分钟，依开发合同第 11.1 节交付手动全套检查。下面的包装器按顺序执行四项标准检查，显示进程输出活动及耗时，Loguru 记录阶段退出码；失败停止后续检查，Ctrl+C 返回 130。日志独占创建，原始命令输出显示在控制台，文件日志只保存阶段状态。
+V2-2 / V2-3 离线交付事实见开发合同第 14—15 节，V2-4 / V2-5 / V2-6 见第 16—18 节；真实运行状态见第 19 节及[本轮验收](docs/surge-peer-v2-acceptance-20261005.md)。final 只适用于存在合法唯一冻结配方的运行，无候选时按合同停止。检查点修复的历史离线检查结果见下方恢复说明，四项标准检查可用以下包装器手动执行。包装器按顺序执行检查，显示进程输出活动及耗时，Loguru 记录阶段退出码；失败停止后续检查，Ctrl+C 返回 130。日志独占创建，原始命令输出显示在控制台，文件日志只保存阶段状态。
 
 ```powershell
 $checkLog = Join-Path 'outputs/surge_peer_v2/checks' ('checks-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.log')
@@ -372,7 +382,7 @@ if ($checkExitCode -ne 0) { throw ('标准检查失败或中断，exit_code=' + 
 
 ### study 检查点修复与恢复（2026-10-04）
 
-本次修复已按顺序通过 Ruff 检查、格式检查、mypy 和完整 pytest：757 passed，耗时 2466.83 秒（约 41 分钟）。验收使用 fake/合成数据及临时输出；恢复 PowerShell 命令仅通过语法校验，真实归档和 study 重启尚未执行。
+2026-10-04 修复交付时已按顺序通过 Ruff 检查、格式检查、mypy 和完整 pytest：757 passed，耗时 2466.83 秒（约 41 分钟）。该次离线验收使用 fake/合成数据及临时输出，恢复 PowerShell 命令当时仅通过语法校验。之后已保留旧工作目录到 diagnostics，并以同一研究 ID 保留 audit/build 后重新开始 study；真实 study 于 2026-10-05 04:22 完成，当前不要对该已完成运行再次执行下面的归档与重启命令。
 
 本次错误 5 发生在每日账户 `account.json` 的原子替换：正式检查点保存到索引 34，临时文件写到 35，但完整账户及模型任务均未登记完成。错误 5 不足以判断当时的占用进程或具体权限原因。修复后 Windows 错误 5、32、33 最多尝试 8 次（总等待 4.5 秒）；持续失败仍停止并保留正式文件与临时原件。日志会区分检查点替换与目录发布，并记录受控输出相对路径和重试次数；CSV 中四个条件字段以可空布尔类型读取，保留缺失值。
 
@@ -411,3 +421,11 @@ if ($studyExitCode -ne 0) { throw ('study 未完成，请保留日志和检查�
 ```
 
 新代码运行后的普通中断，如果源码、父产物和来源身份均未变化，保留当前工作目录，以新日志文件和 `--resume` 继续；不要再次归档。可另开窗口使用 `Get-Content -LiteralPath $studyLog -Tail 30 -Wait` 监控。离线回归测试不代表真实 study 已完成或研究已通过。
+
+### 全量审查后的产物兼容性（2026-10-06）
+
+平台数据集来源指纹修订为 2，纳入最新分区观测及实际消费的上市日期；旧状态在下一次显式构建时需要完整重建。完整 CSV 校验会重算内容指纹，快速校验仍依赖已登记的历史指纹。人工直接修改 raw、却不更新观测记录的情况不属于增量来源校验的保证范围。
+
+短波段标签修订为 2，Round2 标签修订为 3：分批计算保留待入场代码，政策退出后继续观察固定 H2/H3 标签。模型训练语义修订为 3，日期等权保留合同中的半衰期衰减；旧权重身份不兼容。预测与 Round2 选股不能早于模型登记的评价起点；无评价窗口时按训练截止日的次日限制。相关旧标签、权重及下游研究结果须另行重新生成，不能以新源码替旧产物补作验收。
+
+未知 NAV 不再计作已知收益、回撤或现金优势置信区间；开盘成交判断不使用当日最终成交量。受影响的历史回测、复核及研究报告须保留原件，并在获得运行授权后单独重算。本轮只执行离线审查与测试；冻结研究参数、历史停止结论和未冻结的权益草案不变。逐文件审查、反例和检查记录保存在 `outputs/code_review/review-20261006T113744Z/`。

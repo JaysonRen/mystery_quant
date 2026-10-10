@@ -160,7 +160,11 @@ def read_csv_adaptive(
 ) -> pd.DataFrame:
     """Read a CSV through adaptive chunks and combine its bounded result."""
     chunks = list(iter_csv_chunks(path, usecols=usecols, dtype=dtype, config=config))
-    return pd.concat(chunks, ignore_index=True) if chunks else pd.DataFrame()
+    if chunks:
+        return pd.concat(chunks, ignore_index=True)
+    return pd.read_csv(
+        path, nrows=0, usecols=list(usecols) if usecols is not None else None, dtype=dtype
+    )
 
 
 def _windows_available_memory() -> int | None:

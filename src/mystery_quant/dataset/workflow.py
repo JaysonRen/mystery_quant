@@ -177,21 +177,37 @@ class LimitUpDatasetWorkflow:
         start_date: date,
         end_date: date,
     ) -> Mapping[str, str]:
-        return {
-            dataset: mapping_fingerprint(
+        fingerprints: dict[str, str] = {}
+        for dataset in SOURCE_DATASETS:
+            # 日期集合不变的回补也会更正数值，需同时比较最新观测身份。
+            read_observations = getattr(self.repository, "get_partition_observations", None)
+            observations = (
+                read_observations(dataset, start_date, end_date)
+                if callable(read_observations)
+                else pd.DataFrame()
+            )
+            if not observations.empty:
+                observations = observations.reindex(columns=sorted(observations.columns))
+                observations = observations.sort_values("partition_date", kind="mergesort")
+            fingerprints[dataset] = mapping_fingerprint(
                 {
+                    "revision": 2,
                     "dates": [
                         value.isoformat()
                         for value in self.repository.get_partition_dates(
-                            dataset,
-                            start_date=start_date,
-                            end_date=end_date,
+                            dataset, start_date=start_date, end_date=end_date
                         )
-                    ]
+                    ],
+                    "observations": observations.to_json(orient="records", date_format="iso"),
                 }
             )
-            for dataset in SOURCE_DATASETS
-        }
+        basic = self._load_stock_basic().reindex(columns=["ts_code", "list_date"])
+        if not basic.empty:
+            basic = basic.sort_values(["ts_code", "list_date"], kind="mergesort")
+        fingerprints[STOCK_BASIC_DATASET] = mapping_fingerprint(
+            {"listing_dates": basic.to_json(orient="records", date_format="iso")}
+        )
+        return fingerprints
 
     def _load_stock_basic(self) -> pd.DataFrame:
         _, snapshot_date_value = self.repository.get_date_bounds(STOCK_BASIC_DATASET)
@@ -403,11 +419,13 @@ class LimitUpDatasetWorkflow:
             )
             os.replace(candidate.daily, self.paths.daily)
             os.replace(candidate.state, self.paths.state)
-        except Exception as exc:
+        except BaseException as exc:
             if appended or self.paths.history.stat().st_size != old_history_size:
                 _truncate_file(self.paths.history, old_history_size)
             _restore_file(daily_backup, self.paths.daily)
             _restore_file(state_backup, self.paths.state)
+            if not isinstance(exc, Exception):
+                raise
             raise DatasetBuildError("incremental dataset update failed") from exc
         else:
             _remove_directory(build_dir)
@@ -476,13 +494,15 @@ class LimitUpDatasetWorkflow:
             ):
                 os.replace(source, target)
                 installed.append(target)
-        except Exception as exc:
+        except BaseException as exc:
             for target in installed:
                 if target not in backups:
                     with suppress(OSError):
                         target.unlink()
             for target, backup in backups.items():
                 _restore_file(backup, target)
+            if not isinstance(exc, Exception):
+                raise
             raise DatasetBuildError("full dataset installation failed") from exc
 
 

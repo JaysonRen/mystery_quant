@@ -392,14 +392,7 @@ def _decompose_price_path(
             intraday += close_today - open_today
             overnight += open_next - close_today
         else:
-            exit_open = price(openings.get((path[-1], code)), "open_cents")
-            exit_close = price(closings.get((path[-1], code)), "close_cents")
-            if exit_open is None or exit_close is None:
-                missing.append(
-                    {"evidence": str(entry["trade_id"]), "reason": "missing_exit_price_path"}
-                )
-                continue
-            intraday += exit_close - exit_open
+            # 交易在退出日开盘结束；最后一段隔夜已累计，不消费卖出后的收盘。
             entry["intraday_contribution"] = intraday / buy_open
             entry["overnight_contribution"] = overnight / buy_open
             entry["pre_entry_move"] = buy_open / signal_close - 1

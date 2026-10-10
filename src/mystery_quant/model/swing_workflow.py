@@ -6,9 +6,9 @@ import hashlib
 import json
 import os
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -406,6 +406,32 @@ def train_swing_model(
     )
 
 
+def model_available_date(metadata: Mapping[str, object]) -> date:
+    """Return the first signal date after fitting and label-mature calibration.
+
+    Args:
+        metadata: Saved model identity with temporal windows and cutoff.
+
+    Returns:
+        First registered evaluation date, or the day after an explicit cutoff.
+
+    Raises:
+        SwingModelError: Availability evidence is missing or malformed.
+    """
+    windows = metadata.get("windows")
+    evaluation = windows.get("evaluation") if isinstance(windows, dict) else None
+    if isinstance(evaluation, list) and evaluation:
+        try:
+            return min(date.fromisoformat(str(value)) for value in evaluation)
+        except ValueError as exc:
+            raise SwingModelError("model availability dates are invalid") from exc
+    try:
+        cutoff = date.fromisoformat(str(metadata.get("cutoff")))
+    except ValueError as exc:
+        raise SwingModelError("model availability evidence is missing") from exc
+    return cutoff + timedelta(days=1)
+
+
 def predict_swing_model(
     settings: Settings,
     *,
@@ -427,6 +453,8 @@ def predict_swing_model(
         or metadata.get("semantic_hashes") != expected_hashes
     ):
         raise SwingModelError("model run is incompatible with the current round2 generation")
+    if as_of_date < model_available_date(metadata):
+        raise SwingModelError("model is not available at this signal date")
     model = load_swing_pair(model_root)
     calibration = _load_calibration(model_root / "calibration.json")
     features = _read_features(generation / "features.csv", settings)

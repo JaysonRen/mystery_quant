@@ -56,6 +56,7 @@ class AccountMetrics:
 def account_metrics(result: AccountRunResult) -> AccountMetrics:
     """Calculate metrics from the account's complete NAV and event history."""
     snapshots = result.nav_history
+    nav_known = all(snapshot.nav_quality == "current" for snapshot in snapshots)
     start_nav = result.state.initial_cash_cents
     final_snapshot = snapshots[-1] if snapshots else None
     final_nav = final_snapshot.nav_cents if final_snapshot is not None else start_nav
@@ -63,23 +64,35 @@ def account_metrics(result: AccountRunResult) -> AccountMetrics:
     account_destroyed = False
     daily_return_count = 0
     previous_nav = start_nav
+    previous_known = True
     ratios_open = True
     drawdown: float | None = None
     peak_nav = start_nav
     for snapshot in snapshots:
         nav = snapshot.nav_cents
+        if snapshot.nav_quality != "current":
+            previous_known = False
+            previous_nav = nav
+            continue
         if nav <= 0:
             account_destroyed = True
             ratios_open = False
-        elif ratios_open and previous_nav > 0:
+        elif ratios_open and previous_known and previous_nav > 0:
             daily_return_count += 1
         if peak_nav > 0:
             current_drawdown = nav / peak_nav - 1
             drawdown = current_drawdown if drawdown is None else min(drawdown, current_drawdown)
             peak_nav = max(peak_nav, nav)
         previous_nav = nav
+        previous_known = True
 
-    total_return = _ratio(final_nav, start_nav) if final_nav > 0 and not account_destroyed else None
+    total_return = (
+        _ratio(final_nav, start_nav)
+        if nav_known and final_nav > 0 and not account_destroyed
+        else None
+    )
+    if not nav_known:
+        drawdown = None
     cagr = None
     if total_return is not None and snapshots:
         cagr = (final_nav / start_nav) ** (252 / len(snapshots)) - 1

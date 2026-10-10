@@ -112,7 +112,7 @@ def test_round2_hashes_are_separate_and_data_identity_isolated() -> None:
         "d024c2ed7e33b85dd7a5e0313e871b87bb4850522a69b3b71bf8e7b17068a0b3"
     )
     assert swing_round2_contract_hash() == (
-        "8872082ae3548fdcd0f0cac68423dea3cf2049770adc79c8183ea45e123c74fd"
+        "16e7514d1a644d2dcbc41ece5f1491a94aa2d3803d0ff39bdea3bf3528535ac6"
     )
     assert (
         swing_round2_contract_hash()

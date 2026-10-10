@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import io
 import json
 import os
 import time
@@ -400,6 +401,13 @@ def _validate_numeric_values(frame: pd.DataFrame, columns: tuple[str, ...], name
         invalid = values.notna() & numeric.isna()
         if column in _BOOLEAN_LABEL_COLUMNS:
             text_values = values.astype("string").str.lower()
+            invalid_boolean = (
+                values.notna() & ~numeric.isin((0, 1)) & ~text_values.isin(("true", "false"))
+            )
+            if invalid_boolean.any():
+                raise ArtifactValidationError(
+                    f"dataset CSV contains invalid boolean labels: {name}"
+                )
             invalid = invalid & ~text_values.isin(("true", "false"))
         if invalid.any():
             raise ArtifactValidationError(f"dataset CSV contains non-numeric values: {name}")
@@ -536,6 +544,8 @@ def _validate_state(
     if not set(usable_dates).issubset(processed):
         raise ArtifactValidationError("dataset usable dates are outside the processed range")
     _validate_date_statistics(statistics, processed, usable_dates, history_rows)
+    if verify_history_content:
+        _validate_history_fingerprints(history_path, statistics)
 
     artifacts = state.get("artifacts")
     if not isinstance(artifacts, dict):
@@ -558,6 +568,31 @@ def _validate_state(
                 raise ArtifactValidationError("dataset state direct fingerprint mismatch: daily")
         elif verify_history_content and current_size <= 0:
             raise ArtifactValidationError("dataset history file is empty")
+
+
+def _validate_history_fingerprints(path: Path, statistics: Mapping[str, object]) -> None:
+    expected = {
+        name: value.get("content_fingerprint")
+        for name, value in statistics.items()
+        if isinstance(value, dict) and value.get("history_rows", 0) > 0
+    }
+    digests = {name: hashlib.sha256() for name in expected}
+    # 按序列化文本校验，避免浮点解析后的再次输出改变原有内容指纹。
+    with path.open("r", encoding="utf-8", newline="") as stream:
+        reader = csv.reader(stream)
+        next(reader)
+        for row in reader:
+            if not row:
+                continue
+            text = io.StringIO(newline="")
+            csv.writer(text, lineterminator="\n").writerow(row)
+            if row[0] not in digests:
+                raise ArtifactValidationError("dataset history content fingerprint mismatch")
+            digest = digests[row[0]]
+            digest.update(text.getvalue().encode("utf-8"))
+    actual = {name: digest.hexdigest() for name, digest in digests.items()}
+    if actual != expected:
+        raise ArtifactValidationError("dataset history content fingerprint mismatch")
 
 
 def _validate_date_statistics(

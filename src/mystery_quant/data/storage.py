@@ -278,7 +278,8 @@ def transaction(connection: DuckDBConnection) -> Iterator[DuckDBConnection]:
     connection.execute("BEGIN TRANSACTION")
     try:
         yield connection
-    except Exception:
+    except BaseException:
+        # 中断也必须回滚；调用方捕获中断后可能继续使用同一连接。
         with suppress(Exception):
             connection.execute("ROLLBACK")
         raise

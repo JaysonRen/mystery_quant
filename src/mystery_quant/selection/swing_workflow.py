@@ -24,6 +24,7 @@ from mystery_quant.backtest.context import (
     CloseEvent,
     Fill,
     OpenEvent,
+    Order,
 )
 from mystery_quant.backtest.engine import run_account
 from mystery_quant.backtest.metrics import account_metrics
@@ -721,7 +722,7 @@ def run_swing_research(
                 fill_rows.append({"trial_id": trial_id, **fill_record})
             for nav_record in cast(list[dict[str, object]], report["nav"]):
                 nav_rows.append({"trial_id": trial_id, **nav_record})
-            trade_rows.extend(_trade_rows(trial_id, account.fills))
+            trade_rows.extend(_trade_rows(trial_id, account.fills, account.orders))
             trial_rows.append(
                 {
                     "trial_id": trial_id,
@@ -965,8 +966,11 @@ def _candidate_counts(
     return counts
 
 
-def _trade_rows(trial_id: str, fills: Iterable[Fill]) -> list[dict[str, object]]:
+def _trade_rows(
+    trial_id: str, fills: Iterable[Fill], orders: Iterable[Order] = ()
+) -> list[dict[str, object]]:
     open_fills: dict[str, list[Fill]] = defaultdict(list)
+    signal_dates = {order.order_id: order.signal_date for order in orders if order.side == "buy"}
     rows: list[dict[str, object]] = []
     for fill in fills:
         if fill.side == "buy":
@@ -977,7 +981,7 @@ def _trade_rows(trial_id: str, fills: Iterable[Fill]) -> list[dict[str, object]]
             {
                 "trial_id": trial_id,
                 "ts_code": fill.ts_code,
-                "signal_date": entry.execution_date.isoformat() if entry else "",
+                "signal_date": signal_dates.get(entry.order_id) if entry else None,
                 "entry_date": entry.execution_date.isoformat() if entry else "",
                 "exit_date": fill.execution_date.isoformat(),
                 "entry_price_cents": entry.price_cents if entry else "",

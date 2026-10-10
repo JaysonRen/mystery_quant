@@ -830,6 +830,7 @@ def install_binary_cache(cache_dir: Path, staging_dir: Path) -> None:
     backup_dir = Path(tempfile.mkdtemp(prefix=".model-cache-backup-", dir=cache_dir.parent))
     moved: list[str] = []
     installed: list[str] = []
+    backup_can_be_removed = False
     try:
         try:
             for name in names:
@@ -840,7 +841,7 @@ def install_binary_cache(cache_dir: Path, staging_dir: Path) -> None:
             for name in names:
                 os.replace(staging_dir / name, cache_dir / name)
                 installed.append(name)
-        except Exception:
+        except BaseException:
             for name in installed:
                 target = cache_dir / name
                 if target.exists():
@@ -849,9 +850,13 @@ def install_binary_cache(cache_dir: Path, staging_dir: Path) -> None:
                 old = backup_dir / name
                 if old.exists():
                     os.replace(old, cache_dir / name)
+            backup_can_be_removed = True
             raise
+        else:
+            backup_can_be_removed = True
     finally:
-        shutil.rmtree(backup_dir, ignore_errors=True)
+        if backup_can_be_removed:
+            shutil.rmtree(backup_dir, ignore_errors=True)
 
 
 def _replace_cache_directory(source: Path, target: Path) -> None:
@@ -863,7 +868,7 @@ def _replace_cache_directory(source: Path, target: Path) -> None:
     os.replace(target, backup_dir)
     try:
         os.replace(source, target)
-    except Exception:
+    except BaseException:
         if target.exists():
             shutil.rmtree(target, ignore_errors=True)
         os.replace(backup_dir, target)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import os
 import tempfile
 from datetime import UTC, date, datetime
@@ -284,11 +285,18 @@ def _manual_completed_count(rows: list[dict[str, str]], as_of_date: date) -> int
     count = 0
     for row in rows:
         decision_date = _date_or_none(row.get("decision_at"))
+        exit_date = _date_or_none(row.get("actual_sell_time"))
+        try:
+            exit_price = float(row.get("actual_sell_price", ""))
+        except (ValueError, TypeError):
+            continue
         if (
             decision_date is not None
             and decision_date <= as_of_date
-            and bool(row.get("actual_sell_time"))
-            and bool(row.get("actual_sell_price"))
+            and exit_date is not None
+            and decision_date <= exit_date <= as_of_date
+            and math.isfinite(exit_price)
+            and exit_price > 0
         ):
             count += 1
     return count

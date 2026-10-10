@@ -98,6 +98,9 @@ def register_data_workflow_commands(data_app: typer.Typer) -> None:
         except (DataError, ValueError, RawRebuildError) as exc:
             echo_data_failure("rebuild-raw", exc)
             raise typer.Exit(code=1) from exc
+        except KeyboardInterrupt as exc:
+            echo_data_failure("rebuild-raw", exc)
+            raise typer.Exit(code=130) from exc
         finally:
             reporter.close()
         echo_rebuild_result(result)

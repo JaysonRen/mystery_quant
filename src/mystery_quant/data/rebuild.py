@@ -9,7 +9,12 @@ from pathlib import Path
 from typing import cast
 from uuid import uuid4
 
-from mystery_quant.config import Settings, resolve_project_path, settings_with_database
+from mystery_quant.config import (
+    PROJECT_ROOT,
+    Settings,
+    resolve_project_path,
+    settings_with_database,
+)
 from mystery_quant.constants import RAW_DATASETS, STOCK_BASIC_DATASET, SYNC_RUN_DATASET
 from mystery_quant.data.backup import BackupResult, DuckDBBackupService
 from mystery_quant.data.database_files import (
@@ -142,6 +147,12 @@ class RawDatabaseRebuilder:
             raise
         except DataConfigurationError as exc:
             raise RawRebuildError("raw-only database rebuild failed") from exc
+        except KeyboardInterrupt as exc:
+            if temporary_ready and _make_resumable(temporary_path, self.settings.timezone):
+                preserve_temporary = True
+                # 取消仍按原异常传播，同时向 CLI 暴露已校验的恢复原件。
+                exc.__dict__["resume_path"] = temporary_path
+            raise
         except Exception as exc:
             if temporary_ready and _make_resumable(temporary_path, self.settings.timezone):
                 preserve_temporary = True
@@ -156,12 +167,17 @@ class RawDatabaseRebuilder:
     def _create_backup(self) -> BackupResult | None:
         if not self.active_path.is_file():
             return None
+        backup_dir = resolve_project_path(self.settings.backup_dir).resolve()
+        if backup_dir.is_relative_to(PROJECT_ROOT.resolve()):
+            raise RawRebuildError("backup directory must be outside the project")
         service = DuckDBBackupService(
             self.active_path,
-            resolve_project_path(self.settings.backup_dir),
+            backup_dir,
             timezone=self.settings.timezone,
         )
-        return service.create_backup(kind="daily")
+        backup = service.create_backup(kind="daily")
+        service.verify_backup(backup.path)
+        return backup
 
     def _resolve_temporary_path(self, resume_path: Path | None) -> tuple[Path, bool]:
         if resume_path is None:

@@ -359,19 +359,21 @@ def build_surge_labels(
         raise ValueError("forward bar columns are incomplete")
     if any(left >= right for left, right in pairwise(calendar)):
         raise ValueError("calendar must be strictly increasing")
-    if frozen_candidates.duplicated(["signal_date", "ts_code"]).any():
-        raise ValueError("duplicate frozen candidate")
-    if forward_bars.duplicated(["session_date", "ts_code"]).any():
-        raise ValueError("duplicate forward bar")
+    candidates = frozen_candidates.copy()
+    candidates["signal_date"] = pd.to_datetime(candidates["signal_date"]).dt.date
     source = forward_bars.copy()
     source["session_date"] = pd.to_datetime(source["session_date"]).dt.date
+    if candidates.duplicated(["signal_date", "ts_code"]).any():
+        raise ValueError("duplicate frozen candidate")
+    if source.duplicated(["session_date", "ts_code"]).any():
+        raise ValueError("duplicate forward bar")
     bars = {
         (bar.session_date, bar.ts_code): bar
         for bar in (_bar(row) for row in source.itertuples(index=False))
     }
     positions = {day: index for index, day in enumerate(calendar)}
     results: list[dict[str, Any]] = []
-    ordered = frozen_candidates.sort_values(["signal_date", "rank", "ts_code"])
+    ordered = candidates.sort_values(["signal_date", "rank", "ts_code"])
     for row in ordered.itertuples(index=False):
         signal_date = pd.Timestamp(str(row.signal_date)).date()
         if signal_date not in positions:

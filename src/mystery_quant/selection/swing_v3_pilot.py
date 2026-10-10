@@ -43,6 +43,7 @@ from mystery_quant.selection.swing_events import SwingEvents, build_swing_events
 from mystery_quant.selection.swing_v3_workflow import (
     SIDECAR_COLUMNS,
     _daily_groups,
+    _shard_hash,
     process_peak_rss_bytes,
 )
 from mystery_quant.strategies.swing import select_economic_v3
@@ -272,7 +273,11 @@ def _account_evidence(result: AccountRunResult, settings: SwingV3Settings) -> di
     block = evidence.bootstrap_block_sessions
     samples = evidence.bootstrap_samples
     seed = evidence.bootstrap_seed
-    cash_lcb = _block_lower(cash_returns, block, samples, seed, evidence.one_sided_alpha)
+    cash_lcb = (
+        _block_lower(cash_returns, block, samples, seed, evidence.one_sided_alpha)
+        if all(snapshot.nav_quality == "current" for snapshot in result.nav_history)
+        else None
+    )
     rng = np.random.default_rng(seed)
     win_lcb: float | None = None
     if len(daily_entries) >= block:
@@ -374,6 +379,23 @@ def run_v3_pilot(
         or sidecar_manifest.get("status") != "completed"
     ):
         raise ValueError("sidecar is absent or has a mismatched plan identity")
+    months = sidecar_manifest.get("months")
+    if not isinstance(months, list):
+        raise ValueError("sidecar month identity is missing")
+    index = pd.read_csv(sidecar / "month_index.csv", dtype={"month": str})
+    if index[["month", "file"]].to_dict("records") != [
+        {"month": shard["month"], "file": shard["file"]} for shard in months
+    ]:
+        raise ValueError("sidecar month index changed")
+    for shard in months:
+        path = (sidecar / shard["file"]).resolve()
+        if not path.is_relative_to(sidecar.resolve()) or not path.is_file():
+            raise ValueError("sidecar shard path changed")
+        if (
+            path.stat().st_size != shard["bytes"]
+            or _shard_hash(path, progress_callback) != shard["sha256"]
+        ):
+            raise ValueError("sidecar shard changed")
     generation = Path(plan["generation_path"])
     source = json.loads((generation / "state.json").read_text(encoding="utf-8"))
     if source.get("source_snapshot_id") != plan["identity"]["source"]["source_snapshot_id"]:

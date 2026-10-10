@@ -97,12 +97,8 @@ def _replay_one(
         return result
     assert opening is not None and upper is not None and lower is not None
     assert low is not None and high is not None and invalid is not None and stop is not None
-    if pd.isna(entry["vol"]):
-        result["status"] = "unknown_data"
-        return result
     if (
-        float(entry["vol"]) <= 0
-        or opening < low
+        opening < low
         or opening > high
         or opening <= invalid
         or opening >= upper
@@ -138,14 +134,14 @@ def _replay_one(
         if (session, code) in suspend_keys:
             result["status"] = "blocked_exit" if age >= 3 else "unmatured"
             continue
-        if session not in limit_prices.index or opening is None or pd.isna(bar["vol"]):
+        if session not in limit_prices.index or opening is None:
             result["status"] = "unknown_data"
             return result
-        down_limit = _cents(limit_prices.loc[session, "down_limit"])
+        down_limit = _cents(limit_prices["down_limit"].loc[session])
         if down_limit is None:
             result["status"] = "unknown_data"
             return result
-        if float(bar["vol"]) <= 0 or opening <= down_limit:
+        if opening <= down_limit:
             result["status"] = "blocked_exit" if age >= 3 else "unmatured"
             continue
         if opening > stop and age < 3:

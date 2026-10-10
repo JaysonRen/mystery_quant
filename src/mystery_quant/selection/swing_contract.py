@@ -14,9 +14,9 @@ from typing import Final
 SWING_CONTRACT_ID: Final[str] = "short_swing_v1"
 SWING_ROUND2_CONTRACT_ID: Final[str] = "swing_round2_20260921"
 SWING_FEATURE_REVISION: Final[int] = 1
-SWING_LABEL_REVISION: Final[int] = 1
+SWING_LABEL_REVISION: Final[int] = 2
 SWING_ROUND2_FEATURE_REVISION: Final[int] = 2
-SWING_ROUND2_LABEL_REVISION: Final[int] = 2
+SWING_ROUND2_LABEL_REVISION: Final[int] = 3
 SWING_EXECUTION_ID: Final[str] = "next_open_with_impact_v1"
 SWING_ROUND2_EXECUTION_ID: Final[str] = "next_open_with_impact_v2"
 SWING_EXIT_POLICY_ID: Final[str] = "swing_123_v1"
@@ -349,6 +349,7 @@ def swing_semantic_hashes(
     model_payload = {
         "model": payload["model"],
         "label_revision": payload["label_revision"],
+        "training_semantics_revision": 3,
         "calibration_semantics_revision": 2,
     }
     return {

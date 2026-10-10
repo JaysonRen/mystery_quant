@@ -351,13 +351,14 @@ def _echo_model_validation(validation: Mapping[str, object]) -> None:
     )
 
 
-def echo_data_failure(action: str, error: Exception) -> None:
+def echo_data_failure(action: str, error: BaseException) -> None:
     """Print a stable raw error while retaining resumable-path information."""
     message = f"{action} status=failed error_type={type(error).__name__}"
     if isinstance(error, RawRebuildError):
         message += f" detail={error}"
-        if error.resume_path is not None:
-            message += f" resume_path={error.resume_path}"
+    resume_path = getattr(error, "resume_path", None)
+    if isinstance(error, (RawRebuildError, KeyboardInterrupt)) and resume_path is not None:
+        message += f" resume_path={resume_path}"
     typer.echo(message, err=True)
 
 

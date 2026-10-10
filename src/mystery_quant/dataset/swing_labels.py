@@ -267,6 +267,7 @@ class _StreamingPosition:
     actual_status: str = "unknown"
     actual_reason: str = "information_risk"
     fixed: dict[int, tuple[object, str]] = field(default_factory=dict)
+    completed_outcome: _ExitOutcome | None = None
 
 
 class SwingLabelStream:
@@ -340,6 +341,7 @@ class SwingLabelStream:
         signals_by_date = _signals_by_date(signals, set(batch))
         codes = set(signals["ts_code"].astype(str)) if not signals.empty else set()
         codes.update(position.ts_code for position in self._active)
+        codes.update(position.ts_code for waiting in self._waiting.values() for position in waiting)
         source = _EventSource(
             daily,
             stock_limit,
@@ -473,6 +475,8 @@ class SwingLabelStream:
                 self.fees,
                 self.entry_policy,
             )
+        if position.completed_outcome is not None:
+            return self._apply_outcome(position, position.completed_outcome) if age >= 3 else None
         if position.pending:
             event, status, reason = source.opening(self.sessions[session_index], position.ts_code)
             if event is None:
@@ -522,7 +526,7 @@ class SwingLabelStream:
         position: _StreamingPosition,
         session_index: int,
         execution: SellExecution,
-    ) -> dict[str, object]:
+    ) -> dict[str, object] | None:
         position.actual_status = "complete"
         outcome = _ExitOutcome(
             self.sessions[session_index],
@@ -536,9 +540,17 @@ class SwingLabelStream:
             session_index - position.entry_index,
             max(0, session_index - (position.planned_index or session_index)),
         )
-        return self._apply_outcome(position, outcome)
+        position.completed_outcome = outcome
+        # 策略退出后仍须观察独立的 H1/H2/H3 标签，不能把成熟值写成未成熟。
+        return (
+            self._apply_outcome(position, outcome)
+            if session_index - position.entry_index >= 3
+            else None
+        )
 
     def _finish_position(self, position: _StreamingPosition) -> dict[str, object]:
+        if position.completed_outcome is not None:
+            return self._apply_outcome(position, position.completed_outcome)
         if position.entry is None or position.entry_factor is None:
             return _not_entered_record(
                 position.record,

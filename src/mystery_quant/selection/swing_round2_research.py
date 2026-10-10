@@ -41,6 +41,7 @@ from mystery_quant.model.swing_validation import (
     PlattCalibration,
     select_model_candidates,
 )
+from mystery_quant.model.swing_workflow import model_available_date
 from mystery_quant.selection.swing_contract import (
     swing_round2_contract_hash,
     swing_semantic_hashes,
@@ -853,11 +854,16 @@ def _load_model_candidates(
         )
         if any(semantic_hashes.get(key) != value for key, value in expected_hashes.items()):
             continue
+        available = model_available_date(metadata)
+        signal_dates = pd.to_datetime(features["signal_date"], errors="coerce").dt.date
+        usable_features = features.loc[signal_dates.ge(available)].copy()
+        if usable_features.empty:
+            continue
         model_root = metadata_path.parent
         calibration = _read_calibration(model_root / "calibration.json")
         model = load_swing_pair(model_root)
         return select_model_candidates(
-            features,
+            usable_features,
             model,
             calibration,
             probability_min=settings.swing.model.probability_min,

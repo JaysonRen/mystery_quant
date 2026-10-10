@@ -280,8 +280,8 @@ class RawSynchronizer:
         start_date, end_date = ordered_dates[0], ordered_dates[-1]
         run_id, started_at = self._start_run(endpoint.dataset, start_date, end_date)
         totals = _RunTotals()
-        for index, partition_date in enumerate(ordered_dates):
-            offset = _partition_offset(state, partition_date) if index == 0 else 0
+        for partition_date in ordered_dates:
+            offset = _partition_offset(state, partition_date)
             failure = self._process_partition(
                 endpoint,
                 partition_date,
@@ -843,8 +843,12 @@ class RawHistorySynchronizer:
         self.synchronizer.storage.initialize()
         with self.synchronizer.storage.connect(read_only=True) as connection:
             rows = connection.execute(
-                f"SELECT DISTINCT partition_date FROM {DATASET_PARTITION_OBSERVATION_DATASET} "
-                "WHERE dataset = ? AND observation_status IN (?, ?)",
+                "SELECT partition_date FROM ("
+                "SELECT partition_date, observation_status, ROW_NUMBER() OVER ("
+                "PARTITION BY dataset, partition_date "
+                "ORDER BY observed_at DESC NULLS LAST, run_id DESC) AS row_number "
+                f"FROM {DATASET_PARTITION_OBSERVATION_DATASET} WHERE dataset = ?"
+                ") WHERE row_number = 1 AND observation_status IN (?, ?)",
                 [dataset, OBSERVATION_ROWS_OBSERVED, OBSERVATION_EMPTY_CONFIRMED],
             ).fetchall()
         completed_dates = {row[0] for row in rows}

@@ -45,6 +45,13 @@ class FakeRepository:
         next_date = self.dates[-1] + timedelta(days=1)
         self.dates.append(next_date)
         extra = _build_frames([next_date])
+        # 同一股票新增快照时上市日期不变，避免伪造历史身份更正。
+        extra[STOCK_BASIC_DATASET] = (
+            self.frames[STOCK_BASIC_DATASET]
+            .sort_values("snapshot_date")
+            .drop_duplicates("ts_code", keep="last")
+            .assign(snapshot_date=next_date)
+        )
         for dataset, frame in extra.items():
             self.frames[dataset] = pd.concat([self.frames[dataset], frame], ignore_index=True)
 

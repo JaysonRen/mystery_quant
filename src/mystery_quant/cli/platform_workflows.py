@@ -30,7 +30,8 @@ def register_platform_workflow_command(root_app: typer.Typer) -> None:
     ) -> None:
         """Run the currently implemented daily platform stages once."""
         settings = _with_request_interval(get_settings(), request_interval)
-        run_date = datetime.now(ZoneInfo(settings.timezone)).date()
+        current_time = datetime.now(ZoneInfo("Asia/Shanghai"))
+        run_date = current_time.date()
         reporter = TqdmProgressReporter()
         try:
             result = DailyPlatformWorkflow(
@@ -38,7 +39,7 @@ def register_platform_workflow_command(root_app: typer.Typer) -> None:
                 progress_callback=reporter,
                 model_progress_callback=echo_progress,
                 show_progress=True,
-                today=lambda: run_date,
+                now=lambda: current_time,
             ).run(
                 preflight=preflight,
                 preflight_callback=echo_preflight,

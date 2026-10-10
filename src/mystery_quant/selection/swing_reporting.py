@@ -101,7 +101,10 @@ def build_research_evaluation(
     if completed_trade_count == 0 and rule_total_return in (None, 0.0):
         reasons.append("no_completed_trades")
         insufficient = True
-    elif rule_total_return is None or rule_total_return <= 0:
+    elif rule_total_return is None:
+        reasons.append("rule_return_unavailable")
+        insufficient = True
+    elif rule_total_return <= 0:
         reasons.append("rule_not_net_profitable")
         hard_rejection = True
     if observed_sessions < settings.minimum_oof_sessions:
@@ -136,7 +139,10 @@ def build_research_evaluation(
         if stress_trades == 0:
             reasons.append("stress_25bp_insufficient_trades")
             insufficient = True
-        elif stress_return is None or stress_return <= 0:
+        elif stress_return is None:
+            reasons.append("stress_25bp_return_unavailable")
+            insufficient = True
+        elif stress_return <= 0:
             reasons.append("stress_25bp_not_net_profitable")
             hard_rejection = True
 
@@ -285,7 +291,10 @@ def _round2_account_gate(
     total_return = _finite_number(metrics.get("total_return"))
     trades = _integer_metric(metrics, "closed_position_count")
     drawdown = _finite_number(metrics.get("max_drawdown"))
-    if total_return is None or total_return <= 0:
+    if total_return is None:
+        reasons.append(f"{name}_return_unavailable")
+        insufficient = True
+    elif total_return <= 0:
         reasons.append(f"{name}_not_net_profitable")
         hard_rejection = True
     if account.observed_sessions < settings.minimum_oof_sessions:
@@ -320,7 +329,10 @@ def _round2_account_gate(
     if stress is None:
         reasons.append(f"{name}_stress_25bp_unavailable")
         insufficient = True
-    elif stress_return is None or stress_return <= 0:
+    elif stress_return is None:
+        reasons.append(f"{name}_stress_25bp_return_unavailable")
+        insufficient = True
+    elif stress_return <= 0:
         reasons.append(f"{name}_stress_25bp_not_net_profitable")
         hard_rejection = True
     return {
@@ -363,6 +375,9 @@ def _bootstrap_gate(comparison: object) -> float | None:
 
 def _daily_returns(result: AccountRunResult) -> dict[date, float]:
     values: dict[date, float] = {}
+    # 不删除缺口后把不相邻的市场日拼成连续 bootstrap 区块。
+    if any(snapshot.nav_quality != "current" for snapshot in result.nav_history):
+        return values
     previous_nav = result.state.initial_cash_cents
     for snapshot in result.nav_history:
         if previous_nav <= 0 or snapshot.nav_cents <= 0:

@@ -131,17 +131,27 @@ def _account_diagnostics(result: AccountRunResult) -> dict[str, object]:
     returns: list[float] = []
     exposures: list[float] = []
     previous_nav = result.state.initial_cash_cents
+    previous_known = True
     for snapshot in result.nav_history:
-        if previous_nav > 0:
+        current_known = snapshot.nav_quality == "current"
+        if current_known and previous_known and previous_nav > 0:
             returns.append(snapshot.nav_cents / previous_nav - 1.0)
-        if snapshot.nav_cents > 0:
+        if current_known and snapshot.nav_cents > 0:
             exposures.append(snapshot.gross_exposure_cents / snapshot.nav_cents)
         previous_nav = snapshot.nav_cents
+        previous_known = current_known
     years: dict[int, list[int]] = {}
+    unknown_years: set[int] = set()
+    previous_nav = result.state.initial_cash_cents
+    previous_known = True
     for snapshot in result.nav_history:
-        years.setdefault(snapshot.session_date.year, []).append(snapshot.nav_cents)
+        if snapshot.nav_quality != "current" or not previous_known:
+            unknown_years.add(snapshot.session_date.year)
+        years.setdefault(snapshot.session_date.year, [previous_nav]).append(snapshot.nav_cents)
+        previous_nav = snapshot.nav_cents
+        previous_known = snapshot.nav_quality == "current"
     yearly_returns = {
-        str(year): values[-1] / (values[0] if values[0] else 1) - 1.0
+        str(year): values[-1] / values[0] - 1.0 if year not in unknown_years else None
         for year, values in sorted(years.items())
         if values[0] > 0
     }

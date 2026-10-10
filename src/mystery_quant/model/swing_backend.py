@@ -107,8 +107,8 @@ class SwingPairModel:
             "classification_rows": self.classification_rows,
             "return_rows": self.return_rows,
             "training_dates": [value.isoformat() for value in self.training_dates],
-            "date_weight": "2**(-age_sessions/252), per-date mean normalized to 1",
-            "training_semantics_revision": 2,
+            "date_weight": "date total 2**(-age_sessions/half_life), normalized row mean 1",
+            "training_semantics_revision": 3,
         }
 
 
@@ -224,7 +224,9 @@ def fit_swing_pair(
     class_weights = _balanced_date_weights(weights, signal_dates, classification_mask)
     return_weights = _balanced_date_weights(weights, signal_dates, return_mask)
     union_mask = classification_mask | return_mask
-    preprocess = _fit_preprocess(frame.loc[union_mask], weights[union_mask.to_numpy()])
+    preprocess = _fit_preprocess(
+        frame.loc[union_mask], _balanced_date_weights(weights, signal_dates, union_mask)
+    )
     matrix = preprocess.transform(frame)
     validation_matrix = (
         preprocess.transform(validation_frame) if validation_frame is not None else None
@@ -528,12 +530,12 @@ def _balanced_date_weights(
     dates = signal_dates[mask].to_numpy()
     if not len(values):
         return cast(NDArray[Any], values)
-    sums: dict[object, float] = {}
-    for value, key in zip(values, dates, strict=True):
-        sums[key] = sums.get(key, 0.0) + float(value)
-    date_count = len(sums)
+    counts: dict[object, int] = {}
+    for key in dates:
+        counts[key] = counts.get(key, 0) + 1
     for index, key in enumerate(dates):
-        values[index] = values[index] / sums[key] * date_count
+        # 按证券数均分日期权重，不能除以权重和而抵消日期衰减。
+        values[index] /= counts[key]
     return cast(NDArray[Any], values / values.mean())
 
 

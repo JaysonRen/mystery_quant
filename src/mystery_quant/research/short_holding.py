@@ -86,6 +86,12 @@ def evaluate_open_to_close(
         raise ValueError("cost_rate must be finite and in [0, 1)")
     _require_columns(candidates, {"signal_date", "ts_code", "rank"})
     _require_columns(prices, {"trade_date", "ts_code"})
+    if trading_dates is not None and (
+        trading_dates.hasnans
+        or trading_dates.has_duplicates
+        or not trading_dates.is_monotonic_increasing
+    ):
+        raise ValueError("calendar dates must be valid, unique and increasing")
     data = _normalize_keys(
         prices.reindex(columns=["trade_date", "ts_code", "open", "close"]), "trade_date"
     )

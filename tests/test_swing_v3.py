@@ -292,7 +292,8 @@ def test_v3_cash_attribution_uses_orders_and_integer_fees(tmp_path: Path) -> Non
     )
     with (complete / "rule_trade_attribution.csv").open(encoding="utf-8", newline="") as stream:
         decomposition = next(csv.DictReader(stream))
-    assert float(decomposition["intraday_contribution"]) == pytest.approx(0.09)
+    # (10.5-10)+(10.8-10.6)=0.7；11 到 11.2 已是卖出后行情。
+    assert float(decomposition["intraday_contribution"]) == pytest.approx(0.07)
     assert float(decomposition["overnight_contribution"]) == pytest.approx(0.03)
     assert decomposition["attribution_status"] == "complete"
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass
 from datetime import date
@@ -10,6 +12,10 @@ from typing import Any
 from mystery_quant.data.schemas import get_table_schema
 from mystery_quant.factors.surge_v2_quality import SOURCE_FIELDS as SOURCE_FIELDS
 from mystery_quant.selection.surge_v2_spec import RESEARCH_SPECIFICATION
+from mystery_quant.strategies.surge_v2_factor_policy import (
+    PRECISION_FACTOR_POLICY,
+    STRICT_FACTOR_POLICY,
+)
 
 
 class SurgeV2IdentityError(ValueError):
@@ -34,6 +40,7 @@ class SurgeV2Contract:
     cutoff: date = date(2026, 9, 10)
     seed: int = 20261001
     history_prefix_sessions: int = 61
+    execution_profile_json: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize all frozen requirements, including the exact research specification.
@@ -48,7 +55,7 @@ class SurgeV2Contract:
                 schema.key_columns
             ).issubset(fields):
                 raise ValueError("surge v2 source registry mismatch")
-        return {
+        value = {
             "contract_id": self.contract_id,
             "revision": self.revision,
             "engineering_revision": self.engineering_revision,
@@ -84,6 +91,105 @@ class SurgeV2Contract:
             "specification_basis": "V2-0 frozen requirements; status prose records drafting time",
             "parameters": _research_parameters(),
         }
+
+        if self.execution_profile_json is not None:
+            profile = json.loads(self.execution_profile_json)
+            _validate_execution_profile(profile)
+            value["execution_profile"] = profile
+            value["revision"] = "research_contract_precision_v1"
+            value["pollution_disclosure"] = "post_hoc_execution_revision_on_observed_windows"
+        return value
+
+    @property
+    def factor_policy(self) -> str:
+        """Return the policy bound by the frozen audit contract."""
+        return (
+            PRECISION_FACTOR_POLICY
+            if self.execution_profile_json is not None
+            else STRICT_FACTOR_POLICY
+        )
+
+    @property
+    def known_corporate_events(self) -> frozenset[tuple[date, str]] | None:
+        """Return the explicit partial known-event register, or unaudited evidence."""
+        if self.execution_profile_json is None:
+            return None
+        profile = json.loads(self.execution_profile_json)
+        _validate_execution_profile(profile)
+        return frozenset(
+            (date.fromisoformat(row["ex_date"]), row["ts_code"]) for row in profile["known_events"]
+        )
+
+    @classmethod
+    def from_dict(cls, value: dict[str, Any]) -> SurgeV2Contract:
+        """Accept only exact historical or explicit precision contracts."""
+        profile = value.get("execution_profile")
+        result = cls(
+            execution_profile_json=json.dumps(profile, sort_keys=True)
+            if profile is not None
+            else None
+        )
+        if result.to_dict() != value:
+            raise SurgeV2IdentityError("unsupported frozen research contract")
+        return result
+
+
+def _validate_execution_profile(profile: dict[str, Any]) -> None:
+    """Validate exact precision rules and explicit known-event source identities."""
+    rules = {
+        "policy": PRECISION_FACTOR_POLICY,
+        "absolute_tolerance": "0.0005",
+        "relative_tolerance": "0.0005",
+        "rounding": "ROUND_HALF_UP_3dp",
+        "anchor": "fixed_signal_factor",
+        "known_event_precedence": True,
+        "reference_price_required": "adjacent_market_close_equals_pre_close_cents",
+        "event_register_scope": "partial_known_events_assumption_not_absence_proof",
+        "unknown_policy": "retain_unknown_no_settlement",
+        "event_evidence_use": "close_obligation_only_not_open_selection",
+    }
+    if not isinstance(profile, dict) or set(profile) != set(rules) | {
+        "known_events",
+        "event_register_sha256",
+    }:
+        raise SurgeV2IdentityError("precision execution profile fields differ")
+    if any(profile[key] != expected for key, expected in rules.items()):
+        raise SurgeV2IdentityError("precision execution rules differ")
+    rows = profile["known_events"]
+    if not isinstance(rows, list):
+        raise SurgeV2IdentityError("known event register must be a list")
+    identities = []
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {
+            "ts_code",
+            "ex_date",
+            "source",
+            "source_sha256",
+        }:
+            raise SurgeV2IdentityError("known event source fields differ")
+        if (
+            not isinstance(row["ts_code"], str)
+            or re.fullmatch(r"[0-9]{6}\.(SZ|SH)", row["ts_code"]) is None
+        ):
+            raise SurgeV2IdentityError("known event stock identity invalid")
+        day = date.fromisoformat(row["ex_date"])
+        if not date(2016, 1, 4) <= day <= date(2026, 9, 10):
+            raise SurgeV2IdentityError("known event date outside frozen history")
+        if (
+            not isinstance(row["source"], str)
+            or not row["source"].startswith("https://")
+            or not isinstance(row["source_sha256"], str)
+            or re.fullmatch(r"[0-9a-f]{64}", row["source_sha256"]) is None
+        ):
+            raise SurgeV2IdentityError("known event source identity missing")
+        identities.append((row["ex_date"], row["ts_code"]))
+    if identities != sorted(set(identities)):
+        raise SurgeV2IdentityError("known events must be unique and sorted")
+    digest = hashlib.sha256(
+        json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    if profile["event_register_sha256"] != digest:
+        raise SurgeV2IdentityError("known event register identity differs")
 
 
 def _research_parameters() -> dict[str, Any]:

@@ -14,6 +14,7 @@ from loguru import logger
 from mystery_quant.data.lock import SingleWriterLock
 from mystery_quant.data.repository import DataRepository
 from mystery_quant.dataset.artifacts import file_fingerprint
+from mystery_quant.dataset.surge_v2_build import _run_contract
 from mystery_quant.dataset.surge_v2_workflow import _atomic_json, _read_json, _verify_files
 from mystery_quant.model.surge_v2 import fit_surge_v2_models, save_surge_v2_models
 from mystery_quant.research.surge_v2_review import (
@@ -30,7 +31,6 @@ from mystery_quant.research.surge_v2_review import (
     _verified_study,
 )
 from mystery_quant.research.surge_v2_study import _check_source, _emit, _fit_inputs, _read, _records
-from mystery_quant.selection.surge_v2_contract import SurgeV2Contract
 from mystery_quant.selection.surge_v2_rules import surge_v2_recipes
 from mystery_quant.utils.progress import ProgressCallback
 
@@ -141,7 +141,7 @@ def freeze_surge_v2_recipe(
             or any(row["status"] == "insufficient_evidence" for row in selection["rules"])
             else "research_rejected"
         )
-        contract = SurgeV2Contract()
+        contract = _run_contract(run)
         fit_record: dict[str, Any] | None = None
         if selected is not None:
             model = next(

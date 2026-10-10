@@ -19,6 +19,7 @@ from mystery_quant.backtest.surge_v2_account import SurgeV2AccountResult, SurgeV
 from mystery_quant.data.lock import SingleWriterLock
 from mystery_quant.data.repository import DataRepository
 from mystery_quant.dataset.artifacts import file_fingerprint
+from mystery_quant.dataset.surge_v2_build import _run_contract
 from mystery_quant.dataset.surge_v2_events import execution_sessions
 from mystery_quant.dataset.surge_v2_final import FINAL_END, FINAL_START, read_surge_v2_final_month
 from mystery_quant.dataset.surge_v2_workflow import (
@@ -530,6 +531,10 @@ def _inspect_final(
             key = f"accounts/{frozen['recipe_id']}/final/{cost}-{order}"
             block = root / key
             state = _saved_state(block / "account.json")
+            _require(
+                state.factor_policy == _run_contract(run).factor_policy,
+                "final account execution policy differs from audit",
+            )
             saved_labels = _table(block / "labels.csv.gz")
             labels, controls = saved_labels, _table(block / "controls.csv.gz")
             try:
@@ -556,7 +561,12 @@ def _inspect_final(
                 )
                 sessions = {
                     session.session_date: session
-                    for session in execution_sessions([execution], days, codes)
+                    for session in execution_sessions(
+                        [execution],
+                        days,
+                        codes,
+                        known_corporate_events=_run_contract(run).known_corporate_events,
+                    )
                 }
                 _mark_checks(state, sessions)
                 _exit_checks(state, days, sessions, cost, order)

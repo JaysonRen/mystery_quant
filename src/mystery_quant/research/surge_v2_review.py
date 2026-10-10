@@ -30,6 +30,7 @@ from mystery_quant.config import resolve_project_path
 from mystery_quant.data.lock import SingleWriterLock
 from mystery_quant.data.repository import DataRepository
 from mystery_quant.dataset.artifacts import file_fingerprint
+from mystery_quant.dataset.surge_v2_build import _run_contract
 from mystery_quant.dataset.surge_v2_events import execution_sessions
 from mystery_quant.dataset.surge_v2_workflow import (
     _atomic_json,
@@ -176,7 +177,7 @@ def _same_frame(actual: pd.DataFrame, expected: pd.DataFrame, reason: str) -> No
                 "evaluation_end",
             ):
                 frame[column] = pd.to_datetime(frame[column]).dt.strftime("%Y-%m-%d")
-            elif column == "last_factor":
+            elif column in ("last_factor", "factor_anchor"):
                 frame[column] = frame[column].map(
                     lambda value: None if pd.isna(value) else Decimal(str(value))
                 )
@@ -225,7 +226,7 @@ def _verified_study(
 ) -> tuple[dict[str, Any], tuple[date, ...], list[dict[str, Any]]]:
     build, sources = _parents(run, research_id)
     manifest = _read_json(run / "study/manifest.json")
-    contract = SurgeV2Contract()
+    contract = _run_contract(run)
     calendar = repository.get_trading_dates(contract.history_start, contract.research_cutoff)
     saved = tuple(pd.to_datetime(pd.read_csv(run / "audit/calendar.csv").trade_date).dt.date)
     _require(
@@ -261,6 +262,7 @@ def _verified_study(
 
 def _identity(run: Path, manifest: dict[str, Any], code: dict[str, str]) -> dict[str, Any]:
     return {
+        "contract_revision": _run_contract(run).to_dict()["revision"],
         "research_id": manifest["research_id"],
         "contract_sha256": manifest["contract_sha256"],
         "source_root_sha256": manifest["source_root_sha256"],
@@ -508,7 +510,7 @@ def _publish(
         {
             **identity,
             "contract_id": SurgeV2Contract().contract_id,
-            "revision": SurgeV2Contract().revision,
+            "revision": identity.get("contract_revision", SurgeV2Contract().revision),
             "engineering_revision": stage + "_v1",
             "cutoff": "2026-09-10",
             "raw_read_cutoff": "2026-03-10",
@@ -760,6 +762,10 @@ def _inspect_study(
                 else candidates.loc[candidates.recipe_id.eq(recipe)]
             )
             state = SurgeV2AccountState.from_dict(_read_json(root / key / "account.json"))
+            _require(
+                state.factor_policy == _run_contract(run).factor_policy,
+                "account execution policy differs from audit",
+            )
             try:
                 _account_checks(state, days, recipe, segment, cost)
                 for name, frame in SurgeV2AccountResult(state).tables().items():
@@ -775,7 +781,12 @@ def _inspect_study(
                 )
                 sessions = {
                     session.session_date: session
-                    for session in execution_sessions([execution], days, codes)
+                    for session in execution_sessions(
+                        [execution],
+                        days,
+                        codes,
+                        known_corporate_events=_run_contract(run).known_corporate_events,
+                    )
                 }
 
                 def session_at(
@@ -1202,7 +1213,6 @@ def _verify_controls(
                         sell / control["buy_cash_cents"] - 1,
                         "control return differs",
                     )
-            entry_bar = sessions[entry_day].bars.get(code)
             intent = SurgeV2Intent(
                 day,
                 code,
@@ -1211,41 +1221,22 @@ def _verify_controls(
                 control["stop_policy"],
                 stop,
                 target,
-                entry_bar.adj_factor if entry_bar is not None else None,
+                Decimal(str(control["control_adj_factor"]))
+                if control["control_adj_factor"] is not None
+                else None,
+            )
+            policy = str(strategy.get("factor_policy", "strict_factor_v1"))
+            _require(
+                control.get("factor_policy", "strict_factor_v1") == policy,
+                "control factor policy differs",
             )
             trade = {**control, "trade_id": control["event_key"]}
-            state = SurgeV2AccountState("label-only", 0, None, 0, trades=[trade])
+            state = SurgeV2AccountState(
+                "label-only", 0, None, 0, trades=[trade], factor_policy=policy
+            )
             observed = _records(
                 label_surge_v2_account(days, state, (intent,), lambda day, code: sessions[day])
             )[0]
-            # 独立控制沿用 V2-2 标签口径：可卖窗口以 D1 因子为基准，D2 收盘标签独立。
-            original_factor = (
-                Decimal(str(control["control_adj_factor"]))
-                if control["control_adj_factor"] is not None
-                else None
-            )
-            if (
-                entry_bar is None
-                or entry_bar.adj_factor != original_factor
-                or original_factor is None
-            ):
-                observed["entry_day_target_touch"] = None
-                observed["entry_day_target_touch_known_date"] = None
-            d2_index = days.index(day) + 2
-            d2 = days[d2_index] if d2_index < len(days) else None
-            next_bar = sessions[d2].bars.get(code) if d2 is not None else None
-            observed["next_day_close_limit"] = None
-            observed["next_day_close_limit_known_date"] = None
-            if (
-                next_bar is not None
-                and next_bar.has_valid_prices
-                and next_bar.up_limit_cents is not None
-            ):
-                assert next_bar.close_cents is not None
-                observed["next_day_close_limit"] = next_bar.close_cents >= next_bar.up_limit_cents
-                observed["next_day_close_limit_known_date"] = (
-                    d2.isoformat() if d2 is not None else None
-                )
             for name in (
                 "sellable_window_target_touch",
                 "sellable_window_target_touch_known_date",

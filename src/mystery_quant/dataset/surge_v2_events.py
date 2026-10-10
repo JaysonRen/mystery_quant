@@ -123,12 +123,28 @@ def build_surge_v2_execution_rows(
 
 
 def execution_sessions(
-    frames: Iterable[pd.DataFrame], calendar: tuple[date, ...], codes: set[str] | None = None
+    frames: Iterable[pd.DataFrame],
+    calendar: tuple[date, ...],
+    codes: set[str] | None = None,
+    *,
+    known_corporate_events: frozenset[tuple[date, str]] | None = None,
 ) -> Iterator[SurgeV2Session]:
-    """Stream narrow month frames and retain market sessions with no stock rows."""
+    """Stream sidecars; explicit event evidence is separate from opening decisions.
+
+    Args:
+        frames: Sorted execution sidecars, retaining original factors and prices.
+        calendar: Observed market sessions used to verify consecutive close evidence.
+        codes: Optional subset of stocks.
+        known_corporate_events: Explicit event identities; None means no event audit.
+
+    Yields:
+        Separate opening and bar evidence; no close fields enter opening decisions.
+    """
+    ordinal = {day: index for index, day in enumerate(calendar)}
 
     def rows() -> Iterator[dict[str, Any]]:
         previous: tuple[date, str] | None = None
+        prior_closes: dict[str, tuple[date, int | None]] = {}
         for frame in frames:
             if codes is not None:
                 frame = frame.loc[frame.ts_code.isin(codes)]
@@ -138,6 +154,33 @@ def execution_sessions(
                 if previous is not None and key <= previous:
                     raise ValueError("execution sidecars must be unique and sorted")
                 previous = key
+                previous_close = prior_closes.get(key[1])
+                reference = row["pre_close_cents"]
+                row["reference_price_status"] = "unknown"
+                if (
+                    previous_close is not None
+                    and previous_close[0] in ordinal
+                    and key[0] in ordinal
+                    and ordinal[key[0]] == ordinal[previous_close[0]] + 1
+                    and previous_close[1] is not None
+                    and not pd.isna(reference)
+                    and int(reference) > 0
+                ):
+                    row["reference_price_status"] = (
+                        "unchanged" if int(reference) == previous_close[1] else "changed"
+                    )
+                close = row["close_cents"]
+                prior_closes[key[1]] = (
+                    key[0],
+                    None if pd.isna(close) or int(close) <= 0 else int(close),
+                )
+                row["corporate_action_status"] = (
+                    "unknown"
+                    if known_corporate_events is None
+                    else "present"
+                    if key in known_corporate_events
+                    else "clear"
+                )
                 yield cast(dict[str, Any], row)
 
     iterator = rows()
@@ -187,6 +230,8 @@ def execution_sessions(
                 str(row["intraday_execution_status"]),
                 str(row["bar_evidence_as_of"]),
                 str(row["evidence_basis"]),
+                str(row["corporate_action_status"]),
+                str(row["reference_price_status"]),
             )
             current = next(iterator, None)
         yield SurgeV2Session(day, opens, bars)

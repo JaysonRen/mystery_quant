@@ -16,6 +16,7 @@ from mystery_quant.backtest.surge_v2_account import SurgeV2AccountState, run_sur
 from mystery_quant.dataset.surge_v2_events import build_surge_v2_execution_rows, execution_sessions
 from mystery_quant.dataset.surge_v2_labels import replay_surge_v2_event
 from mystery_quant.factors.surge_v2_features import FEATURE_COLUMNS, build_surge_v2_features
+from mystery_quant.research.surge_v2_metrics import label_surge_v2_account
 from mystery_quant.research.surge_v2_statistics import (
     freeze_surge_v2_controls,
     replay_surge_v2_controls,
@@ -306,6 +307,80 @@ def test_corporate_action_retains_buy_and_unknown_cash_and_missing_next_day():
     assert event["quantity"] > 0 and event["net_return"] is None
     pending = replay([], calendar=DAYS[:1])
     assert pending["status"] == "pending" and pending["event_key"]
+
+
+@pytest.mark.parametrize("cost", [10, 25])
+@pytest.mark.parametrize("order", ["stop_first", "target_first"])
+@pytest.mark.parametrize("touch", [False, True])
+@pytest.mark.parametrize("factor_path", ["stable", "entry_change", "later_change", "missing"])
+def test_factor_uncertainty_labels_agree_for_account_event_and_control(
+    cost, order, touch, factor_path
+):
+    factors = {
+        "stable": [Decimal(1)] * 4,
+        "entry_change": [Decimal(2)] * 4,
+        "later_change": [Decimal(1), Decimal(2), Decimal(2), Decimal(2)],
+        "missing": [None, Decimal(1), Decimal(1), Decimal(1)],
+    }[factor_path]
+    sessions = []
+    for day, factor in zip(DAYS[1:5], factors, strict=True):
+        observed = session(day, high=1100 if touch else 1020, factor=factor)
+        observed = replace(
+            observed,
+            bars={CODE: replace(observed.bars[CODE], up_limit_cents=1000)},
+        )
+        sessions.append(observed)
+    by_date = {observed.session_date: observed for observed in sessions}
+    result = run_surge_v2_account(
+        DAYS,
+        (intent(),),
+        sessions,
+        limits=SurgeV2AccountLimits.frozen(),
+        cost_bp=cost,
+        segment_id="synthetic",
+        intraday_order=order,
+    )
+    account = label_surge_v2_account(
+        DAYS, result.state, (intent(),), lambda day, code: by_date[day]
+    ).iloc[0]
+    event = replay(sessions, cost=cost, order=order)
+    trades = pd.DataFrame([*result.state.trades, *result.state.positions.values()])
+    frozen = pd.DataFrame(
+        [
+            dict(
+                signal_date=DAYS[0],
+                recipe_id=intent().recipe_id,
+                strategy_ts_code=CODE,
+                control_ts_code=CODE,
+                board="main",
+                matching_status="matched",
+                control_atr20_ratio=0.01,
+                control_adj_factor=1,
+            )
+        ]
+    )
+    control = replay_surge_v2_controls(
+        DAYS, trades, frozen, lambda code, day: sessions, intraday_order=order
+    ).iloc[0]
+    assert event["entry_status"] == "bought_proxy"
+    assert any(row["side"] == "buy" for row in result.state.fills)
+    for label in ("sellable_window_target_touch", "next_day_close_limit"):
+        if factor_path == "stable":
+            expected = touch if label == "sellable_window_target_touch" else True
+            assert bool(account[label]) is expected
+            assert event[label] is expected
+            assert bool(control[label]) is expected
+            assert account[label + "_known_date"] == event[label + "_known_date"]
+            assert control[label + "_known_date"] == event[label + "_known_date"]
+        else:
+            assert account[label] is None
+            assert event[label] is None
+            assert control[label] is None
+            for record in (account, event, control):
+                assert record[label + "_known_date"] is None
+    if factor_path != "stable":
+        assert event["net_return"] is None
+        assert control["net_return"] is None
 
 
 def test_right_censor_does_not_fabricate_false_or_mature_profit():

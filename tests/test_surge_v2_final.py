@@ -26,7 +26,7 @@ from mystery_quant.research.surge_v2_final_metrics import (
     assess_surge_v2_final_scenario,
     summarize_surge_v2_final,
 )
-from mystery_quant.selection.surge_v2_contract import SurgeV2IdentityError
+from mystery_quant.selection.surge_v2_contract import SurgeV2Contract, SurgeV2IdentityError
 from mystery_quant.selection.surge_v2_rules import SurgeV2Recipe
 from mystery_quant.selection.surge_v2_selection import SEGMENTS
 
@@ -97,6 +97,7 @@ def final_environment(repository, tmp_path, monkeypatch):
     for stage in ("audit", "build", "study", "review/study", "freeze"):
         (run / stage).mkdir(parents=True)
         _atomic_json(run / stage / "manifest.json", {"outputs": {}})
+    _atomic_json(run / "audit/contract.json", SurgeV2Contract().to_dict())
     parent = {"contract_sha256": "contract", "source_root_sha256": "source"}
     frozen = {
         "recipe_id": "h1-a0-b0-s0",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
 from pathlib import Path
 from typing import Annotated, TextIO
@@ -23,7 +24,11 @@ from mystery_quant.research.surge_v2_final_review import review_surge_v2_final
 from mystery_quant.research.surge_v2_freeze import SurgeV2FreezeResult, freeze_surge_v2_recipe
 from mystery_quant.research.surge_v2_review import SurgeV2ReviewResult, review_surge_v2_study
 from mystery_quant.research.surge_v2_study import SurgeV2StudyResult, run_surge_v2_study
-from mystery_quant.selection.surge_v2_contract import SurgeV2IdentityError, validate_research_id
+from mystery_quant.selection.surge_v2_contract import (
+    SurgeV2Contract,
+    SurgeV2IdentityError,
+    validate_research_id,
+)
 
 
 def register_surge_v2_commands(research_app: typer.Typer) -> None:
@@ -42,11 +47,20 @@ def register_surge_v2_commands(research_app: typer.Typer) -> None:
         research_id: Annotated[str, typer.Option("--research-id")],
         cutoff: Annotated[str, typer.Option("--cutoff")],
         log_file: Annotated[Path, typer.Option("--log-file")],
+        execution_contract: Annotated[Path | None, typer.Option("--execution-contract")] = None,
         resume: bool = typer.Option(False, "--resume"),
         progress: bool = typer.Option(True, "--progress/--no-progress"),
     ) -> None:
         """Audit fixed raw inputs; full-history scans are manual research jobs."""
-        _execute("audit", research_id, cutoff, log_file, resume, progress)
+        _execute(
+            "audit",
+            research_id,
+            cutoff,
+            log_file,
+            resume,
+            progress,
+            execution_contract=execution_contract,
+        )
 
     @app.command("build")
     def build_command(
@@ -127,6 +141,7 @@ def _execute(
     resume: bool,
     progress: bool,
     frozen_sha256: str | None = None,
+    execution_contract: Path | None = None,
 ) -> None:
     reporter = WorkflowProgressReporter() if progress else None
     stream: TextIO | None = None
@@ -134,6 +149,15 @@ def _execute(
     attempt_id = uuid4().hex
     try:
         validate_research_id(research_id)
+        contract = None
+        if execution_contract is not None:
+            if stage != "audit":
+                raise SurgeV2IdentityError("execution contract is only accepted at audit")
+            contract = SurgeV2Contract.from_dict(
+                json.loads(resolve_project_path(execution_contract).read_text(encoding="utf-8-sig"))
+            )
+            if contract.factor_policy != "precision_noise_v1":
+                raise SurgeV2IdentityError("explicit execution contract must use precision policy")
         if stage == "final" and (
             frozen_sha256 is None
             or len(frozen_sha256) != 64
@@ -184,6 +208,7 @@ def _execute(
                 repository,
                 research_id,
                 cutoff_date,
+                contract=contract,
                 resume=resume,
                 progress=reporter,
                 project_root=root,

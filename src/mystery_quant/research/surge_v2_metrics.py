@@ -4,11 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import date
+from decimal import Decimal
 from typing import Any
 
 import pandas as pd
 
 from mystery_quant.backtest.surge_v2_account import SurgeV2AccountState
+from mystery_quant.strategies.surge_v2_factor_policy import (
+    PRECISION_FACTOR_POLICY,
+    STRICT_FACTOR_POLICY,
+    factor_window_known,
+)
 from mystery_quant.strategies.surge_v2_policy import SurgeV2Intent, SurgeV2Session
 
 
@@ -29,12 +35,29 @@ def label_surge_v2_account(
         day = date.fromisoformat(trade["signal_date"])
         code = trade["ts_code"]
         intent = frozen[(day, code)]
+        if trade.get("factor_policy", STRICT_FACTOR_POLICY) != state.factor_policy:
+            raise ValueError("account label factor policy differs")
+        if state.factor_policy == PRECISION_FACTOR_POLICY:
+            saved_anchor = trade.get("factor_anchor")
+            actual_anchor = Decimal(str(saved_anchor)) if saved_anchor is not None else None
+            if "factor_anchor" not in trade or actual_anchor != intent.signal_adj_factor:
+                raise ValueError("account label frozen factor anchor differs")
         index = ordinal[day]
         window_days = calendar[index + 1 : index + 5]
         bars = {value: session_at(value, code).bars.get(code) for value in window_days}
         entry = bars.get(window_days[0]) if window_days else None
-        factor = entry.adj_factor if entry is not None else None
-        baseline = factor is not None and factor == intent.signal_adj_factor
+        factor_known = dict(
+            zip(
+                window_days,
+                factor_window_known(
+                    intent.signal_adj_factor,
+                    [bars[day] for day in window_days],
+                    state.factor_policy,
+                ),
+                strict=True,
+            )
+        )
+        baseline = bool(window_days) and factor_known[window_days[0]]
         row = {
             **trade,
             "signal_date": day,
@@ -63,7 +86,7 @@ def label_surge_v2_account(
                 and bar is not None
                 and bar.has_valid_prices
                 and bar.execution_status == "clear"
-                and bar.adj_factor == factor
+                and factor_known[value]
             )
             touch = (
                 bar.high_cents >= trade["target_cents"]
@@ -83,7 +106,7 @@ def label_surge_v2_account(
             baseline
             and next_bar is not None
             and next_bar.has_valid_prices
-            and next_bar.adj_factor == factor
+            and factor_known[window_days[1]]
             and next_bar.up_limit_cents is not None
         ):
             assert next_bar.close_cents is not None

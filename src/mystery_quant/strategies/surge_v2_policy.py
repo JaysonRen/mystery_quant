@@ -56,6 +56,8 @@ class SurgeV2BarEvent:
     execution_status: str = "clear"
     evidence_as_of: str = "daily_close"
     evidence_basis: str = "daily_proxy_assumption"
+    corporate_action_status: str = "unknown"
+    reference_price_status: str = "unknown"
 
     @property
     def has_valid_prices(self) -> bool:

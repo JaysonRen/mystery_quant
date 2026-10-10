@@ -8,6 +8,10 @@ from decimal import Decimal
 from typing import Any
 
 from mystery_quant.backtest.surge_v2_account import run_surge_v2_account
+from mystery_quant.strategies.surge_v2_factor_policy import (
+    STRICT_FACTOR_POLICY,
+    factor_window_known,
+)
 from mystery_quant.strategies.surge_v2_policy import (
     SurgeV2AccountLimits,
     SurgeV2BarEvent,
@@ -25,6 +29,7 @@ def replay_surge_v2_event(
     budget_cents: int = 1000000,
     risk_budget_cents: int | None = None,
     intraday_order: str = "stop_first",
+    factor_policy: str = STRICT_FACTOR_POLICY,
 ) -> dict[str, Any]:
     """Replay an independent event and observe the original D2-D4 window after exit.
 
@@ -36,6 +41,7 @@ def replay_surge_v2_event(
         budget_cents: Independent inclusive buy budget; controls use the strategy budget.
         risk_budget_cents: Optional control's strategy-account planned risk cap.
         intraday_order: Fixed main or sensitivity order; never used for selection.
+        factor_policy: Explicit factor evidence policy, shared with account execution.
 
     Returns:
         Explicit entry/exit states, cash flows, labels and each label's known date.
@@ -66,6 +72,10 @@ def replay_surge_v2_event(
         "intraday_order": intraday_order,
         "fee_basis": "fixed_research_assumption",
         "evidence_basis": "daily_proxy_assumption",
+        "factor_policy": factor_policy,
+        "factor_anchor": str(intent.signal_adj_factor)
+        if intent.signal_adj_factor is not None
+        else None,
         "entry_day_target_touch": None,
         "entry_day_target_touch_known_date": None,
         "sellable_window_target_touch": None,
@@ -119,6 +129,7 @@ def replay_surge_v2_event(
         intraday_order=intraday_order,
         checkpoint=capture,
         entry_risk_budget_cents=risk_budget_cents,
+        factor_policy=factor_policy,
     )
     orders = [order for order in result.state.orders if order["side"] == "buy"]
     if not orders:
@@ -156,6 +167,7 @@ def replay_surge_v2_event(
                 "exit_reason",
                 "intraday_order_ambiguous",
                 "status",
+                "factor_evidence_status",
             )
         }
     )
@@ -171,25 +183,32 @@ def replay_surge_v2_event(
         base["target_before_stop_proxy_known_date"] = actual_exit
     target = position["target_cents"]
     entry_bar = window.get(d1)
-    if (
-        entry_bar is not None
-        and entry_bar.has_valid_prices
-        and entry_bar.adj_factor == intent.signal_adj_factor
-        and intent.signal_adj_factor is not None
-    ):
+    observation_days = calendar[index + 1 : index + 5]
+    factor_known = dict(
+        zip(
+            observation_days,
+            factor_window_known(
+                intent.signal_adj_factor,
+                [window.get(day) for day in observation_days],
+                factor_policy,
+            ),
+            strict=True,
+        )
+    )
+    baseline = factor_known.get(d1, False)
+    if baseline and entry_bar is not None and entry_bar.has_valid_prices:
         assert entry_bar.high_cents is not None
         base["entry_day_target_touch"] = entry_bar.high_cents >= target
         base["entry_day_target_touch_known_date"] = d1
-    entry_factor = entry_bar.adj_factor if entry_bar is not None else None
     observations = []
     for day in calendar[index + 2 : index + 5]:
         bar = window.get(day)
         known = (
-            bar is not None
+            baseline
+            and bar is not None
             and bar.has_valid_prices
             and bar.execution_status == "clear"
-            and entry_factor is not None
-            and bar.adj_factor == entry_factor
+            and factor_known.get(day, False)
         )
         observations.append(
             (
@@ -208,7 +227,14 @@ def replay_surge_v2_event(
         base["sellable_window_target_touch_known_date"] = d4
     d2 = calendar[index + 2] if index + 2 < len(calendar) else None
     next_bar = window.get(d2) if d2 is not None else None
-    if next_bar is not None and next_bar.has_valid_prices and next_bar.up_limit_cents is not None:
+    if (
+        baseline
+        and next_bar is not None
+        and next_bar.has_valid_prices
+        and d2 is not None
+        and factor_known.get(d2, False)
+        and next_bar.up_limit_cents is not None
+    ):
         assert next_bar.close_cents is not None
         base["next_day_close_limit"] = next_bar.close_cents >= next_bar.up_limit_cents
         base["next_day_close_limit_known_date"] = d2

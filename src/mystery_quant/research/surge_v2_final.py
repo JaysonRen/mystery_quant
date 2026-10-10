@@ -16,7 +16,7 @@ from loguru import logger
 from mystery_quant.data.lock import SingleWriterLock
 from mystery_quant.data.repository import DataRepository
 from mystery_quant.dataset.artifacts import file_fingerprint
-from mystery_quant.dataset.surge_v2_build import _verify_parent
+from mystery_quant.dataset.surge_v2_build import _run_contract, _verify_parent
 from mystery_quant.dataset.surge_v2_final import (
     FINAL_END,
     FINAL_START,
@@ -57,7 +57,6 @@ from mystery_quant.research.surge_v2_study import (
     _records,
     _save_checkpoint,
 )
-from mystery_quant.selection.surge_v2_contract import SurgeV2Contract
 from mystery_quant.selection.surge_v2_rules import SurgeV2Recipe, surge_v2_recipes
 from mystery_quant.utils.progress import ProgressCallback
 
@@ -129,7 +128,7 @@ def _verified_freeze(
         and frozen["parents"].get("review_manifest_sha256") == review_hash,
         "freeze review identity differs",
     )
-    _same(frozen["contract"], SurgeV2Contract().to_dict(), "frozen contract differs")
+    _same(frozen["contract"], _run_contract(run).to_dict(), "frozen contract differs")
     _same(frozen["selection"], selection, "frozen selection differs")
     _require(
         frozen["recipe_id"] == selection["proposed_candidate"]["recipe_id"]
@@ -177,7 +176,7 @@ def _verified_freeze(
             frozen["recipe_id"] == recipe.recipe_id and not frozen["model_outputs"],
             "frozen rule has model weights or different identity",
         )
-    calendar = repository.get_trading_dates(SurgeV2Contract().history_start, FINAL_END)
+    calendar = repository.get_trading_dates(_run_contract(run).history_start, FINAL_END)
     saved = tuple(pd.to_datetime(pd.read_csv(run / "audit/calendar.csv").trade_date).dt.date)
     _require(
         calendar == saved and tuple(sorted(set(calendar))) == calendar,
@@ -398,6 +397,7 @@ def _final(
                 cost,
                 order,
                 progress,
+                _run_contract(run),
             )
             _save_checkpoint(work / "checkpoint.json", checkpoint)
         block = work / "blocks" / key

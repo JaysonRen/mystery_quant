@@ -12,6 +12,12 @@ from typing import Any
 
 import pandas as pd
 
+from mystery_quant.strategies.surge_v2_factor_policy import (
+    PRECISION_FACTOR_POLICY,
+    STRICT_FACTOR_POLICY,
+    assess_factor_evidence,
+    validate_factor_policy,
+)
 from mystery_quant.strategies.surge_v2_policy import (
     SurgeV2AccountLimits,
     SurgeV2BarEvent,
@@ -47,6 +53,7 @@ class SurgeV2AccountState:
     daily_nav: list[dict[str, Any]] = field(default_factory=list)
     trades: list[dict[str, Any]] = field(default_factory=list)
     corporate_obligations: list[dict[str, Any]] = field(default_factory=list)
+    factor_policy: str = STRICT_FACTOR_POLICY
 
     def to_dict(self) -> dict[str, Any]:
         """Return a deep checkpoint copy including all cash and pending obligations."""
@@ -66,6 +73,12 @@ class SurgeV2AccountState:
         if value.get("state_sha256") != checksum:
             raise ValueError("checkpoint state content identity differs")
         result = cls(**payload)
+        validate_factor_policy(result.factor_policy)
+        for row in [*result.positions.values(), *result.trades, *result.position_history]:
+            if row.get("factor_policy", STRICT_FACTOR_POLICY) != result.factor_policy:
+                raise ValueError("checkpoint trade factor policy differs")
+            if result.factor_policy == PRECISION_FACTOR_POLICY and "factor_anchor" not in row:
+                raise ValueError("checkpoint precision factor anchor missing")
         if result.cash_cents < 0 or result.next_calendar_index < 0:
             raise ValueError("invalid account checkpoint cash or calendar index")
         # 流水守恒校验不依赖 checkpoint 自称的余额。
@@ -109,6 +122,7 @@ def _identity(
     cost_bp: int,
     segment_id: str,
     intraday_order: str,
+    factor_policy: str,
 ) -> str:
     value = {
         "calendar": calendar,
@@ -117,6 +131,7 @@ def _identity(
         "cost_bp": cost_bp,
         "segment_id": segment_id,
         "intraday_order": intraday_order,
+        "factor_policy": factor_policy,
     }
     return hashlib.sha256(
         json.dumps(value, default=str, sort_keys=True, allow_nan=False).encode("utf-8")
@@ -173,10 +188,14 @@ def _bar_exit(
 
 
 def _factor_unknown(position: dict[str, Any], bar: SurgeV2BarEvent | None) -> bool:
-    if bar is None or bar.adj_factor is None or not bar.adj_factor.is_finite():
-        return True
-    previous = position["last_factor"]
-    return previous is None or Decimal(previous) != bar.adj_factor
+    policy = str(position.get("factor_policy", STRICT_FACTOR_POLICY))
+    value = (
+        position.get("factor_anchor")
+        if policy == PRECISION_FACTOR_POLICY
+        else position["last_factor"]
+    )
+    anchor = Decimal(str(value)) if value is not None else None
+    return assess_factor_evidence(anchor, bar, policy) == "unknown"
 
 
 def _record_cash(
@@ -270,6 +289,7 @@ def run_surge_v2_account(
     progress: ProgressCallback | None = None,
     checkpoint: Callable[[dict[str, Any]], None] | None = None,
     entry_risk_budget_cents: int | None = None,
+    factor_policy: str = STRICT_FACTOR_POLICY,
 ) -> SurgeV2AccountResult:
     """Replay opening decisions then bars, preserving unresolved positions and cash.
 
@@ -285,10 +305,12 @@ def run_surge_v2_account(
         progress: Optional daily completion callback.
         checkpoint: Optional callable receiving complete state after each session.
         entry_risk_budget_cents: Exact risk cap for independent matched control events.
+        factor_policy: Explicit execution policy; strict is the historical default.
 
     Returns:
         All orders, fills and cash records, with unresolved terminal positions retained.
     """
+    validate_factor_policy(factor_policy)
     if cost_bp not in (10, 25) or intraday_order not in ("stop_first", "target_first"):
         raise ValueError("invalid frozen account scenario")
     if tuple(sorted(set(calendar))) != calendar:
@@ -302,6 +324,7 @@ def run_surge_v2_account(
         cost_bp,
         segment_id,
         intraday_order + str(entry_risk_budget_cents),
+        factor_policy,
     )
     if state is None:
         state = SurgeV2AccountState(
@@ -309,8 +332,9 @@ def run_surge_v2_account(
             limits.initial_cash_cents,
             limits.initial_cash_cents,
             limits.initial_cash_cents,
+            factor_policy=factor_policy,
         )
-    elif state.identity != identity:
+    elif state.identity != identity or state.factor_policy != factor_policy:
         raise ValueError("account checkpoint identity differs")
     index = {day: i for i, day in enumerate(calendar)}
     queues: dict[date, list[SurgeV2Intent]] = {}
@@ -466,6 +490,11 @@ def run_surge_v2_account(
                 "last_factor": str(intent.signal_adj_factor)
                 if intent.signal_adj_factor is not None
                 else None,
+                "factor_policy": factor_policy,
+                "factor_anchor": str(intent.signal_adj_factor)
+                if intent.signal_adj_factor is not None
+                else None,
+                "factor_evidence_status": "unchanged",
                 "last_mark_cents": entry,
                 "mark_quality": "unknown",
                 "pending_exit": False,
@@ -479,6 +508,14 @@ def run_surge_v2_account(
             position = state.positions[code]
             bar = session.bars.get(code)
             age = index[day] - position["signal_index"]
+            anchor = (
+                position["factor_anchor"]
+                if factor_policy == PRECISION_FACTOR_POLICY
+                else position["last_factor"]
+            )
+            position["factor_evidence_status"] = assess_factor_evidence(
+                Decimal(anchor) if anchor is not None else None, bar, factor_policy
+            )
             if _factor_unknown(position, bar):
                 position["corporate_action_unknown"] = True
                 position["status"] = "corporate_action_unknown"
@@ -519,6 +556,16 @@ def run_surge_v2_account(
             )
         # 开盘卖出后盘后发现权益变化：保留成交事实，但现金权益与收益不能称为已解决。
         for sold in sold_today:
+            anchor = (
+                sold["factor_anchor"]
+                if factor_policy == PRECISION_FACTOR_POLICY
+                else sold["last_factor"]
+            )
+            sold["factor_evidence_status"] = assess_factor_evidence(
+                Decimal(anchor) if anchor is not None else None,
+                session.bars.get(sold["ts_code"]),
+                factor_policy,
+            )
             if _factor_unknown(sold, session.bars.get(sold["ts_code"])):
                 sold["corporate_action_unknown"] = True
                 sold["status"], sold["net_return"] = "corporate_action_unknown", None

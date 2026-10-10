@@ -13,6 +13,10 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from mystery_quant.dataset.surge_v2_labels import replay_surge_v2_event
+from mystery_quant.strategies.surge_v2_factor_policy import (
+    STRICT_FACTOR_POLICY,
+    validate_factor_policy,
+)
 from mystery_quant.strategies.surge_v2_policy import SurgeV2Intent, SurgeV2Session
 
 
@@ -117,6 +121,14 @@ def replay_surge_v2_controls(
     intraday_order: str = "stop_first",
 ) -> pd.DataFrame:
     """Replay controls independently only for strategy trades that actually bought."""
+    policies = {
+        str(trade.get("factor_policy", STRICT_FACTOR_POLICY))
+        for trade in strategy_trades.to_dict(orient="records")
+    }
+    for policy in policies:
+        validate_factor_policy(policy)
+    if len(policies) > 1:
+        raise ValueError("control strategy factor policies differ")
     frozen = frozen.copy()
     frozen["signal_date"] = pd.to_datetime(frozen.signal_date).dt.date
     rows = []
@@ -169,6 +181,7 @@ def replay_surge_v2_controls(
                 budget_cents=int(trade["buy_budget_cents"]),
                 risk_budget_cents=int(trade["risk_budget_cents"]),
                 intraday_order=intraday_order,
+                factor_policy=str(trade.get("factor_policy", STRICT_FACTOR_POLICY)),
             )
             rows.append(
                 {

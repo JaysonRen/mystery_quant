@@ -110,6 +110,8 @@ def _code_identity() -> dict[str, str]:
     root = Path(__file__).resolve().parents[1]
     names = (
         "selection/surge_v2_contract.py",
+        "strategies/surge_v2_factor_policy.py",
+        "strategies/surge_v2_policy.py",
         "selection/surge_v2_spec.py",
         "dataset/surge_v2_workflow.py",
         "dataset/surge_v2_quality.py",
@@ -265,6 +267,7 @@ def audit_surge_v2_inputs(
     progress: ProgressCallback | None = None,
     project_root: Path | None = None,
     attempt_id: str | None = None,
+    contract: SurgeV2Contract | None = None,
 ) -> SurgeV2AuditResult:
     """Audit fixed historical inputs and publish a content-identified report.
 
@@ -276,6 +279,7 @@ def audit_surge_v2_inputs(
         progress: Optional UI-independent callback.
         project_root: Project directory; temporary project directory in offline tests.
         attempt_id: Optional caller's log attempt identity.
+        contract: Explicit frozen contract; defaults to the historical strict policy.
 
     Returns:
         Completed engineering audit with separate coverage status.
@@ -285,7 +289,8 @@ def audit_surge_v2_inputs(
         ValueError: Raw keys or registered schemas are invalid.
     """
     validate_research_id(research_id)
-    contract = SurgeV2Contract()
+    contract = contract or SurgeV2Contract()
+    contract.to_dict()
     if cutoff != contract.cutoff:
         raise SurgeV2IdentityError("cutoff differs from the frozen contract")
     root = (project_root or resolve_project_path(Path("."))).resolve()

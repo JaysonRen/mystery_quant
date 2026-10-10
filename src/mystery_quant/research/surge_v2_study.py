@@ -20,7 +20,7 @@ from mystery_quant.config import resolve_project_path
 from mystery_quant.data.lock import SingleWriterLock
 from mystery_quant.data.repository import DataRepository
 from mystery_quant.dataset.artifacts import file_fingerprint, replace_with_sharing_retry
-from mystery_quant.dataset.surge_v2_build import _check_sources, _csv, _verify_parent
+from mystery_quant.dataset.surge_v2_build import _check_sources, _csv, _run_contract, _verify_parent
 from mystery_quant.dataset.surge_v2_events import execution_sessions
 from mystery_quant.dataset.surge_v2_workflow import (
     _atomic_json,
@@ -96,6 +96,7 @@ def _code_hashes() -> dict[str, str]:
         "selection/surge_v2_selection.py",
         "selection/surge_v2_rules.py",
         "selection/surge_v2_contract.py",
+        "strategies/surge_v2_factor_policy.py",
         "selection/surge_v2_spec.py",
         "backtest/surge_v2_account.py",
         "strategies/surge_v2_policy.py",
@@ -283,7 +284,9 @@ def _account_task(
     cost: int,
     order: str,
     progress: ProgressCallback | None,
+    contract: SurgeV2Contract | None = None,
 ) -> dict[str, Any]:
+    contract = contract or SurgeV2Contract()
     intents = _intents(queue, features)
     top = queue.loc[queue.is_top5.eq(True)].copy()
     _emit(progress, key + "-matching", 0, 1)
@@ -292,7 +295,9 @@ def _account_task(
     codes = {intent.ts_code for intent in intents} | set(frozen.control_ts_code.dropna())
     sessions = {
         session.session_date: session
-        for session in execution_sessions([execution], calendar, codes)
+        for session in execution_sessions(
+            [execution], calendar, codes, known_corporate_events=contract.known_corporate_events
+        )
     }
 
     def session_at(day: date, code: str) -> SurgeV2Session:
@@ -332,6 +337,7 @@ def _account_task(
         state=state,
         checkpoint=checkpoint,
         progress=progress,
+        factor_policy=contract.factor_policy,
     )
     labels = label_surge_v2_account(calendar, result.state, intents, session_at)
     control_state: dict[str, Any] = {"identity_sha256": identity, "completed": 0, "records": []}
@@ -469,7 +475,7 @@ def _study(
     if destination.exists() or work.exists() != resume:
         raise SurgeV2IdentityError("study completion or resume mode conflicts")
     parent, sources = _parents(run, research_id)
-    contract = SurgeV2Contract()
+    contract = _run_contract(run)
     calendar = repository.get_trading_dates(contract.history_start, contract.research_cutoff)
     saved_calendar = tuple(
         pd.to_datetime(pd.read_csv(run / "audit/calendar.csv").trade_date).dt.date
@@ -592,6 +598,7 @@ def _study(
                 cost,
                 order,
                 progress,
+                contract,
             )
             _save_checkpoint(work / "checkpoint.json", checkpoint)
             logger.info(

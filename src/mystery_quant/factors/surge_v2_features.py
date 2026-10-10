@@ -261,6 +261,7 @@ def build_surge_v2_features(
         .any(axis=1)
     )
     frame.loc[missing_core, "feature_status"] = "unknown"
+    frame.loc[missing_core, "rule_eligible"] = False
     frame.loc[missing_core, "reason"] += ";core_feature_unknown"
     frame["reason"] = frame.reason.str.strip(";")
     quality = q.drop(columns=["reason", "feature_status"]).merge(

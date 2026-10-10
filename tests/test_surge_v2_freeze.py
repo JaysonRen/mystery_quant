@@ -28,7 +28,7 @@ from mystery_quant.research import surge_v2_freeze as freeze
 from mystery_quant.research import surge_v2_review as review
 from mystery_quant.research import surge_v2_study as study
 from mystery_quant.research.surge_v2_statistics import replay_surge_v2_controls
-from mystery_quant.selection.surge_v2_contract import SurgeV2IdentityError
+from mystery_quant.selection.surge_v2_contract import SurgeV2Contract, SurgeV2IdentityError
 from mystery_quant.selection.surge_v2_selection import assess_surge_v2_strategy
 from mystery_quant.strategies.surge_v2_policy import SurgeV2AccountLimits
 
@@ -209,6 +209,7 @@ def freeze_shell(tmp_path, monkeypatch, fit_inputs):
     for stage in ("audit", "build", "study", "review/study"):
         (run / stage).mkdir(parents=True)
         _atomic_json(run / stage / "manifest.json", {"synthetic": stage, "outputs": {}})
+    _atomic_json(run / "audit/contract.json", SurgeV2Contract().to_dict())
     manifest = {
         "research_id": "test",
         "contract_sha256": "contract",

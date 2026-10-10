@@ -81,6 +81,7 @@ def _code_hashes() -> dict[str, str]:
         "factors/surge_v2_features.py",
         "factors/surge_v2_quality.py",
         "selection/surge_v2_contract.py",
+        "strategies/surge_v2_factor_policy.py",
         "selection/surge_v2_spec.py",
         "selection/surge_v2_rules.py",
         "strategies/surge_v2_policy.py",
@@ -124,8 +125,7 @@ def _verify_parent(run: Path, research_id: str) -> tuple[dict[str, Any], list[di
     _verify_files(audit, manifest["outputs"])
     if str(file_fingerprint(audit / "contract.json")["sha256"]) != manifest["contract_sha256"]:
         raise SurgeV2IdentityError("audit contract file identity differs")
-    if _read_json(audit / "contract.json") != SurgeV2Contract().to_dict():
-        raise SurgeV2IdentityError("audit contract is incompatible with build")
+    SurgeV2Contract.from_dict(_read_json(audit / "contract.json"))
     hashes = pd.read_csv(audit / "source_hashes.csv", dtype={"dataset": str, "month": str})
     rows = cast(list[dict[str, Any]], hashes.to_dict(orient="records"))
     for row in rows:
@@ -133,6 +133,11 @@ def _verify_parent(run: Path, research_id: str) -> tuple[dict[str, Any], list[di
     if _digest(rows) != manifest["source_root_sha256"]:
         raise SurgeV2IdentityError("audit source root differs from consumed block list")
     return manifest, rows
+
+
+def _run_contract(run: Path) -> SurgeV2Contract:
+    """Load the exact audit contract after callers verify its registered identity."""
+    return SurgeV2Contract.from_dict(_read_json(run / "audit/contract.json"))
 
 
 def _check_sources(hashes: list[dict[str, Any]], audited: list[dict[str, Any]], end: date) -> None:
@@ -235,7 +240,7 @@ def _build(
     if destination.exists() or work.exists() != resume:
         raise SurgeV2IdentityError("build destination already completed or resume mode conflicts")
     parent, audited = _verify_parent(run, research_id)
-    contract = SurgeV2Contract()
+    contract = _run_contract(run)
     calendar = repository.get_trading_dates(contract.history_start, contract.research_cutoff)
     audit_calendar = pd.read_csv(run / "audit/calendar.csv")
     saved_calendar = tuple(pd.to_datetime(audit_calendar.trade_date).dt.date)
@@ -364,7 +369,12 @@ def _build(
         shared_sessions = (
             dict(
                 (session.session_date, session)
-                for session in execution_sessions(frames(), month_days, set(candidates.ts_code))
+                for session in execution_sessions(
+                    frames(),
+                    month_days,
+                    set(candidates.ts_code),
+                    known_corporate_events=contract.known_corporate_events,
+                )
             )
             if not candidates.empty
             else {}
@@ -406,6 +416,7 @@ def _build(
                     intent,
                     sessions,
                     cost_bp=cost_bp,
+                    factor_policy=contract.factor_policy,
                 )
                 event.update(
                     contract_id=contract.contract_id,

@@ -1,6 +1,6 @@
 # Raw-only 数据层验收规范
 
-本文定义现有 raw-only 数据层的回归和人工操作验收，不表示当前活动库尚未建立，也不要求因文档更新重新回补。schema 以 `data.schemas.TableSchema` 为注册来源，工作流见 [架构](architecture.md)。本次文档任务未打开活动 DuckDB 或调用供应商，不追加当前 readiness、行数或真实回补通过结论。
+本文定义现有 raw-only 数据层的回归和人工操作验收，不表示当前活动库尚未建立，也不要求因文档更新重新回补。schema 以 `data.schemas.TableSchema` 为注册来源，工作流见 [架构](../architecture.md)。本次文档任务未打开活动 DuckDB 或调用供应商，不追加当前 readiness、行数或真实回补通过结论。
 
 ## 1. 目标范围
 

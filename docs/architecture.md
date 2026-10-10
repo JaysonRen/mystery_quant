@@ -2,6 +2,8 @@
 
 本文只描述现有边界，不把历史实验计划写成新需求。具体使用方式见 [README](../README.md)，代码规则见 [编码规范](coding-standard.md)，实验状态见 [知识索引](archive/README.md)。
 
+平台、指南和研究文档按主题组织，完整入口见 [文档导航](README.md)。
+
 ## 数据与依赖
 
 ```text
@@ -32,9 +34,9 @@ Tushare -> data.fetcher/provider_client -> data.raw_sync/pagination -> DuckDB ra
 ## 入口与产物
 
 - `mystery-quant run` 是一次性日常入口，由 `platform_workflow.DailyPlatformWorkflow` 顺序编排数据库同步、CSV 数据集和模型训练或预测。`config/settings.yaml` 中 `platform_modules` 可独立关闭阶段；上游失败停止下游，自动运行不做模型优化、研究、交易或组合回测。
-- `data`、`dataset`、`model` 提供独立操作命令。正式数据集和模型的固定技术合同见 [平台数据集与模型合同](platform-dataset-model-development-plan.md)，已发生的训练与观察证据见 [模型验收](model-correctness-observation-acceptance.md)。
+- `data`、`dataset`、`model` 提供独立操作命令。正式数据集和模型的固定技术合同见 [平台数据集与模型合同](platform/platform-dataset-model-development-plan.md)，已发生的训练与观察证据见 [模型验收](platform/model-correctness-observation-acceptance.md)。
 - `research short-holding*` 是独立 CSV 事件研究；`swing` 的 P2/Round2 和 `swing v3` 是独立历史研究入口；`reso` 是另一组研究命令。它们不会自动加入 `run`。旧实验的合同与拒绝结果在 [归档](archive/README.md)，不能用历史 CLI 存在推断策略已通过。
-- `research surge-v2 audit/build/study/review/freeze/final` 是独立 V2-1 至 V2-6 入口：selection 冻结合同、24 组配方、资格与排序，factors 负责月度质量与 T 基准复权特征；dataset 经 repository 读数，审计全历史身份后按研究截止生成特征、候选、独立标签及日期切分。strategies 的 v2 开盘/日线类型保持时点隔离，backtest 提供显式限制、隔夜现金预算和完整状态恢复的纯账户执行器；research 提供匹配池、控制重放、固定五买入日期块统计及研究编排，账户标签按实际成交门槛生成。model 只消费派生表，提供固定双输出 LightGBM、日期等权和校准，不访问 raw。study 先运行全部规则的八年度/补充段 × 两成本 × 两触价顺序；只有合格机制规则触发模型，选择仅为待冻结建议。CLI 仅装配日志、进度和工作流。检查点及原子发布只写 `outputs/surge_peer_v2/<research_id>/`；各阶段分别记录自身代码身份，build/study/review study/freeze 校验历史父链和研究前缀来源，不消费 03-10 后 raw，也不以新增阶段代码要求重做历史父阶段。完整任务块和双权重校验后才能恢复跳过；中断 fit 从第一轮重做。工程完成、覆盖和研究结论分别保存；study 只读复核从保存账本和标签重算汇总、控制统计及选择，不重放账户或训练；冻结必须消费通过且身份匹配的复核，重算唯一选择，模型仅以 final_fit 研究切分重拟合，失败不切换候选。review/freeze 使用阶段锁与独立临时目录，不提供 resume；发布前复验来源、父产物和自身代码，完成目录拒绝覆盖。有效 no_candidate 是工程完成，不生成冻结配方。final 校验冻结 SHA 与全父链后，经 dataset 分月读取截至 09-10 的 raw，生成唯一配方最终数据；模型仅加载冻结权重预测，四场景账户独立执行，保存成熟标签与不利边界统计，纯函数计算联合门槛。final 月块、账户日及控制任务可恢复，来源/父链/代码/冻结冲突停止，完成目录拒绝覆盖。最终结论可为 historical_proxy_passed/research_rejected/insufficient_evidence，推荐始终 false。final 只读复核已实现：独立 research.surge_v2_final_review 校验完整父链及截至 09-10 的消费来源，只从保存的特征、执行表、预测、账本及标签重算统计和联合门槛，不生成新特征/候选、不训练/预测/重放账户。review/final 独立保存原子发布的 verification、metrics、成本配对及 audit；业务矛盾为工程核验失败，研究失败/缺证与工程状态分开，父产物不改写。不接入 `run`。冻结参数与手动长任务边界见 [开发合同](surge-peer-v2-development.md)。
+- `research surge-v2 audit/build/study/review/freeze/final` 是独立 V2-1 至 V2-6 入口：selection 冻结合同、24 组配方、资格与排序，factors 负责月度质量与 T 基准复权特征；dataset 经 repository 读数，审计全历史身份后按研究截止生成特征、候选、独立标签及日期切分。strategies 的 v2 开盘/日线类型保持时点隔离，backtest 提供显式限制、隔夜现金预算和完整状态恢复的纯账户执行器；research 提供匹配池、控制重放、固定五买入日期块统计及研究编排，账户标签按实际成交门槛生成。model 只消费派生表，提供固定双输出 LightGBM、日期等权和校准，不访问 raw。study 先运行全部规则的八年度/补充段 × 两成本 × 两触价顺序；只有合格机制规则触发模型，选择仅为待冻结建议。CLI 仅装配日志、进度和工作流。检查点及原子发布只写 `outputs/surge_peer_v2/<research_id>/`；各阶段分别记录自身代码身份，build/study/review study/freeze 校验历史父链和研究前缀来源，不消费 03-10 后 raw，也不以新增阶段代码要求重做历史父阶段。完整任务块和双权重校验后才能恢复跳过；中断 fit 从第一轮重做。工程完成、覆盖和研究结论分别保存；study 只读复核从保存账本和标签重算汇总、控制统计及选择，不重放账户或训练；冻结必须消费通过且身份匹配的复核，重算唯一选择，模型仅以 final_fit 研究切分重拟合，失败不切换候选。review/freeze 使用阶段锁与独立临时目录，不提供 resume；发布前复验来源、父产物和自身代码，完成目录拒绝覆盖。有效 no_candidate 是工程完成，不生成冻结配方。final 校验冻结 SHA 与全父链后，经 dataset 分月读取截至 09-10 的 raw，生成唯一配方最终数据；模型仅加载冻结权重预测，四场景账户独立执行，保存成熟标签与不利边界统计，纯函数计算联合门槛。final 月块、账户日及控制任务可恢复，来源/父链/代码/冻结冲突停止，完成目录拒绝覆盖。最终结论可为 historical_proxy_passed/research_rejected/insufficient_evidence，推荐始终 false。final 只读复核已实现：独立 research.surge_v2_final_review 校验完整父链及截至 09-10 的消费来源，只从保存的特征、执行表、预测、账本及标签重算统计和联合门槛，不生成新特征/候选、不训练/预测/重放账户。review/final 独立保存原子发布的 verification、metrics、成本配对及 audit；业务矛盾为工程核验失败，研究失败/缺证与工程状态分开，父产物不改写。不接入 `run`。冻结参数与手动长任务边界见 [开发合同](research/surge/v2/surge-peer-v2-development.md)。
 - raw/meta 留在 DuckDB；派生数据、模型、预测、研究记录留在 `outputs/`，本地原件和指针不提交 Git。密钥仅在根 `.env`，非敏感默认配置在 `config/settings.yaml`。源码、参数化 SQL 和数据契约才是新修改的实时权威；归档只说明历史计划及结果。
 
 ### 全量审查后的工程语义（2026-10-06）
@@ -43,11 +45,11 @@ Tushare -> data.fetcher/provider_client -> data.raw_sync/pagination -> DuckDB ra
 
 ### study 检查点修复与恢复（2026-10-04）
 
-2026-10-06标签口径工程修订：独立事件/控制标签统一要求信号因子与入场因子一致；控制复核改用原信号因子，final复核复用同一入口。共享账户、费用和权益未知状态机未变。源码身份改变后不能恢复或重新发布旧研究ID。86项计算测试通过，全套检查已验收通过（789项pytest，四检查退出码均0），详见[标签一致性修订](surge-v2-label-consistency-20261006.md)。
+2026-10-06标签口径工程修订：独立事件/控制标签统一要求信号因子与入场因子一致；控制复核改用原信号因子，final复核复用同一入口。共享账户、费用和权益未知状态机未变。源码身份改变后不能恢复或重新发布旧研究ID。86项计算测试通过，全套检查已验收通过（789项pytest，四检查退出码均0），详见[标签一致性修订](research/surge/v2/surge-v2-label-consistency-20261006.md)。
 
-登记资格诊断位于research.surge_equity_eligibility：只消费显式事件、保存成交批次和持仓历史，输出登记资格与公告证据层级；不读取raw、不调用供应商、不接入账户执行，不结算现金或股份。诊断合同、212条保存记录核查及已验收的全套检查（854项pytest，四阶段退出码0）见[登记资格诊断合同](surge-equity-eligibility-contract-20261006.md)。
+登记资格诊断位于research.surge_equity_eligibility：只消费显式事件、保存成交批次和持仓历史，输出登记资格与公告证据层级；不读取raw、不调用供应商、不接入账户执行，不结算现金或股份。诊断合同、212条保存记录核查及已验收的全套检查（854项pytest，四阶段退出码0）见[登记资格诊断合同](research/surge/precision/surge-equity-eligibility-contract-20261006.md)。
 
-2026-10-05 的真实 audit/build/study 已完成，当前规则选择无候选；正式 study 复核已通过，freeze 已发布 no_candidate / insufficient_evidence 停止结果，最终半年未运行。运行证据、完整进度及停止边界见[本轮验收](surge-peer-v2-acceptance-20261005.md)。工程接口完成不意味着研究通过。
+2026-10-05 的真实 audit/build/study 已完成，当前规则选择无候选；正式 study 复核已通过，freeze 已发布 no_candidate / insufficient_evidence 停止结果，最终半年未运行。运行证据、完整进度及停止边界见[本轮验收](research/surge/v2/surge-peer-v2-acceptance-20261005.md)。工程接口完成不意味着研究通过。
 
 study 的工程修复沿用 `study_dual_output_v2` 标记，仍以完整源码哈希校验身份。NAV 中的 NumPy 标量须规范化为 JSON 原生值，未知 NAV 保留为空；JSON 对象键排序不能改变恢复后的表列身份。每日账户检查点先写唯一临时文件，再原子替换正式文件；只有完整任务块校验并发布后才登记完成。
 
@@ -57,8 +59,8 @@ Windows 原子替换对错误 5、32、33 最多尝试 8 次，间隔为 0.1、0
 
 ### 显式微小因子精度政策（2026-10-07）
 
-strategies.surge_v2_factor_policy实现precision_noise_v1，固定信号锚点、Decimal双容差和三位舍入一致，真实事件与参考价缺证优先。日线事件承载显式公司行为及相邻日参考价状态；dataset.execution_sessions只消费保存字段，未知清单不默认放行，日线字段不进入开盘决策。账户、标签、控制及复核共同采用显式政策身份，恢复不允许政策切换。现有真实V2编排保持strict_factor_v1默认；全套工程验收已通过（889项pytest，四阶段退出码0）；后续新合同与编排接入已完成并经900项标准检查验收，真实audit已完成并于2026-10-08通过保存产物验收，真实build已于2026-10-09通过保存产物验收，真实study于2026-10-10完成并通过保存产物验收，无候选，下一步交用户运行study只读复核。详见[执行合同](surge-factor-precision-contract-20261007.md)。
+strategies.surge_v2_factor_policy实现precision_noise_v1，固定信号锚点、Decimal双容差和三位舍入一致，真实事件与参考价缺证优先。日线事件承载显式公司行为及相邻日参考价状态；dataset.execution_sessions只消费保存字段，未知清单不默认放行，日线字段不进入开盘决策。账户、标签、控制及复核共同采用显式政策身份，恢复不允许政策切换。现有真实V2编排保持strict_factor_v1默认；全套工程验收已通过（889项pytest，四阶段退出码0）；后续新合同与编排接入已完成并经900项标准检查验收，真实audit已完成并于2026-10-08通过保存产物验收，真实build已于2026-10-09通过保存产物验收，真实study于2026-10-10完成并通过保存产物验收，无候选，下一步交用户运行study只读复核。详见[执行合同](research/surge/precision/surge-factor-precision-contract-20261007.md)。
 
 ### 新政策独立研究编排（2026-10-07）
 
-surge-v2 audit新增显式--execution-contract，加载严格校验的新机器合同；build/study/review/freeze/final及final review继承已登记audit合同，原入口未传新合同仍为历史严格政策。合同包含固定精度规则、部分已知事件清单和公告内容SHA-256，策略及统计门槛保留，报告披露已见区间上的事后执行修订。合同哈希、政策和代码身份贯穿恢复与父链；阶段执行前拒绝篡改规则或清单。该接入已通过900项标准全套检查（四阶段退出码0），真实新ID audit于2026-10-07完成、2026-10-08保存产物验收通过（523个文件，覆盖gaps_recorded），build于2026-10-09完成并通过保存产物验收，study于2026-10-10完成并通过保存产物验收，无候选，正式study复核待运行；独立合同及长任务交接见[新研究合同](surge-precision-research-contract-20261007.md)。
+surge-v2 audit新增显式--execution-contract，加载严格校验的新机器合同；build/study/review/freeze/final及final review继承已登记audit合同，原入口未传新合同仍为历史严格政策。合同包含固定精度规则、部分已知事件清单和公告内容SHA-256，策略及统计门槛保留，报告披露已见区间上的事后执行修订。合同哈希、政策和代码身份贯穿恢复与父链；阶段执行前拒绝篡改规则或清单。该接入已通过900项标准全套检查（四阶段退出码0），真实新ID audit于2026-10-07完成、2026-10-08保存产物验收通过（523个文件，覆盖gaps_recorded），build于2026-10-09完成并通过保存产物验收，study于2026-10-10完成并通过保存产物验收，无候选，正式study复核待运行；独立合同及长任务交接见[新研究合同](research/surge/precision/surge-precision-research-contract-20261007.md)。

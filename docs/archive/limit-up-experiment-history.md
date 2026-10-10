@@ -1,6 +1,6 @@
 # 涨停模型历史实验归档
 
-> 历史证据：下文的当前状态、命令、列数和模型身份均属于清场前对应实验，不是现行平台说明。当前入口见 [README](../../README.md)，第二阶段规则见 [唯一开发合同](../platform-dataset-model-development-plan.md)。后来新建的 `outputs/` 产物不属于下文已清理的旧产物。
+> 历史证据：下文的当前状态、命令、列数和模型身份均属于清场前对应实验，不是现行平台说明。当前入口见 [README](../../README.md)，第二阶段规则见 [唯一开发合同](../platform/platform-dataset-model-development-plan.md)。后来新建的 `outputs/` 产物不属于下文已清理的旧产物。
 
 ## 1. 归档目的与证据边界
 

@@ -1,6 +1,6 @@
 # surge 微小因子政策独立研究合同（2026-10-07）
 
-状态：合同冻结，编排及900项标准全套检查验收通过；真实audit于2026-10-07完成、2026-10-08保存产物验收通过，覆盖为gaps_recorded。真实build于2026-10-09完成并通过保存产物验收，真实study于2026-10-10完成并通过保存产物验收，无候选；下一步交用户运行study只读复核。研究ID：surge-precision-20261007-v1。机器合同：[research-contract.json](../outputs/surge_peer_v2/surge-precision-20261007-v1/handoff/research-contract.json)。执行政策precision_noise_v1，规则依据[执行合同](surge-factor-precision-contract-20261007.md)。用户已授权新政策与其交易/统计连锁修改，真实长任务由用户执行、助手验收。
+状态：合同冻结，编排及900项标准全套检查验收通过；真实audit于2026-10-07完成、2026-10-08保存产物验收通过，覆盖为gaps_recorded。真实build于2026-10-09完成并通过保存产物验收，真实study于2026-10-10完成并通过保存产物验收，无候选；下一步交用户运行study只读复核。研究ID：surge-precision-20261007-v1。机器合同：[research-contract.json](../../../../outputs/surge_peer_v2/surge-precision-20261007-v1/handoff/research-contract.json)。执行政策precision_noise_v1，规则依据[执行合同](surge-factor-precision-contract-20261007.md)。用户已授权新政策与其交易/统计连锁修改，真实长任务由用户执行、助手验收。
 
 ## 研究目的与证据边界
 
@@ -18,7 +18,7 @@
 
 容差、固定信号锚点、真实事件优先、参考价要求、累计漂移及缺证保留均来自执行合同；盘后判断不反向过滤开盘意图。独立标签、共享账户、匹配控制及复核继承同一audit合同，政策版本进入恢复身份。
 
-7个已知发行人事件按股票/除权日期精确登记，公告PDF原件SHA-256和URL冻结进机器合同，事件清单canonical JSON哈希也冻结。原件先按旧登记manifest逐文件核验，本次来源清单见[evidence-inputs.json](../outputs/surge_peer_v2/surge-precision-20261007-v1/handoff/evidence-inputs.json)。清单覆盖已确认事件，不宣称全市场事件穷尽；新政策明确采用partial_known_events_assumption_not_absence_proof。不在清单内的微小变化按容差假设处理，不能写成已证明没有公司行为。超过容差、参考价调整或缺证均保留未知。
+7个已知发行人事件按股票/除权日期精确登记，公告PDF原件SHA-256和URL冻结进机器合同，事件清单canonical JSON哈希也冻结。原件先按旧登记manifest逐文件核验，本次来源清单见[evidence-inputs.json](../../../../outputs/surge_peer_v2/surge-precision-20261007-v1/handoff/evidence-inputs.json)。清单覆盖已确认事件，不宣称全市场事件穷尽；新政策明确采用partial_known_events_assumption_not_absence_proof。不在清单内的微小变化按容差假设处理，不能写成已证明没有公司行为。超过容差、参考价调整或缺证均保留未知。
 
 已知真实事件只作盘后义务/标签缺证判断，不作为历史开盘筛选公告输入；首次公开版本未核验事实仍披露。不计算分红税、新增股或到账。100个原发行人证据任务不因此自动解除未知；112个原微小变化任务也不保证全部恢复已知NAV，账户路径改变后还可能遇到新的缺证。
 
@@ -42,18 +42,18 @@
 
 本节记录当时交接；当前进度见下方2026-10-08验收。
 
-900项pytest通过（48分52秒，覆盖率84%），四阶段退出码0；7份运行文件、240项输入身份匹配。交接机器合同、脚本及7组公告来源也通过核验。正式记录见[全套验收](../outputs/verification/surge-precision-workflow-20261007/acceptance-20261007/report.md)。真实audit命令：& ./outputs/surge_peer_v2/surge-precision-20261007-v1/handoff/run-stage.ps1 -Stage audit。首次不加Resume，完成后由助手验收再交接build。
+900项pytest通过（48分52秒，覆盖率84%），四阶段退出码0；7份运行文件、240项输入身份匹配。交接机器合同、脚本及7组公告来源也通过核验。正式记录见[全套验收](../../../../outputs/verification/surge-precision-workflow-20261007/acceptance-20261007/report.md)。真实audit命令：& ./outputs/surge_peer_v2/surge-precision-20261007-v1/handoff/run-stage.ps1 -Stage audit。首次不加Resume，完成后由助手验收再交接build。
 
 ## 2026-10-08真实audit验收及build交接
 
 真实audit耗时3001秒，用户报告退出码0。523个登记文件、903个来源分块、129个月度检查点、19个audit源码文件、10份公告来源输入均匹配；合同与handoff一致，2598日观测日历及最终区间127日通过。当前库文件元数据匹配，本次未重新查询活动库消费内容；build将核对截至2026-03-10的研究消费来源。
 
-输入缺口共6978条字段日期统计行，涉及涨跌停、停牌时段非键字段及少量daily_basic覆盖；日线与复权因子未报告缺口。按既定合同保留缺证推进。完整边界及进度见[真实audit验收](../outputs/surge_peer_v2/surge-precision-20261007-v1/reports/audit-acceptance-20261008/report.md)。build脚本只读预检通过，真实build未开始；首次执行& ./outputs/surge_peer_v2/surge-precision-20261007-v1/handoff/run-stage.ps1 -Stage build，预计数小时，不加Resume。新一轮尚无收益结论。
+输入缺口共6978条字段日期统计行，涉及涨跌停、停牌时段非键字段及少量daily_basic覆盖；日线与复权因子未报告缺口。按既定合同保留缺证推进。完整边界及进度见[真实audit验收](../../../../outputs/surge_peer_v2/surge-precision-20261007-v1/reports/audit-acceptance-20261008/report.md)。build脚本只读预检通过，真实build未开始；首次执行& ./outputs/surge_peer_v2/surge-precision-20261007-v1/handoff/run-stage.ps1 -Stage build，预计数小时，不加Resume。新一轮尚无收益结论。
 
 ## 2026-10-09真实build验收及study交接
 
-真实build耗时约6小时11分钟，739个登记文件、123个月、861个研究来源分块及20个源码文件均核验通过；audit父链、冻结合同、研究前缀摘要匹配，所有保存月度表日期及标签已知日期不超过2026-03-10。覆盖继续gaps_recorded。完整记录见[build验收](../outputs/surge_peer_v2/surge-precision-20261007-v1/reports/build-acceptance-20261009/report.md)。study预检通过，真实study未开始；首次执行handoff/run-stage.ps1 -Stage study，不加Resume，预计约一天。当前尚无新一轮账户收益结果。上节build交接记录为历史状态。
+真实build耗时约6小时11分钟，739个登记文件、123个月、861个研究来源分块及20个源码文件均核验通过；audit父链、冻结合同、研究前缀摘要匹配，所有保存月度表日期及标签已知日期不超过2026-03-10。覆盖继续gaps_recorded。完整记录见[build验收](../../../../outputs/surge_peer_v2/surge-precision-20261007-v1/reports/build-acceptance-20261009/report.md)。study预检通过，真实study未开始；首次执行handoff/run-stage.ps1 -Stage study，不加Resume，预计约一天。当前尚无新一轮账户收益结果。上节build交接记录为历史状态。
 
 ## 2026-10-10真实study验收及正式复核交接
 
-真实study约15小时21分钟完成。12965个study登记文件、864个唯一规则任务及23个源码文件身份匹配；748个NAV已知、116个未知，20个配方年度NAV缺证、4个年度门槛失败，3机制模型按合同跳过。选择重算为no_candidate，研究与freeze仍pending，不能启动final。详细收益、任务比较及验收边界见[study保存产物验收](../outputs/surge_peer_v2/surge-precision-20261007-v1/reports/study-acceptance-20261010/report.md)。下一项review --scope study，预计十余小时，使用该验收目录run-review.ps1；正式复核通过后才freeze发布停止结果。上述audit/build/study交接为当时历史状态。
+真实study约15小时21分钟完成。12965个study登记文件、864个唯一规则任务及23个源码文件身份匹配；748个NAV已知、116个未知，20个配方年度NAV缺证、4个年度门槛失败，3机制模型按合同跳过。选择重算为no_candidate，研究与freeze仍pending，不能启动final。详细收益、任务比较及验收边界见[study保存产物验收](../../../../outputs/surge_peer_v2/surge-precision-20261007-v1/reports/study-acceptance-20261010/report.md)。下一项review --scope study，预计十余小时，使用该验收目录run-review.ps1；正式复核通过后才freeze发布停止结果。上述audit/build/study交接为当时历史状态。

@@ -2,7 +2,7 @@
 
 > 制定日期：2026-10-01。合同 ID：`surge_peer_v2`；版本：`research_contract_v1`。
 > 当前状态（2026-10-05）：V2-1 至 V2-6 工程接口均已实现并进入已提交源码。真实 audit/build/study 已完成；study 的 864 个规则账户任务齐全，三个机制均无合格候选，模型按合同跳过。正式 study 只读复核已通过，freeze 已发布 no_candidate / insufficient_evidence 停止结果；真实 final 及最终复核未运行。研究尚无通过证据，推荐为 false。完整进度与停止结果见第 19 节。
-> 已见结果、失败复盘和污染披露见[研究审计](surge-peer-v2-algorithm-audit.md)。遵守[编码规范](coding-standard.md)、[当前架构](architecture.md)和[协作规则](../AGENTS.md)。
+> 已见结果、失败复盘和污染披露见[研究审计](surge-peer-v2-algorithm-audit.md)。遵守[编码规范](../../../coding-standard.md)、[当前架构](../../../architecture.md)和[协作规则](../../../../AGENTS.md)。
 
 ## 1. 目标、身份与停止边界
 
@@ -56,7 +56,7 @@ v1 继续标志、原件和 D3 决策不变。V2-0 交付两份文档，V2-1 交
 
 ### 3.1 数据访问与单位
 
-上层通过 [repository](../src/mystery_quant/data/repository.py) 读取 raw 和分区观测，只有数据层连接 DuckDB。字段和主键按 [TableSchema](../src/mystery_quant/data/schemas.py)，不复制供应商 schema。按月读取并携带最多 61 个市场日的历史前缀；不创建全历史宽表，不在逐行循环内查询数据库。
+上层通过 [repository](../../../../src/mystery_quant/data/repository.py) 读取 raw 和分区观测，只有数据层连接 DuckDB。字段和主键按 [TableSchema](../../../../src/mystery_quant/data/schemas.py)，不复制供应商 schema。按月读取并携带最多 61 个市场日的历史前缀；不创建全历史宽表，不在逐行循环内查询数据库。
 
 | 必要数据 | 消费字段与用途 |
 | --- | --- |
@@ -193,7 +193,7 @@ OHLC 必须正有限且 low≤open/close≤high；因子正有限，量额非负
 | 卖出印花税 | 成交额 0.05% |
 | 冲击 | 每边 10bp 或 25bp，体现在有效价格；fee impact_ppm=0 |
 
-使用现有 [费用 helper](../src/mystery_quant/strategies/swing_policy.py) 的逐项分舍入。费率是全历史统一研究假设，不代表 2016—2026 每个时期的法定税费或券商实际账单。首轮不据历史税率另开参数搜索；报告必须保留 `fee_basis=fixed_research_assumption`。
+使用现有 [费用 helper](../../../../src/mystery_quant/strategies/swing_policy.py) 的逐项分舍入。费率是全历史统一研究假设，不代表 2016—2026 每个时期的法定税费或券商实际账单。首轮不据历史税率另开参数搜索；报告必须保留 `fee_basis=fixed_research_assumption`。
 
 买入现金支出为有效价×数量＋买入佣金＋过户费；卖出现金流为有效价×数量−卖出佣金−过户费−印花税；已解决净收益为卖出现金流/买入现金支出−1。
 
@@ -216,7 +216,7 @@ T 冻结排名和止损。D1 仅从开盘事件读取 open/pre_close、当日限
 
 日线触价不证明挂单先后或排队成交。另重放同日双触价先止盈敏感性，保持同一信号队列和政策，报告其账户路径；它不是新的可选配方，也不能用于选优。主代理不能声称是严格损失下界。两种顺序结论相反时降为证据不足。
 
-已有 [OpenEvent 与政策](../src/mystery_quant/strategies/swing_policy.py)保留开盘字段边界。新增 v2 日线 bar 事件由执行入口在开盘决策完成后消费，不向 OpenEvent 增加当天高低收；不改变旧 [run_account](../src/mystery_quant/backtest/engine.py) 的含义。
+已有 [OpenEvent 与政策](../../../../src/mystery_quant/strategies/swing_policy.py)保留开盘字段边界。新增 v2 日线 bar 事件由执行入口在开盘决策完成后消费，不向 OpenEvent 增加当天高低收；不改变旧 [run_account](../../../../src/mystery_quant/backtest/engine.py) 的含义。
 
 ### 6.4 标签和状态
 
@@ -341,7 +341,7 @@ V2-1 已提供 `SurgeV2Contract`、`audit_surge_v2_inputs` 及 CLI audit；V2-2 
 
 公共长工作流保留可选关键字 `progress: ProgressCallback | None = None`，库调用不强制 UI；CLI 的手动作业统一装配监控。拟合回调使用 LightGBM 每轮结束事件，不为 tqdm 新增训练依赖。
 
-优先复用 repository、fee_breakdown、现有账本类型和 [进度事件](../src/mystery_quant/utils/progress.py)、[CLI 展示器](../src/mystery_quant/cli/presentation.py)。v2 分价/手数政策与日线执行器独立于 v1；不从 v1 私有常量导入新的可调合同。
+优先复用 repository、fee_breakdown、现有账本类型和 [进度事件](../../../../src/mystery_quant/utils/progress.py)、[CLI 展示器](../../../../src/mystery_quant/cli/presentation.py)。v2 分价/手数政策与日线执行器独立于 v1；不从 v1 私有常量导入新的可调合同。
 
 ### 9.2 目录与最低产物
 
@@ -727,7 +727,7 @@ review/final 独立发布 manifest.json、verification.json、metrics.json、cos
 
 修复沿用 `study_dual_output_v2`，完整源码 SHA-256 仍参与身份核验。NAV 中 NumPy 标量转换为 JSON 原生值，未知保持 null；恢复后的列顺序不改变 CSV 身份。每日检查点先写唯一临时文件再原子替换，完整任务块发布后才计数。Windows 错误 5、32、33 使用有上限的重试，失败保留正式文件与诊断原件；CSV 条件字段使用可空布尔类型。
 
-旧代码中断工作目录已保留到独立 diagnostics，不以修复代码直接恢复旧身份。同一研究 ID 保留 audit/build，重新开始 study；后续同身份中断可显式 resume。该次 study 已于 2026-10-05 04:22 完成。详情见[当前架构](architecture.md#study-检查点修复与恢复2026-10-04)及[用法](../README.md#study-检查点修复与恢复2026-10-04)。
+旧代码中断工作目录已保留到独立 diagnostics，不以修复代码直接恢复旧身份。同一研究 ID 保留 audit/build，重新开始 study；后续同身份中断可显式 resume。该次 study 已于 2026-10-05 04:22 完成。详情见[当前架构](../../../architecture.md#study-检查点修复与恢复2026-10-04)及[用法](../../../../README.md#study-检查点修复与恢复2026-10-04)。
 
 ## 19. 2026-10-05 真实研究验收与收尾
 

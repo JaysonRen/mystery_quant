@@ -11,7 +11,7 @@
 
 最新完整证据为 `outputs/surge_peer_v1/status-fix-20260928-194626/`。2026-09-29 只读核验其 21 个月、216 个修订文件的大小及 SHA-256，全部匹配；报告文件、报告引用的两份来源 manifest 哈希匹配，修订 manifest 记录的六个源码哈希与当前工作树一致。本次没有重跑真实实验，也没有重新计算活动库哈希。
 
-数字来自该运行的[已保存汇总](../outputs/surge_peer_v1/status-fix-20260928-194626/report/metrics.json)和[模型评估](../outputs/surge_peer_v1/status-fix-20260928-194626/revision/model_evaluation.csv.gz)，完整结果表见算法审计第 8.6 节。均值只含已解决事件，不是账户收益。
+数字来自该运行的[已保存汇总](../../../outputs/surge_peer_v1/status-fix-20260928-194626/report/metrics.json)和[模型评估](../../../outputs/surge_peer_v1/status-fix-20260928-194626/revision/model_evaluation.csv.gz)，完整结果表见算法审计第 8.6 节。均值只含已解决事件，不是账户收益。
 
 | 观察 | 最新事实 | 对后续开发的影响 |
 | --- | --- | --- |
@@ -78,7 +78,7 @@
 
 **状态：已完成；结论为结束当前研究，不提出独立新合同。**
 
-- 输入：D1、D2 完整诊断、证据缺口和[历史实验经验](archive/README.md)。
+- 输入：D1、D2 完整诊断、证据缺口和[历史实验经验](../README.md)。
 - 实现边界：形成研究决策文档，不自动构建、训练、回测、晋级、发布推荐或启动账户模块。
 - 输出：将已观察事实、可能解释、待验证假设分开；结论为“结束当前研究”或“提出独立新合同”。后者只表示研究提案，不表示策略通过。
 - 新合同要求：说明相对 v1 的独立经济机制、可证伪预测、所需输入及可知时点；执行前固定成本、评价窗口、指标、样本要求和停止条件，并记录已见数据范围。缺少必要数据或未受污染的评价窗口时，明确证据不足。
@@ -87,7 +87,7 @@
 
 ## 4. 实现和产物边界
 
-诊断入口由 [surge_reporting](../src/mystery_quant/research/surge_reporting.py) 装配，[surge_diagnostics](../src/mystery_quant/research/surge_diagnostics.py) 只处理保存的派生产物；[对应测试](../tests/test_surge_reporting.py) 用合成 CSV 验收。原 `build_surge_report` 接口及“已存在 report 不覆盖”行为保持不变；诊断使用显式 `--diagnostic-run-id`，已有诊断目录也拒绝覆盖。
+诊断入口由 [surge_reporting](../../../src/mystery_quant/research/surge_reporting.py) 装配，[surge_diagnostics](../../../src/mystery_quant/research/surge_diagnostics.py) 只处理保存的派生产物；[对应测试](../../../tests/test_surge_reporting.py) 用合成 CSV 验收。原 `build_surge_report` 接口及“已存在 report 不覆盖”行为保持不变；诊断使用显式 `--diagnostic-run-id`，已有诊断目录也拒绝覆盖。
 
 诊断从显式指定的已保存 run 读取，写入全新的 `outputs/surge_peer_v1/diagnostics/<diagnostic_run_id>/`。正式结果为 `status-fix-20260928-194626-d1d2-20260929-v2`；首次产物保留但其零状态列为空，以 `-v2` 为准。结果包含 D1/D2 的 CSV 汇总、统一 metrics.json、audit.md 和 manifest.json；记录源 run_id、calculation_revision、所消费文件哈希、诊断源码身份、探索性证据层级及两个 false 标志。已有目录拒绝覆盖，源 original/revision/report 始终保留。JSON 未知为 null，CSV 未知为空，不引入新存储依赖。
 
@@ -108,7 +108,7 @@ uv run --no-sync pytest
 
 真实派生产物诊断与合成验收分别记录。后续交付始终列出“文档/代码交付、离线验收、真实证据、未完成事项”；任务执行完成不等于经济假设通过。
 
-本次保留全部已有未提交修改，不执行真实回补、构建、训练或复现，不修改研究原件，不 commit 或 push。后续工作继续遵守[协作规则](../AGENTS.md)、[编码规范](coding-standard.md)和[当前架构](architecture.md)。
+本次保留全部已有未提交修改，不执行真实回补、构建、训练或复现，不修改研究原件，不 commit 或 push。后续工作继续遵守[协作规则](../../../AGENTS.md)、[编码规范](../../coding-standard.md)和[当前架构](../../architecture.md)。
 
 ## 6. 2026-09-30 工程收尾
 
@@ -119,7 +119,7 @@ uv run --no-sync pytest
 - 发布：普通报告改为同级临时目录完整写入后发布，诊断继续采用临时目录发布；已有目标不覆盖，失败不留下最终目录。
 - 离线验收：合成 CSV 验证监控前后结果一致、阶段计数、日志路径与独占创建、失败/中断清理及报告写入失败。修改前基线四项检查均通过，pytest 为 382 项、553.55 秒；修改后结果以本轮交付记录为准。
 - 开发交付时的真实证据状态：当时尚未执行本轮保存产物的真实诊断，未读取活动库、构建或训练。其后用户手动诊断及代理复核的完成记录见下文；已有正式诊断身份保留，工程完成不构成新策略证据。
-- 作业分工：标准离线检查及可控小样本由开发代理执行；预计超过 10 分钟或耗时无法可靠估计的大规模处理交用户手动运行。带唯一 ID、独立日志及退出码检查的命令见 [README](../README.md)。开发交付时手动诊断尚未运行；原型逐笔记录和盘中路径仍不可用。
+- 作业分工：标准离线检查及可控小样本由开发代理执行；预计超过 10 分钟或耗时无法可靠估计的大规模处理交用户手动运行。带唯一 ID、独立日志及退出码检查的命令见 [README](../../../README.md)。开发交付时手动诊断尚未运行；原型逐笔记录和盘中路径仍不可用。
 
 本轮修改后按顺序完成 `ruff check .`、`ruff format --check .`、`mypy src`、`pytest`，全部通过；pytest 为 **393 项通过，559.16 秒（9 分 19 秒）**，其中报告/诊断测试 22 项，本轮新增 11 项。README 和本路线图的 UTF-8、相对链接校验通过，CLI 帮助已包含 `--log-file`。以上均为离线工程验收，不构成真实供应商验收或新研究通过证据。
 
@@ -135,6 +135,6 @@ uv run --no-sync pytest
 - 40 个状态组计数守恒且与冻结信号分母一致；20 个成本配对组及 160 个标签组计数守恒。
 - `continue_full_build=false`、`recommendation_ready=false`；D3 结束当前研究的决定及任务 7 冻结状态继续有效。
 
-验证原件见本地 [verification.json](../outputs/surge_peer_v1/reviews/engineering-review-20260930-221555-2e51671b-verification.json)，诊断与日志也保存在 `outputs/`，均不提交 Git；链接仅在持有本地产物的工作区可用。本次复核属于保存产物的工程一致性证据，未读取活动库、请求供应商、重新构建或训练，不构成独立策略验证。历史正式产物保持原有身份。
+验证原件见本地 [verification.json](../../../outputs/surge_peer_v1/reviews/engineering-review-20260930-221555-2e51671b-verification.json)，诊断与日志也保存在 `outputs/`，均不提交 Git；链接仅在持有本地产物的工作区可用。本次复核属于保存产物的工程一致性证据，未读取活动库、请求供应商、重新构建或训练，不构成独立策略验证。历史正式产物保持原有身份。
 
 当前规划中的开发、离线验收、手动诊断和工程复核已全部完成；本次仅同步文档收尾，复用此前 393 项测试，核对 UTF-8、相对链接和记录一致性。

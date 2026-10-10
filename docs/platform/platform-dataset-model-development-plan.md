@@ -343,7 +343,7 @@ outputs/predictions/limit_up/YYYYMMDD_watchlist.csv
 | `model observe freeze` | 无业务选项，冻结当前兼容模型及两条规则 |
 | `model observe capture/evaluate` | 必填 `--observation-id`；不提供回填日期或覆盖选项 |
 
-默认路径经 `config.py` 解析：数据集 `outputs/datasets`，模型 `outputs/models`，预测 `outputs/predictions`，观察 `outputs/research`。命令操作说明见 [README](../README.md)，长任务由用户手动运行。
+默认路径经 `config.py` 解析：数据集 `outputs/datasets`，模型 `outputs/models`，预测 `outputs/predictions`，观察 `outputs/research`。命令操作说明见 [README](../../README.md)，长任务由用户手动运行。
 
 独立、明确的数据集/模型命令继续用于操作和验收。模型优化入口为 `model train --optimize --progress/--no-progress`，平台入口不调用该模式。训练默认打印数据指纹、配方、fold、训练/验证范围和行数；LightGBM 每 25 轮打印真实 NDCG@50/NDCG@10，早停打印 best iteration；每折打印四项排序指标、两个结构指标和耗时；结束打印当前/候选指标、差值、bootstrap 下界、晋级结论和原因。
 

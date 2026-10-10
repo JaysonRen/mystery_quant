@@ -1,10 +1,12 @@
 # mystery_quant
 
-2026-10-06：surge V2标签口径一致性修订已实现，86项计算测试通过；标准全套检查已完成并验收，789项测试通过。规则、脚本命令及旧研究身份边界见[标签一致性修订](docs/surge-v2-label-consistency-20261006.md)。
+文档按主题分类，统一入口见[文档导航](docs/README.md)。
 
-2026-10-06后续：登记资格纯诊断已实现，24项反例及212条保存记录核验通过；本轮标准全套检查已于2026-10-07验收：854项测试通过、四阶段退出码0。当前状态、结果和交接入口见[诊断合同](docs/surge-equity-eligibility-contract-20261006.md)。
+2026-10-06：surge V2标签口径一致性修订已实现，86项计算测试通过；标准全套检查已完成并验收，789项测试通过。规则、脚本命令及旧研究身份边界见[标签一致性修订](docs/research/surge/v2/surge-v2-label-consistency-20261006.md)。
 
-2026-10-07：用户确认的微小因子精度政策已作为显式执行接口实现；真实V2入口继续采用严格默认。固定容差、事件优先、累计漂移与长任务交接见[新执行合同](docs/surge-factor-precision-contract-20261007.md)。本轮标准全套检查已验收：889项pytest通过，四阶段退出码0；新政策真实回测尚未运行。 新研究合同及各阶段继承已接入，新编排900项全套检查已通过，2026-10-08真实audit保存产物验收通过（523个文件，覆盖gaps_recorded），2026-10-09真实build保存产物验收通过，2026-10-10真实study保存产物验收通过，无候选，下一步study只读复核，见[独立研究合同](docs/surge-precision-research-contract-20261007.md)。
+2026-10-06后续：登记资格纯诊断已实现，24项反例及212条保存记录核验通过；本轮标准全套检查已于2026-10-07验收：854项测试通过、四阶段退出码0。当前状态、结果和交接入口见[诊断合同](docs/research/surge/precision/surge-equity-eligibility-contract-20261006.md)。
+
+2026-10-07：用户确认的微小因子精度政策已作为显式执行接口实现；真实V2入口继续采用严格默认。固定容差、事件优先、累计漂移与长任务交接见[新执行合同](docs/research/surge/precision/surge-factor-precision-contract-20261007.md)。本轮标准全套检查已验收：889项pytest通过，四阶段退出码0；新政策真实回测尚未运行。 新研究合同及各阶段继承已接入，新编排900项全套检查已通过，2026-10-08真实audit保存产物验收通过（523个文件，覆盖gaps_recorded），2026-10-09真实build保存产物验收通过，2026-10-10真实study保存产物验收通过，无候选，下一步study只读复核，见[独立研究合同](docs/research/surge/precision/surge-precision-research-contract-20261007.md)。
 
 独立 V3 研究目前提供 `mystery-quant swing v3 plan --generation ID --cutoff YYYY-MM-DD`、`mystery-quant swing v3 diagnose --plan PLAN.json --research-run PATH`、`mystery-quant swing v3 prepare --plan PLAN.json` 和 `mystery-quant swing v3 pilot --plan PLAN.json`。计划绑定已有 generation 的观测市场日历；诊断核对规则账户现金及费用，未取得匹配的价格路径证据时标记缺失；prepare 按市场日制作gzip窄月度侧表；pilot 只执行首折拟合、两段校准和账户预算检查，不自动执行后两折。首折真实运行在校准B因入场不足停止，评价段及后两折未执行，详见[首折证据归档](docs/archive/swing-v3-first-fold-insufficient-evidence-20260925.md)与[V3 历史开发合同](docs/archive/mystery_quant_v3_development.md)。
 
@@ -23,13 +25,13 @@
 | 前瞻观察 | 冻结模型与两条固定规则，捕获当日排名，后续匹配标签；不自动晋级 |
 | `short_swing_v1` P2 | 规则数据集、规则选择、固定随机对照、独立研究和规则预测；不接入 `run` |
 
-截至 2026-09-11 文档核对，当前模型为 `20260911T053240446671Z-1203733a8c44`，已完成新训练语义的普通训练。数据集已增量更新；预测通过合同与历史前缀检查接受合法追加，不要求数据指纹永远与训练时相同。快照和指标集中记录在[模型验收与运行记录](docs/model-correctness-observation-acceptance.md)，后续以实际状态文件和运行元数据为准。
+截至 2026-09-11 文档核对，当前模型为 `20260911T053240446671Z-1203733a8c44`，已完成新训练语义的普通训练。数据集已增量更新；预测通过合同与历史前缀检查接受合法追加，不要求数据指纹永远与训练时相同。快照和指标集中记录在[模型验收与运行记录](docs/platform/model-correctness-observation-acceptance.md)，后续以实际状态文件和运行元数据为准。
 
 score 是当日截面排序分数，不是涨停概率。命中率、历史开盘过滤不等于成交或盈利证据；外层 60 日参与早停与研究观察，不是独立测试集。
 
 ## 安装与配置
 
-更换电脑前请先按[迁移清单](docs/portable-setup.md)处理未提交改动、活动库、凭据和被 Git 忽略的模型/研究产物；此前实验的失败结论及本机清理范围见[实验归档](docs/archive/experiment-consolidation-20260924.md)。
+更换电脑前请先按[迁移清单](docs/guides/portable-setup.md)处理未提交改动、活动库、凭据和被 Git 忽略的模型/研究产物；此前实验的失败结论及本机清理范围见[实验归档](docs/archive/experiment-consolidation-20260924.md)。
 
 需要 Python 3.11+ 和 uv。在项目根目录执行：
 
@@ -93,7 +95,7 @@ uv run --no-sync mystery-quant run
 | `swing research --start-date <DATE> --end-date <DATE> --suite core` | 运行规则和 200 个固定随机控制账户研究，不训练、不晋级 |
 | `swing predict --asof <DATE> --selector rule --mode research` | 从兼容 generation 生成历史规则候选；输出仅供人工复核 |
 
-缓存格式升级不要求 `dataset build --fresh`。研究拒绝是正常结果，不是要求立即重跑或放宽门槛。数据库操作的参数与恢复边界见[架构](docs/architecture.md)和[数据层验收](docs/data-layer-acceptance.md)。
+缓存格式升级不要求 `dataset build --fresh`。研究拒绝是正常结果，不是要求立即重跑或放宽门槛。数据库操作的参数与恢复边界见[架构](docs/architecture.md)和[数据层验收](docs/platform/data-layer-acceptance.md)。
 
 ## 冻结排序观察
 
@@ -105,7 +107,7 @@ uv run --no-sync mystery-quant model observe evaluate --observation-id <ID>
 
 `<ID>` 替换为真实观察 ID。选定模型后冻结一次；已有观察时继续使用其 ID。捕获须在冻结日之后、北京时间当天 15:00 至自然日结束前完成，且 daily 属于当天；命令不会同步数据。重复调用不覆盖，错过日期不能回填。评估只匹配后来标签与已保存排名，不重新预测历史。
 
-窗口固定为冻结日后首 60 个数据集可用标签信号日，缺失捕获不延长窗口。完整 60 日配对观察才给最终研究判断。当前已有冻结记录，但尚无捕获样本，不能把训练完成当成观察完成。操作与验收见[交接文档](docs/model-correctness-observation-acceptance.md)。观察不接入根级 `run`。
+窗口固定为冻结日后首 60 个数据集可用标签信号日，缺失捕获不延长窗口。完整 60 日配对观察才给最终研究判断。当前已有冻结记录，但尚无捕获样本，不能把训练完成当成观察完成。操作与验收见[交接文档](docs/platform/model-correctness-observation-acceptance.md)。观察不接入根级 `run`。
 
 ## 输出布局
 
@@ -130,10 +132,10 @@ outputs/
 | --- | --- |
 | [AGENTS.md](AGENTS.md) / [编码规范](docs/coding-standard.md) | 工作约定与开发规范 |
 | [架构](docs/architecture.md) | 实际模块、依赖、CLI、数据库与文件生命周期 |
-| [数据集与模型合同](docs/platform-dataset-model-development-plan.md) | 唯一第二阶段合同：股票池、64 特征、标签、指标与晋级 |
-| [CPU 缓存实现](docs/platform-dataset-model-cpu-optimization-plan.md) | 当前缓存、旧方案替代关系、性能证据边界 |
-| [模型验收与运行记录](docs/model-correctness-observation-acceptance.md) | 正确性矩阵、运行快照、人工长任务和观察 |
-| [数据层验收](docs/data-layer-acceptance.md) | raw-only 回归与人工数据库验收 |
+| [数据集与模型合同](docs/platform/platform-dataset-model-development-plan.md) | 唯一第二阶段合同：股票池、64 特征、标签、指标与晋级 |
+| [CPU 缓存实现](docs/platform/platform-dataset-model-cpu-optimization-plan.md) | 当前缓存、旧方案替代关系、性能证据边界 |
+| [模型验收与运行记录](docs/platform/model-correctness-observation-acceptance.md) | 正确性矩阵、运行快照、人工长任务和观察 |
+| [数据层验收](docs/platform/data-layer-acceptance.md) | raw-only 回归与人工数据库验收 |
 | [short_swing_v1 历史合同](docs/archive/mystery_quant_02_development_contract.md) | P0/P1 基础、P2 规则入口的历史政策；不是新研究授权 |
 | [revision 4 优化背景](docs/archive/lightgbm_limit_up_optimization.md) | 历史标签对齐背景，不另立开发合同 |
 | [实验知识索引](docs/archive/README.md) | 失败证据、停止点与各代历史方案；不恢复旧入口 |
@@ -190,7 +192,7 @@ uv run --no-sync mystery-quant research short-holding factors.csv prices.csv --r
 
 ## surge_peer_v1 只读复现
 
-任务 4–5 的长时间复现须显式运行，当前负诊断与 `recommendation_ready=false` 不变。在仓库根目录使用同一个新 `run_id` 分别执行原审计脚本和工程修订；活动库只读，输出位于 `outputs/surge_peer_v1/<run_id>/original/` 与 `revision/`，已有同名模式目录不会覆盖。详细合同见[开发书](docs/surge-peer-v1-development.md)。
+任务 4–5 的长时间复现须显式运行，当前负诊断与 `recommendation_ready=false` 不变。在仓库根目录使用同一个新 `run_id` 分别执行原审计脚本和工程修订；活动库只读，输出位于 `outputs/surge_peer_v1/<run_id>/original/` 与 `revision/`，已有同名模式目录不会覆盖。详细合同见[开发书](docs/archive/surge-v1/surge-peer-v1-development.md)。
 
 ```powershell
 $env:UV_PROJECT_ENVIRONMENT = (Resolve-Path .venv).Path
@@ -214,7 +216,7 @@ uv run --no-sync python -m mystery_quant.research.surge_reporting --run-dir (Joi
 
 报告写入该 run 的 `report/metrics.json`、`report/audit.md` 和 `report/manifest.json`，会校验所消费文件的哈希及状态计数，不覆盖已有目录。原样脚本未保存逐笔原型行，所以报告只提供汇总层差异，不生成逐键 `correction_diff.csv.gz`；运行报告不会重新读取活动库、训练模型或改变停止决定。
 
-已完成运行可另行生成 D1/D2 只读诊断；必须给出新的诊断 ID，已有目录不覆盖。下例读取已保存的修复后运行，正式诊断和 D3 决策见[诊断决策](docs/surge-peer-v1-diagnostic-decision.md)：
+已完成运行可另行生成 D1/D2 只读诊断；必须给出新的诊断 ID，已有目录不覆盖。下例读取已保存的修复后运行，正式诊断和 D3 决策见[诊断决策](docs/archive/surge-v1/surge-peer-v1-diagnostic-decision.md)：
 
 ```powershell
 uv run --no-sync python -m mystery_quant.research.surge_reporting --run-dir outputs/surge_peer_v1/status-fix-20260928-194626 --diagnostic-run-id my-diagnostic-id
@@ -235,16 +237,16 @@ if ($LASTEXITCODE -ne 0) { throw "诊断失败，退出码 $LASTEXITCODE；请�
 
 本轮工程收尾保留 D3 结束当前研究的决定；上述命令只生成新的探索性工程产物，不替换历史正式诊断。
 
-2026-09-30 用户手动诊断 `engineering-review-20260930-221555-2e51671b` 已完成，耗时 19.28 秒；工程复核通过，11 张诊断表与历史正式结果一致。开发、离线验收、手动诊断及复核均已完成，详细记录和本地验证原件索引见[路线图第 6 节](docs/surge-peer-v1-next-development.md#6-2026-09-30-工程收尾)。账户与推荐继续冻结。
+2026-09-30 用户手动诊断 `engineering-review-20260930-221555-2e51671b` 已完成，耗时 19.28 秒；工程复核通过，11 张诊断表与历史正式结果一致。开发、离线验收、手动诊断及复核均已完成，详细记录和本地验证原件索引见[路线图第 6 节](docs/archive/surge-v1/surge-peer-v1-next-development.md#6-2026-09-30-工程收尾)。账户与推荐继续冻结。
 
 
 ## surge_peer_v2 审计、研究、复核与冻结（V2-1 至 V2-6）
 
-已实现独立 `research surge-v2 audit`、`build`、`study`、`review --scope study`、`freeze`、`final` 和 `review --scope final`。audit 保存历史逐股质量、精确快照名称、来源内容 SHA-256 与可恢复检查点；build 生成固定 24 列特征、24 组候选、独立事件标签及日期切分；study 编排 24 组规则账户与条件双输出模型，保存排序和建议候选身份。真实阶段逐一手动运行并复核。研究不加入日常 `run`；study 与 final 只读复核均已实现，工程完成不表示真实研究已通过。参数与停止边界见[开发合同](docs/surge-peer-v2-development.md)。
+已实现独立 `research surge-v2 audit`、`build`、`study`、`review --scope study`、`freeze`、`final` 和 `review --scope final`。audit 保存历史逐股质量、精确快照名称、来源内容 SHA-256 与可恢复检查点；build 生成固定 24 列特征、24 组候选、独立事件标签及日期切分；study 编排 24 组规则账户与条件双输出模型，保存排序和建议候选身份。真实阶段逐一手动运行并复核。研究不加入日常 `run`；study 与 final 只读复核均已实现，工程完成不表示真实研究已通过。参数与停止边界见[开发合同](docs/research/surge/v2/surge-peer-v2-development.md)。
 
-2026-10-05：研究 `surge-v2-20261003-095226-644c0491` 的真实 audit/build/study 已完成，864 个规则账户任务齐全；22 个配方缺证、2 个年度门槛失败，三个机制模型按合同跳过。正式 study 复核已通过，freeze 已发布 no_candidate / insufficient_evidence 停止结果，最终半年尚未运行。完整进度、归因及停止结果见[本轮验收](docs/surge-peer-v2-acceptance-20261005.md)。
+2026-10-05：研究 `surge-v2-20261003-095226-644c0491` 的真实 audit/build/study 已完成，864 个规则账户任务齐全；22 个配方缺证、2 个年度门槛失败，三个机制模型按合同跳过。正式 study 复核已通过，freeze 已发布 no_candidate / insufficient_evidence 停止结果，最终半年尚未运行。完整进度、归因及停止结果见[本轮验收](docs/research/surge/v2/surge-peer-v2-acceptance-20261005.md)。
 
-2026-10-06：停止后的13组权益证据已完成首轮分级，定点因子复取命令已准备，由用户运行后另行验收。当前收益快照、证据缺口与运行边界见[权益后续诊断](docs/surge-peer-v2-equity-followup-20261006.md)。
+2026-10-06：停止后的13组权益证据已完成首轮分级，定点因子复取命令已准备，由用户运行后另行验收。当前收益快照、证据缺口与运行边界见[权益后续诊断](docs/research/surge/v2/surge-peer-v2-equity-followup-20261006.md)。
 
 全历史审计属于手动长任务。在仓库根目录 PowerShell 执行以下命令，保留输出的研究 ID 和日志路径供复核：
 
@@ -268,7 +270,7 @@ Write-Host ('execution_status=' + $auditManifest.execution_status + ' coverage_s
 
 产物位于 `outputs/surge_peer_v2/<research_id>/audit/`：contract、manifest、calendar、source_summary、source_hashes、coverage、disclosures 及 months 下 quality/coverage/funnel。`coverage_status=gaps_recorded` 表示缺口仍需复核；`research_verdict=pending` 和 `recommendation_ready=false`，不表示策略通过。来源根哈希仅覆盖消费字段和分区观测，不是活动库全文件哈希。中断半块留在 `.work/`，不会发布为完成结果。
 
-V2-1 开发交付时的离线验收使用 fake/合成数据和临时库；当前真实 audit 已完成，覆盖状态为 `gaps_recorded`，来源与业务复核进度见[本轮验收](docs/surge-peer-v2-acceptance-20261005.md)。离线结果与真实结果分别记录。
+V2-1 开发交付时的离线验收使用 fake/合成数据和临时库；当前真实 audit 已完成，覆盖状态为 `gaps_recorded`，来源与业务复核进度见[本轮验收](docs/research/surge/v2/surge-peer-v2-acceptance-20261005.md)。离线结果与真实结果分别记录。
 
 audit 完成后先复核 manifest、coverage、disclosures 和来源身份，再手动执行 build。沿用上述研究 ID；如果重新打开 PowerShell，先恢复 `$researchId`、`$runDir` 和 `$logDir`。不要将以下命令自动接在 audit 后面：
 
@@ -370,7 +372,7 @@ if (-not $finalVerification.verification_passed) { throw '最终工程核验失�
 
 最终复核独立保存 manifest、verification、重算 metrics、cost_pairs.csv 和 audit.md。身份损坏停止且不发布；身份有效的业务矛盾保存 verification_passed=false，退出码 1；有效研究拒绝或缺证可通过工程核验，退出码 0。两成本先分别报告，再配对共同交易并保留独有状态；差值不能称为纯手续费贡献。复核无 `--resume`，中断后用新日志从头执行；已有完成目录拒绝覆盖。另开窗口运行 `Get-Content -LiteralPath $reviewFinalLog -Tail 30 -Wait` 监控。历史代理通过仅支持另立未来观察合同，推荐、模型晋级和清理均不自动执行。
 
-V2-2 / V2-3 离线交付事实见开发合同第 14—15 节，V2-4 / V2-5 / V2-6 见第 16—18 节；真实运行状态见第 19 节及[本轮验收](docs/surge-peer-v2-acceptance-20261005.md)。final 只适用于存在合法唯一冻结配方的运行，无候选时按合同停止。检查点修复的历史离线检查结果见下方恢复说明，四项标准检查可用以下包装器手动执行。包装器按顺序执行检查，显示进程输出活动及耗时，Loguru 记录阶段退出码；失败停止后续检查，Ctrl+C 返回 130。日志独占创建，原始命令输出显示在控制台，文件日志只保存阶段状态。
+V2-2 / V2-3 离线交付事实见开发合同第 14—15 节，V2-4 / V2-5 / V2-6 见第 16—18 节；真实运行状态见第 19 节及[本轮验收](docs/research/surge/v2/surge-peer-v2-acceptance-20261005.md)。final 只适用于存在合法唯一冻结配方的运行，无候选时按合同停止。检查点修复的历史离线检查结果见下方恢复说明，四项标准检查可用以下包装器手动执行。包装器按顺序执行检查，显示进程输出活动及耗时，Loguru 记录阶段退出码；失败停止后续检查，Ctrl+C 返回 130。日志独占创建，原始命令输出显示在控制台，文件日志只保存阶段状态。
 
 ```powershell
 $checkLog = Join-Path 'outputs/surge_peer_v2/checks' ('checks-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.log')

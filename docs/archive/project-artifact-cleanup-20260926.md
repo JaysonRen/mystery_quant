@@ -20,7 +20,7 @@
 
 ## 历史结论与指针
 
-- 模型指针曾指向 `20260914T154412793957Z-4ef1af0de5c8`；`outputs/datasets/limit_up/state.json` 记录的合同修订为 5，完成信号日 `2026-09-10`。这些是清理前本机状态，早期 [模型验收记录](../model-correctness-observation-acceptance.md) 属于其自身时间点，不能混用版本或称现在仍有可加载权重。
+- 模型指针曾指向 `20260914T154412793957Z-4ef1af0de5c8`；`outputs/datasets/limit_up/state.json` 记录的合同修订为 5，完成信号日 `2026-09-10`。这些是清理前本机状态，早期 [模型验收记录](../platform/model-correctness-observation-acceptance.md) 属于其自身时间点，不能混用版本或称现在仍有可加载权重。
 - `short_swing_v1` 数据集指针为 `20260920T075659463675Z`，研究指针为 `20260921T020953629949Z-research-c99d7849e5ea`，结论 `research_rejected`。[旧规则档案](short-swing-rule-research-rejection-20260921.md)保留交易、压力与不确定性摘要。
 - Round2 数据集指针为 `20260922T114859477316Z`；[M2 规则档案](swing-round2-m2-rule-research-20260924.md)记录完整规则账户的拒绝结果；[汇总档案](experiment-consolidation-20260924.md)记录 M3 两个模型的校准拒绝。
 - V3 首折计划 `d8fdf1e5930a4eb1` 的运行结论是 `insufficient_evidence`，`pilot_continue=false`；只完成首折校准，未执行评价段或后两折。[V3 首折档案](swing-v3-first-fold-insufficient-evidence-20260925.md)含小型原件哈希和现金归因边界。删去本地原件后，那里记录的哈希无法在本机重新验证。

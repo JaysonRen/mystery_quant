@@ -10,21 +10,21 @@
 
 v2 增加共享资金账户验收：基本成本和压力成本下均须盈利，最大日线 NAV 回撤不超过 10%，大涨命中率须有相对匹配基准的统计优势。结果只能归为“通过历史代理研究”“未通过”或“证据不足”。即使通过，`recommendation_ready=false`，后续仍需未来观察和执行可行性研究。
 
-v1 的 [D3 决策](surge-peer-v1-diagnostic-decision.md)继续解释当时结束 v1 的事实，`continue_full_build=false`、`recommendation_ready=false` 及历史任务 7 冻结均保留。v2 是本次另立的机制和合同，不通过修改旧参数、覆盖旧报告或改写 D3 来延续 v1。新合同使用 `research_authorized=true` 表示独立研究授权，不把 v1 的继续标志解释为 v2 的状态。
+v1 的 [D3 决策](../../../archive/surge-v1/surge-peer-v1-diagnostic-decision.md)继续解释当时结束 v1 的事实，`continue_full_build=false`、`recommendation_ready=false` 及历史任务 7 冻结均保留。v2 是本次另立的机制和合同，不通过修改旧参数、覆盖旧报告或改写 D3 来延续 v1。新合同使用 `research_authorized=true` 表示独立研究授权，不把 v1 的继续标志解释为 v2 的状态。
 
 ## 2. 最新证据身份
 
 | 来源 | 身份与用途 |
 | --- | --- |
-| 最新完整 v1 运行 | `status-fix-20260928-194626`；[汇总原件](../outputs/surge_peer_v1/status-fix-20260928-194626/report/metrics.json)、[模型评估原件](../outputs/surge_peer_v1/status-fix-20260928-194626/revision/model_evaluation.csv.gz) |
-| 历史正式 D1/D2 | `status-fix-20260928-194626-d1d2-20260929-v2`；[诊断原件](../outputs/surge_peer_v1/diagnostics/status-fix-20260928-194626-d1d2-20260929-v2/metrics.json)；名称中的 `-v2` 是诊断产物修订，不是本次策略 v2 |
+| 最新完整 v1 运行 | `status-fix-20260928-194626`；[汇总原件](../../../../outputs/surge_peer_v1/status-fix-20260928-194626/report/metrics.json)、[模型评估原件](../../../../outputs/surge_peer_v1/status-fix-20260928-194626/revision/model_evaluation.csv.gz) |
+| 历史正式 D1/D2 | `status-fix-20260928-194626-d1d2-20260929-v2`；[诊断原件](../../../../outputs/surge_peer_v1/diagnostics/status-fix-20260928-194626-d1d2-20260929-v2/metrics.json)；名称中的 `-v2` 是诊断产物修订，不是本次策略 v2 |
 | 用户手动工程诊断 | `engineering-review-20260930-221555-2e51671b`；2026-09-30 运行，日志耗时 **19.28 秒** |
-| 保存产物工程复核 | [verification.json](../outputs/surge_peer_v1/reviews/engineering-review-20260930-221555-2e51671b-verification.json)，状态 `passed`，复核耗时 **4.09 秒**；与诊断运行耗时分别记录 |
+| 保存产物工程复核 | [verification.json](../../../../outputs/surge_peer_v1/reviews/engineering-review-20260930-221555-2e51671b-verification.json)，状态 `passed`，复核耗时 **4.09 秒**；与诊断运行耗时分别记录 |
 | 工程复核范围 | 2 份来源 manifest、88 个消费文件哈希及大小、13 个新输出文件哈希、13 个历史输出文件哈希；11 张 CSV 与历史结果一致；40 个状态组、20 个成本组、160 个标签组守恒 |
 
 上述复核证明保存产物的工程一致性，不构成新策略、真实供应商或独立样本外验证。本地 `outputs/` 原件不提交 Git；本地链接只在持有产物的工作区可用。
 
-本轮直接核对保存的汇总、评估及复核记录，并通过 `data.repository` 只读查询日期边界、交易日和分区观测。没有重新执行 v1、扫描全历史逐股字段、计算活动库全文件哈希或调用供应商。此前完整哈希核验范围保留在 [v1 路线图](surge-peer-v1-next-development.md)，不冒充本轮重新完成。
+本轮直接核对保存的汇总、评估及复核记录，并通过 `data.repository` 只读查询日期边界、交易日和分区观测。没有重新执行 v1、扫描全历史逐股字段、计算活动库全文件哈希或调用供应商。此前完整哈希核验范围保留在 [v1 路线图](../../../archive/surge-v1/surge-peer-v1-next-development.md)，不冒充本轮重新完成。
 
 ## 3. v1 结果：策略尚未通过
 
@@ -136,7 +136,7 @@ v1 的 [D3 决策](surge-peer-v1-diagnostic-decision.md)继续解释当时结束
 
 ### 6.2 已见数据
 
-[平台模型验收](model-correctness-observation-acceptance.md)记载，模型训练用到 2026-06-12，研究评价用到 2026-09-07。[Round2 M2](archive/swing-round2-m2-rule-research-20260924.md)的信号到 2026-09-04、账户到 2026-09-10。这些范围与最终半年重叠。
+[平台模型验收](../../../platform/model-correctness-observation-acceptance.md)记载，模型训练用到 2026-06-12，研究评价用到 2026-09-07。[Round2 M2](../../../archive/swing-round2-m2-rule-research-20260924.md)的信号到 2026-09-04、账户到 2026-09-10。这些范围与最终半年重叠。
 
 因此，本轮窗口是**已见历史上的冻结验收窗口**，`is_independent_out_of_sample=false`。从 v2 配方冻结起不再查看该段收益调参，可以减少本轮反馈，但不能消除此前观察和研究选择造成的污染。95% 区间也不能恢复独立身份。
 

@@ -2,7 +2,7 @@
 
 当前已实现的第二阶段技术特征集中在 [platform_features.py](platform_features.py)，由数据集批次流程传入 repository 读取的 raw 帧，计算价格、成交、滚动技术指标及市场/板块截面特征。因子计算不直接访问 Tushare 或 DuckDB，不写数据库。
 
-64 列名称、顺序及标签注册在 [selection/dataset_contract.py](../selection/dataset_contract.py)；完整公式以[数据集与模型合同](../../../docs/platform-dataset-model-development-plan.md)为准。不要在模型模块重算特征，也不要从旧策略归档恢复另一套指标合同。
+64 列名称、顺序及标签注册在 [selection/dataset_contract.py](../selection/dataset_contract.py)；完整公式以[数据集与模型合同](../../../docs/platform/platform-dataset-model-development-plan.md)为准。不要在模型模块重算特征，也不要从旧策略归档恢复另一套指标合同。
 
 ## 已实现的时间边界
 

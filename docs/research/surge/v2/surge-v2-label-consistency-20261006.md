@@ -32,6 +32,6 @@ Write-Host ('exit_code=' + $LASTEXITCODE)
 
 本次改变build/study/review关联源码哈希；旧ID不得以新代码resume或重新发布复核/freeze。旧产物只作为保存事实与历史验收证据使用，旧全套通过也不能替代本次检查。
 
-本轮工程修订已具备完整离线验收证据，详见[正式验收记录](../outputs/verification/surge-v2-label-consistency-20261006/acceptance-20261006/report.md)；真实长任务仍需6组因子变化解释及独立权益输入/执行合同、新研究ID和合法父链，不直接启动旧final。
+本轮工程修订已具备完整离线验收证据，详见[正式验收记录](../../../../outputs/verification/surge-v2-label-consistency-20261006/acceptance-20261006/report.md)；真实长任务仍需6组因子变化解释及独立权益输入/执行合同、新研究ID和合法父链，不直接启动旧final。
 
-背景见[路径复现](../outputs/surge_peer_v2/surge-v2-20261003-095226-644c0491/reports/equity-path-reproduction-20261006/report.md)和[完整权益执行草案](surge-equity-execution-draft-20261006.md)。
+背景见[路径复现](../../../../outputs/surge_peer_v2/surge-v2-20261003-095226-644c0491/reports/equity-path-reproduction-20261006/report.md)和[完整权益执行草案](../precision/surge-equity-execution-draft-20261006.md)。

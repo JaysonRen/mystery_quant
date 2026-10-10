@@ -27,12 +27,12 @@
 
 对212条任务逐条给出可复核状态，保证100个已有发行人证据任务与112个成因待明任务不混淆；计数不作为独立统计样本。登记资格诊断缺证是合法结果，不能通过填默认登记日或改门槛补齐。发现成交/历史冲突停止该事件的资格判定并保留发现项。诊断完成不等于下一策略研究已立项。
 
-现有持仓结果为44个保存登记日持仓、56个除权日新仓、112个成因待明。当前公告时点核查见[披露索引报告](../outputs/surge_peer_v2/surge-v2-20261003-095226-644c0491/reports/equity-publication-20261006/report.md)。完整权益执行范围仍以[执行草案](surge-equity-execution-draft-20261006.md)准备独立合同。
+现有持仓结果为44个保存登记日持仓、56个除权日新仓、112个成因待明。当前公告时点核查见[披露索引报告](../../../../outputs/surge_peer_v2/surge-v2-20261003-095226-644c0491/reports/equity-publication-20261006/report.md)。完整权益执行范围仍以[执行草案](surge-equity-execution-draft-20261006.md)准备独立合同。
 
 ## 本轮实现状态
 
 纯计算接口已实现于src/mystery_quant/research/surge_equity_eligibility.py，不接入账户或CLI运行。24项合成反例通过，Ruff、format及mypy通过；当前工作树还含其他已有工程改动，全套检查将覆盖执行时整个工作树，不能沿用此前789项验收。
 
-保存输入诊断逐项验证212个买入批次：44个登记日保存持仓、56个登记后入场、112个成因待明。公告索引层级为84个current_index_only、128个unknown（其中112个成因待明、16个文灿索引缺证）；没有first_publication_verified。完整文件身份及结果见[本轮诊断报告](../outputs/surge_peer_v2/surge-v2-20261003-095226-644c0491/reports/equity-registration-v1-20261006/report.md)。解除未知账户仍为0。
+保存输入诊断逐项验证212个买入批次：44个登记日保存持仓、56个登记后入场、112个成因待明。公告索引层级为84个current_index_only、128个unknown（其中112个成因待明、16个文灿索引缺证）；没有first_publication_verified。完整文件身份及结果见[本轮诊断报告](../../../../outputs/surge_peer_v2/surge-v2-20261003-095226-644c0491/reports/equity-registration-v1-20261006/report.md)。解除未知账户仍为0。
 
-全套检查交接脚本：outputs/verification/surge-equity-eligibility-20261006/run-checks.ps1。运行前后登记源码、测试、配置及本合同身份；用户运行后由助手核验日志与哈希。全套检查已完成并于2026-10-07验收：854项pytest通过，覆盖率84%，四检查退出码均0；7份登记运行文件及234项运行输入身份匹配。见[完整验收记录](../outputs/verification/surge-equity-eligibility-20261006/acceptance-20261006/report.md)。
+全套检查交接脚本：outputs/verification/surge-equity-eligibility-20261006/run-checks.ps1。运行前后登记源码、测试、配置及本合同身份；用户运行后由助手核验日志与哈希。全套检查已完成并于2026-10-07验收：854项pytest通过，覆盖率84%，四检查退出码均0；7份登记运行文件及234项运行输入身份匹配。见[完整验收记录](../../../../outputs/verification/surge-equity-eligibility-20261006/acceptance-20261006/report.md)。

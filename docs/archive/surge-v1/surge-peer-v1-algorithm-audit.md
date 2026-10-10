@@ -158,16 +158,16 @@ stock_basic 的 L/D 行数跨六个快照合计为 31,293/1,998，**不是** 1,9
 
 ## 4. 历史失败经验与本轮响应
 
-以下是归档记录，本次没有重新计算旧实验的逐笔收益。原 outputs 已删除的事实以[当前实验索引](archive/README.md)为准；旧归档中的“本机保留”只描述当时状态。
+以下是归档记录，本次没有重新计算旧实验的逐笔收益。原 outputs 已删除的事实以[当前实验索引](../README.md)为准；旧归档中的“本机保留”只描述当时状态。
 
 | 旧证据 | 已知事实 | 本轮响应 |
 | --- | --- | --- |
-| [旧涨停研究](archive/limit-up-experiment-history.md) | 分类/排名改善未稳定转成费后账户收益 | 分别报告触价、止盈和费用后收益 |
-| [多因子共振](archive/multi-factor-resonance-failure-lessons.md) | 输入缺失、因子筛选拒绝和经济门槛失败不同 | 数据身份、程序状态、经济判断分列 |
-| [short_swing_v1](archive/short-swing-rule-research-rejection-20260921.md) | 62 笔，总收益 -2.912380%，25bp -5.854080% | 不用小样本相对排名包装正证据 |
-| [Round2 M2](archive/swing-round2-m2-rule-research-20260924.md) | 2,460 笔，基本账户 -75.245280%，25bp -96.683820% | 先小诊断，不先构建全历史复杂账户 |
-| [Round2 M3](archive/experiment-consolidation-20260924.md) | 两个模型均未通过校准；求解器修复后仍亏损 | 原生接口修复不等于经济改善 |
-| [V3 首折](archive/swing-v3-first-fold-insufficient-evidence-20260925.md) | 校准 B 仅 4 笔、2 个入场日，后续未运行 | 同时查看收益和实际机会数；不调整筛选线制造通过 |
+| [旧涨停研究](../limit-up-experiment-history.md) | 分类/排名改善未稳定转成费后账户收益 | 分别报告触价、止盈和费用后收益 |
+| [多因子共振](../multi-factor-resonance-failure-lessons.md) | 输入缺失、因子筛选拒绝和经济门槛失败不同 | 数据身份、程序状态、经济判断分列 |
+| [short_swing_v1](../short-swing-rule-research-rejection-20260921.md) | 62 笔，总收益 -2.912380%，25bp -5.854080% | 不用小样本相对排名包装正证据 |
+| [Round2 M2](../swing-round2-m2-rule-research-20260924.md) | 2,460 笔，基本账户 -75.245280%，25bp -96.683820% | 先小诊断，不先构建全历史复杂账户 |
+| [Round2 M3](../experiment-consolidation-20260924.md) | 两个模型均未通过校准；求解器修复后仍亏损 | 原生接口修复不等于经济改善 |
+| [V3 首折](../swing-v3-first-fold-insufficient-evidence-20260925.md) | 校准 B 仅 4 笔、2 个入场日，后续未运行 | 同时查看收益和实际机会数；不调整筛选线制造通过 |
 
 V3-0 对旧 M2 的现金归因记录毛损益 +1,277,980 分、费用及冲击 5,040,244 分、净损益 -3,762,264 分。这解释旧账户的成本侵蚀，不能据此断言本轮所有亏损也都由费用造成。两套研究的样本、政策和账户不同。
 
@@ -406,7 +406,7 @@ shape Top1 其余状态为最低股数不足 4、未买入 4、公司行为未�
 
 ### 8.5 2026-09-28 状态传递修复后复现验收
 
-验收身份为 `status-fix-20260928-194626`，原样、工程修订和[本地对账报告](../outputs/surge_peer_v1/status-fix-20260928-194626/report/audit.md)分别保存在同名 run 的 `original/`、`revision/`、`report/`。两份复现 manifest 均为 `execution_status=completed`，原样 `rule-probe` 和 `model-probe` 退出码均为 0；数据库 SHA-256 同为 `1a62e22bc4bd1b272e80ad0c1ac7f50f08244469eeccf8e401c2f43a07a5ee9d`。修订版 21 个月的 216 个已列文件哈希全部匹配，报告 manifest 对两份来源 manifest 及 `metrics.json`、`audit.md` 的哈希也匹配；修订 manifest 记录的状态传递相关源码哈希与验收时工作树一致。
+验收身份为 `status-fix-20260928-194626`，原样、工程修订和[本地对账报告](../../../outputs/surge_peer_v1/status-fix-20260928-194626/report/audit.md)分别保存在同名 run 的 `original/`、`revision/`、`report/`。两份复现 manifest 均为 `execution_status=completed`，原样 `rule-probe` 和 `model-probe` 退出码均为 0；数据库 SHA-256 同为 `1a62e22bc4bd1b272e80ad0c1ac7f50f08244469eeccf8e401c2f43a07a5ee9d`。修订版 21 个月的 216 个已列文件哈希全部匹配，报告 manifest 对两份来源 manifest 及 `metrics.json`、`audit.md` 的哈希也匹配；修订 manifest 记录的状态传递相关源码哈希与验收时工作树一致。
 
 逐键核验 `input_status.csv`、`features.csv.gz` 与规则候选：状态表合计 1,878,278 行 `valid`、9,036 行 `unknown`，无 `invalid`；其中落在信号日特征表的 6,439 条非 `valid` 行全部为 `eligibility_status=unknown`，原因区分 `input_unknown`，没有进入 1,668 条规则候选。307,756 条模型特征均为合格行，461,512 条预测记录的键均能在模型特征中找到。真实窗口没有 `invalid` 行，不能以此代替无效行情的离线合成回归测试；用户手动运行的全套 pytest 结果未纳入本次产物验收记录。
 
@@ -439,7 +439,7 @@ shape Top1 其余状态为最低股数不足 4、未买入 4、公司行为未�
 
 #### 8.6.2 最新完整汇总
 
-来源为最新运行的 [metrics.json](../outputs/surge_peer_v1/status-fix-20260928-194626/report/metrics.json) 和 [model_evaluation.csv.gz](../outputs/surge_peer_v1/status-fix-20260928-194626/revision/model_evaluation.csv.gz)。以下“均值”均为已解决事件平均净收益。规则为 2021/2023/2025 一季度冻结窗口，模型为 2024 一季度测试窗口；模型表仅列原评估的 25bp/边场景，不补造模型 10bp 汇总。
+来源为最新运行的 [metrics.json](../../../outputs/surge_peer_v1/status-fix-20260928-194626/report/metrics.json) 和 [model_evaluation.csv.gz](../../../outputs/surge_peer_v1/status-fix-20260928-194626/revision/model_evaluation.csv.gz)。以下“均值”均为已解决事件平均净收益。规则为 2021/2023/2025 一季度冻结窗口，模型为 2024 一季度测试窗口；模型表仅列原评估的 25bp/边场景，不补造模型 10bp 汇总。
 
 | 规则配方 | 排名 | 冲击/边 | 信号 | 已解决 | 均值 |
 | --- | --- | --- | ---: | ---: | ---: |
@@ -471,23 +471,23 @@ shape Top1 其余状态为最低股数不足 4、未买入 4、公司行为未�
 
 | ID | 当前状态 | 实现、测试或产物依据与剩余边界 |
 | --- | --- | --- |
-| A01 | 已披露限制 | [数据合同实现](../src/mystery_quant/dataset/surge_workflow.py)与原开发书第 2.2 节保留 observed_calendar_only；[数据测试](../tests/test_surge_data.py)覆盖缺日，不构成官方日历完整性证明 |
+| A01 | 已披露限制 | [数据合同实现](../../../src/mystery_quant/dataset/surge_workflow.py)与原开发书第 2.2 节保留 observed_calendar_only；[数据测试](../../../tests/test_surge_data.py)覆盖缺日，不构成官方日历完整性证明 |
 | A02 | 已披露限制 | 最新 revision manifest 的 known_limitations 与来源快照只支持日期截断；没有完整历史供应商知识时点 |
-| A03 | 已修订；真实覆盖有限 | [复现编排](../src/mystery_quant/research/surge_replay.py)消费观测和 input_status 并传入特征；[复现测试](../tests/test_surge_replay.py)覆盖 invalid，真实状态验收见第 8.5 节，其窗口没有 invalid 行 |
-| A04 | 已修订；日内证据仍受限 | [政策](../src/mystery_quant/strategies/surge_policy.py)使用开盘停牌语义；[标签测试](../tests/test_surge_labels.py)覆盖复牌、D4 停牌及日内暂停未知；不证明实际成交 |
-| A05 | 已修订 | [特征](../src/mystery_quant/factors/surge_features.py)逐列有效集合归一化；[特征测试](../tests/test_surge_features.py)覆盖邻居成交额缺失；未隔离测量单项收益贡献 |
+| A03 | 已修订；真实覆盖有限 | [复现编排](../../../src/mystery_quant/research/surge_replay.py)消费观测和 input_status 并传入特征；[复现测试](../../../tests/test_surge_replay.py)覆盖 invalid，真实状态验收见第 8.5 节，其窗口没有 invalid 行 |
+| A04 | 已修订；日内证据仍受限 | [政策](../../../src/mystery_quant/strategies/surge_policy.py)使用开盘停牌语义；[标签测试](../../../tests/test_surge_labels.py)覆盖复牌、D4 停牌及日内暂停未知；不证明实际成交 |
+| A05 | 已修订 | [特征](../../../src/mystery_quant/factors/surge_features.py)逐列有效集合归一化；[特征测试](../../../tests/test_surge_features.py)覆盖邻居成交额缺失；未隔离测量单项收益贡献 |
 | A06 | 已修订 | 同一特征实现及测试覆盖月初冻结和并列排序；原样 argpartition 身份保留，不覆盖原图 |
-| A07 | 独立事件已修订；账户阶段冻结 | [政策 buy_quantity](../src/mystery_quant/strategies/surge_policy.py)按冲击后价格、股数规则和含费预算计算；[标签测试](../tests/test_surge_labels.py)覆盖预算与股数。跨事件共享现金、仓位和风险预算仍属任务 7 |
-| A08 | 已修订；原型逐键归因缺证 | [标签实现](../src/mystery_quant/dataset/surge_labels.py)对执行与公司行为检查使用实际访问范围；标签测试覆盖退出后公司行为不影响修订收益。描述性触价仍看其自身定义的窗口，不等于实际止盈 |
+| A07 | 独立事件已修订；账户阶段冻结 | [政策 buy_quantity](../../../src/mystery_quant/strategies/surge_policy.py)按冲击后价格、股数规则和含费预算计算；[标签测试](../../../tests/test_surge_labels.py)覆盖预算与股数。跨事件共享现金、仓位和风险预算仍属任务 7 |
+| A08 | 已修订；原型逐键归因缺证 | [标签实现](../../../src/mystery_quant/dataset/surge_labels.py)对执行与公司行为检查使用实际访问范围；标签测试覆盖退出后公司行为不影响修订收益。描述性触价仍看其自身定义的窗口，不等于实际止盈 |
 | A09 | 已披露限制；账户阶段冻结 | 标签保留 exit_limit_blocked 和空收益，D4 停牌测试覆盖；尚无延期占仓与可卖退出的账户路径，不补零、不释放虚构现金 |
-| A10 | 已修订；配对诊断待做 | 标签与[规则汇总](../src/mystery_quant/research/surge_probe.py)分别保存双场景；标签测试覆盖不同退出日期，规则测试覆盖状态分母。共同已解决样本的系统诊断列入新路线图 D1 |
+| A10 | 已修订；配对诊断待做 | 标签与[规则汇总](../../../src/mystery_quant/research/surge_probe.py)分别保存双场景；标签测试覆盖不同退出日期，规则测试覆盖状态分母。共同已解决样本的系统诊断列入新路线图 D1 |
 | A11 | 已披露限制 | 标签显式标记 intraday_order_ambiguous；标签测试覆盖双触价与跳空。日线代理仍不能证明成交顺序或严格上下界 |
 | A12 | 已修订；解释边界保留 | 标签分开保存触价、先于止损代理、次日收盘涨停与净收益；D1 禁卖等标签测试存在。target_before_stop_proxy 源自止盈退出原因，不是另一份独立成交证据 |
 | A13 | 已披露限制 | 附录 A 的 d4net 保留为原始简化描述，不能替代当前政策；新诊断不改退出期限，也不伪造独立 D4 反事实收益 |
 | A14 | 已修订 | 政策 cents/net_trade 复用金额分取整和费用计算，冲击不重复扣；标签测试覆盖费用场景。仍为代理现金流，不是券商账单 |
 | A15 | 已披露限制；账户阶段冻结 | 原开发书第 9 节与任务 7 仍为设计；目前报告是独立事件均值，无共享资金 NAV、CAGR 或真实账户收益 |
 | A16 | 固定定义已披露 | 特征实现和原开发书第 3—4 节保留完整当日 raw 横截面基准；未来扰动测试存在，不因结果改成更有利基准 |
-| A17 | 已修订 | [模型后端](../src/mystery_quant/model/surge_backend.py)使用 native LightGBM；[模型测试](../tests/test_surge_model.py)包含 native API 冒烟，本次未执行，不新增 sklearn 依赖 |
+| A17 | 已修订 | [模型后端](../../../src/mystery_quant/model/surge_backend.py)使用 native LightGBM；[模型测试](../../../tests/test_surge_model.py)包含 native API 冒烟，本次未执行，不新增 sklearn 依赖 |
 | A18 | 修订产物身份已补；原始证据仍缺失 | 最新 revision 有逐事件、预测、输入身份和哈希；original 仍只有日志，没有逐笔原型和原始权重，也无原运行峰值 RSS。按 correction_diff_status 登记缺口并结束当前追补，不声称完整逐笔审计 |
 
 任务 1—5 的工程交付、状态修复及任务 6 汇总可核对；任务 6 的逐键部分未交付，登记后结束当前追补。D1 执行/成本诊断、D2 校准/联动诊断已使用保存产物完成；D3 [决策](surge-peer-v1-diagnostic-decision.md)为结束当前研究，不因诊断完成而调 v1 参数或解锁任务 7。
@@ -540,7 +540,7 @@ import re
 import subprocess
 import sys
 
-document = Path("docs/surge-peer-v1-algorithm-audit.md").read_text(encoding="utf-8")
+document = Path("docs/archive/surge-v1/surge-peer-v1-algorithm-audit.md").read_text(encoding="utf-8")
 for name in ("rule-probe", "model-probe"):
     pattern = (
         r"<!-- BEGIN:" + name + r" -->\n"

@@ -14,7 +14,7 @@
 | Round2 M2 固定规则 | [M2 完整档案](swing-round2-m2-rule-research-20260924.md)；`20260923T175153102793Z-round2-rule-8872082ae354` | 2,460 笔完成交易；基本账户 `-75.245280%`，最大回撤 `-75.540211%`，25 bp 为 `-96.683820%`；`research_rejected` | 规则跑赢 199/200 个也亏损的随机账户不能替代正绝对收益；保留完整账户和成本压力原件 |
 | Round2 M3 线性/树模型 | 见下节模型运行 ID 和校准原件 | 两个固定配方都被校准价值门槛拒绝；未发布模型 `current.json`，M4 五组账户比较和 M5 前瞻观察均没有本机已完成证据 | 求解器收敛修复与标签分块 dtype 修复只是代码正确性；不能据此将负收益的模型改判通过 |
 
-平台 revision 4 的两份优化报告 `20260909T123443523488Z-1203733a8c44`、`20260910T211524442864Z-1203733a8c44` 均在内层拒绝；后续普通训练不是受控候选晋级，详见[模型验收记录](../model-correctness-observation-acceptance.md)。本表不宣称平台当前模型交易盈利。
+平台 revision 4 的两份优化报告 `20260909T123443523488Z-1203733a8c44`、`20260910T211524442864Z-1203733a8c44` 均在内层拒绝；后续普通训练不是受控候选晋级，详见[模型验收记录](../platform/model-correctness-observation-acceptance.md)。本表不宣称平台当前模型交易盈利。
 
 ## M3 固定模型结果
 
@@ -63,6 +63,6 @@ d0763cd1fbb88df3dbbb0beec174d6cdbf17e1140a609886260782da3fe548ba
 - 保留 `data/market.duckdb`、仓库外备份、`.env`（只在可信本机保管，不写入文档/Git）、`uv.lock`、源码和配置。
 - 保留 `outputs/datasets/limit_up/`、`outputs/models/limit_up/current.json` 及全部已安装权重/运行目录、`outputs/research/model_observations/`；旧指针和新平台指针分开核对。
 - 保留正式 `outputs/short_swing/` 全部内容，包括旧 `c99d...` generation、Round2 `8872...` generation、两份规则研究、三次模型校准及审计；`outputs/short_swing/current.json` 是旧数据集指针，Round2 数据集指针在其合同目录下，不能相互替换。
-- 保留其它 `outputs/research/`、预测、历史平台缓存和未跟踪临时文档，因本次没有证据证明它们可安全丢弃或无需迁移。迁移方案见[迁移清单](../portable-setup.md)。
+- 保留其它 `outputs/research/`、预测、历史平台缓存和未跟踪临时文档，因本次没有证据证明它们可安全丢弃或无需迁移。迁移方案见[迁移清单](../guides/portable-setup.md)。
 
 此归档只记录截至归档日期的证据和显式隔离对象；后续 Git 交付仅包含源码与文档，不自动触发原始库同步、全历史构建、训练、M4 或 M5。

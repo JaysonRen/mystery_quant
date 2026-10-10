@@ -24,6 +24,6 @@ strategies.surge_v2_factor_policy提供统一assess_factor_evidence和窗口判�
 
 新增35项反例覆盖6组真实数值模式、绝对/相对/三位舍入边界、缺因子、真实事件、累计漂移、恢复、锚点篡改、开盘买卖事实、控制政策混用、跨分片参考价与缺日，以及两成本×两触价顺序下账户/独立事件/控制/只读复核一致性。原执行与标签测试同时回归；标准Ruff、format、mypy、pytest按顺序执行。
 
-长任务由用户运行：outputs/verification/surge-factor-precision-20261007/run-checks.ps1。每次创建独占目录，登记源码、测试、配置、本合同及脚本身份，前后身份不同或任何阶段非0即失败。全套完成后助手核对日志和哈希。本合同初次发布时全套尚未完成，854项是上一源码身份历史验收。2026-10-07已完成正式验收：889项pytest通过，46分56秒、覆盖率84%，四阶段退出码0；7份运行文件及236项输入身份匹配。见[全套验收](../outputs/verification/surge-factor-precision-20261007/acceptance-20261007/report.md)。
+长任务由用户运行：outputs/verification/surge-factor-precision-20261007/run-checks.ps1。每次创建独占目录，登记源码、测试、配置、本合同及脚本身份，前后身份不同或任何阶段非0即失败。全套完成后助手核对日志和哈希。本合同初次发布时全套尚未完成，854项是上一源码身份历史验收。2026-10-07已完成正式验收：889项pytest通过，46分56秒、覆盖率84%，四阶段退出码0；7份运行文件及236项输入身份匹配。见[全套验收](../../../../outputs/verification/surge-factor-precision-20261007/acceptance-20261007/report.md)。
 
 工程全套验收后收敛新研究输入和运行合同，准备新ID的audit/build/study命令交用户执行。当前没有新的真实收益、模型或final结果。重复使用已见研究区间须披露事后执行修订，不声称独立未见样本验证；沿用研究收益、回撤、样本门槛必须逐项冻结。

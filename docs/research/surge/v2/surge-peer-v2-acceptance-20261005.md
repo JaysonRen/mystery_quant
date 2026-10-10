@@ -42,10 +42,10 @@ freeze 耗时 5,429.41 秒（约 1 小时 30 分钟），完成真实来源和�
 ## 原件与后续边界
 
 - [开发合同](surge-peer-v2-development.md)、[研究审计](surge-peer-v2-algorithm-audit.md)。
-- [正式 study 复核](../outputs/surge_peer_v2/surge-v2-20261003-095226-644c0491/review/study/verification.json)、[复核日志](../outputs/surge_peer_v2/surge-v2-20261003-095226-644c0491/logs/review-study-9729a3ba885c48418ae87c04caf9d963.log)。
-- [正式停止决策](../outputs/surge_peer_v2/surge-v2-20261003-095226-644c0491/freeze/decision.json)、[freeze 日志](../outputs/surge_peer_v2/surge-v2-20261003-095226-644c0491/logs/freeze-1bfb75c298b849b69ced3a064f31ce7d.log)。
-- [study 选择](../outputs/surge_peer_v2/surge-v2-20261003-095226-644c0491/study/selection.json)。
-- [全量归因报告](../outputs/surge_peer_v2/surge-v2-20261003-095226-644c0491/reports/full-attribution-20261005/report.md)、[未知权益明细](../outputs/surge_peer_v2/surge-v2-20261003-095226-644c0491/reports/full-attribution-20261005/unknown_equity_events.csv)。
+- [正式 study 复核](../../../../outputs/surge_peer_v2/surge-v2-20261003-095226-644c0491/review/study/verification.json)、[复核日志](../../../../outputs/surge_peer_v2/surge-v2-20261003-095226-644c0491/logs/review-study-9729a3ba885c48418ae87c04caf9d963.log)。
+- [正式停止决策](../../../../outputs/surge_peer_v2/surge-v2-20261003-095226-644c0491/freeze/decision.json)、[freeze 日志](../../../../outputs/surge_peer_v2/surge-v2-20261003-095226-644c0491/logs/freeze-1bfb75c298b849b69ced3a064f31ce7d.log)。
+- [study 选择](../../../../outputs/surge_peer_v2/surge-v2-20261003-095226-644c0491/study/selection.json)。
+- [全量归因报告](../../../../outputs/surge_peer_v2/surge-v2-20261003-095226-644c0491/reports/full-attribution-20261005/report.md)、[未知权益明细](../../../../outputs/surge_peer_v2/surge-v2-20261003-095226-644c0491/reports/full-attribution-20261005/unknown_equity_events.csv)。
 
 正式复核和无候选停止登记均已完成；本轮没有需要继续补跑的阶段。最终段不为补齐流程而运行，不调整参数或门槛。
 

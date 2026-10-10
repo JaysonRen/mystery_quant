@@ -26,7 +26,7 @@
 > 复现为负或证据不足时保存结果并停止。技术错误可以修正，但必须保留原结果、新版本和差异归因。
 > 不自动运行全历史构建、完整训练、模型晋级、根级 run、真实回补、通知、交易、commit 或 push。
 
-优先级：用户本次明确指令 > [协作规则](../AGENTS.md)、[编码规范](coding-standard.md)和[当前架构](architecture.md) > 本文件的实现约定。旧实验只作为[经验索引](archive/README.md)，不得自动继承其阈值或后续阶段。
+优先级：用户本次明确指令 > [协作规则](../../../AGENTS.md)、[编码规范](../../coding-standard.md)和[当前架构](../../architecture.md) > 本文件的实现约定。旧实验只作为[经验索引](../README.md)，不得自动继承其阈值或后续阶段。
 
 ### 0.1 三种状态必须分开
 
@@ -62,7 +62,7 @@
 
 ## 2. 数据边界、单位与来源身份
 
-正式读取经 [data.repository](../src/mystery_quant/data/repository.py)，字段和主键以 [TableSchema](../src/mystery_quant/data/schemas.py) 为准。不新增 raw 表、不访问新供应商接口、不要求用户事先准备 prices.csv。
+正式读取经 [data.repository](../../../src/mystery_quant/data/repository.py)，字段和主键以 [TableSchema](../../../src/mystery_quant/data/schemas.py) 为准。不新增 raw 表、不访问新供应商接口、不要求用户事先准备 prices.csv。
 
 ### 2.1 字段消费合同
 
@@ -257,7 +257,7 @@ Top1 是已冻结 Top5 的第一名；开盘未买入、最低股数不足和未
 | `pending_label` | null | 数据自然尾部尚未覆盖 D4 |
 | `right_censored` | null | 观察结束时仍未解决，保存最后已知状态与估值质量 |
 
-对原脚本的 `has_suspend` 简化进行修订时，复用现有 [swing_events](../src/mystery_quant/selection/swing_events.py) 与 [swing_policy](../src/mystery_quant/strategies/swing_policy.py) 的时点/证据思路，而不是把未来日内暂停状态放进 T 日特征。需要的修订列举在配套审计中；禁止就收益结果选择处理方式。
+对原脚本的 `has_suspend` 简化进行修订时，复用现有 [swing_events](../../../src/mystery_quant/selection/swing_events.py) 与 [swing_policy](../../../src/mystery_quant/strategies/swing_policy.py) 的时点/证据思路，而不是把未来日内暂停状态放进 T 日特征。需要的修订列举在配套审计中；禁止就收益结果选择处理方式。
 
 工程版计算费用时价格为分、股数为整数，费用使用 ROUND_HALF_UP 到分。若已通过买卖价格施加冲击，调用既有 fee_breakdown 时 impact 必须为 0，不能再扣一次冲击费。卖出触价本身只能得到代理成交；同日双触价保留 `intraday_order_ambiguous=true`，采用先止损的主代理，同时单独报告另一顺序敏感性，不能称其为严格损失下界。
 
@@ -277,7 +277,7 @@ Top1 是已冻结 Top5 的第一名；开盘未买入、最低股数不足和未
 
 ## 7. 唯一学习配方、切分与校准
 
-只使用原生 LightGBM；[项目依赖](../pyproject.toml)没有 scikit-learn，不能调用 LGBMRegressor 后自行安装新依赖。
+只使用原生 LightGBM；[项目依赖](../../../pyproject.toml)没有 scikit-learn，不能调用 LGBMRegressor 后自行安装新依赖。
 
 ```json
 {
@@ -398,7 +398,7 @@ build_surge_report(run_dir) -> Path
 
 它是待验证的风险政策，不是已实现的 10% 损失保证。手算：主板 10 元买入、名义止损 9.60 元、q=1,000 股，价格损失为 400 元；还需计费用和冲击。不能仅以 400<=500 判定通过完整风险预算。
 
-既有 [backtest.engine](../src/mystery_quant/backtest/engine.py) 是收盘决策/开盘处理的旧研究引擎；不能把日内 high/low 塞入旧 OpenEvent，借此假装具备盘中成交时点。
+既有 [backtest.engine](../../../src/mystery_quant/backtest/engine.py) 是收盘决策/开盘处理的旧研究引擎；不能把日内 high/low 塞入旧 OpenEvent，借此假装具备盘中成交时点。
 
 ### 9.2 候选记录字段与空结果
 
@@ -499,7 +499,7 @@ build_surge_report(run_dir) -> Path
 
 **2026-09-29 收尾决定：汇总报告已交付；原型逐键差异登记为证据缺口，结束当前追补。** 下段“部分完成”描述原完整合同的履约范围，不是要求继续重跑原实验。逐键产物不标为已交付，也不伪造空表表示无差异；新的执行、成本和校准诊断移至[后续路线图](surge-peer-v1-next-development.md)。
 
-**进度：部分完成。** `research/surge_reporting.py` 已对 9 月 27 日和 28 日的已保存原样日志与修订产物完成哈希、规则状态、模型评估和汇总层对账；两次均生成 `report/metrics.json`、`report/audit.md`、`report/manifest.json`，`tests/test_surge_reporting.py` 提供合成验收。原样脚本只保存汇总 stdout，没有逐笔原型 CSV，故逐键 `correction_diff.csv.gz` 仍不可得；不得凭汇总值伪造逐笔配对。任务 1 的 `input_status` 已接入任务 3 特征资格及规则冻结；9 月 28 日 `status-fix-20260928-194626` 的修复后复现验收见[审计补记](surge-peer-v1-algorithm-audit.md)和[本地报告](../outputs/surge_peer_v1/status-fix-20260928-194626/report/audit.md)：6,439 条信号日非 `valid` 特征行均为 `unknown`，无违规进入规则候选；本窗口无 `invalid` 行，其行为仍由离线合成测试覆盖。25bp/边结论仍为负，继续标志仍为 false，不把报告完成视作继续经济研究的授权。
+**进度：部分完成。** `research/surge_reporting.py` 已对 9 月 27 日和 28 日的已保存原样日志与修订产物完成哈希、规则状态、模型评估和汇总层对账；两次均生成 `report/metrics.json`、`report/audit.md`、`report/manifest.json`，`tests/test_surge_reporting.py` 提供合成验收。原样脚本只保存汇总 stdout，没有逐笔原型 CSV，故逐键 `correction_diff.csv.gz` 仍不可得；不得凭汇总值伪造逐笔配对。任务 1 的 `input_status` 已接入任务 3 特征资格及规则冻结；9 月 28 日 `status-fix-20260928-194626` 的修复后复现验收见[审计补记](surge-peer-v1-algorithm-audit.md)和[本地报告](../../../outputs/surge_peer_v1/status-fix-20260928-194626/report/audit.md)：6,439 条信号日非 `valid` 特征行均为 `unknown`，无违规进入规则候选；本窗口无 `invalid` 行，其行为仍由离线合成测试覆盖。25bp/边结论仍为负，继续标志仍为 false，不把报告完成视作继续经济研究的授权。
 
 - 前置：已取得对应实验的冻结排名与所有状态，不能只给已解决交易。
 - 允许模块：`research/surge_reporting.py`、`tests/test_surge_reporting.py`。

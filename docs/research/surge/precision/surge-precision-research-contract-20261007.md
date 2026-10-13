@@ -1,6 +1,6 @@
 # surge 微小因子政策独立研究合同（2026-10-07）
 
-状态：合同冻结，编排及900项标准全套检查验收通过；真实audit于2026-10-07完成、2026-10-08保存产物验收通过，覆盖为gaps_recorded。真实build于2026-10-09完成并通过保存产物验收，真实study于2026-10-10完成并通过保存产物验收，无候选；下一步交用户运行study只读复核。研究ID：surge-precision-20261007-v1。机器合同：[research-contract.json](../../../../outputs/surge_peer_v2/surge-precision-20261007-v1/handoff/research-contract.json)。执行政策precision_noise_v1，规则依据[执行合同](surge-factor-precision-contract-20261007.md)。用户已授权新政策与其交易/统计连锁修改，真实长任务由用户执行、助手验收。
+状态：合同冻结，编排及900项标准全套检查验收通过；真实audit于2026-10-07完成、2026-10-08保存产物验收通过，覆盖为gaps_recorded。真实build于2026-10-09完成并通过保存产物验收，真实study于2026-10-10完成并通过保存产物验收，无候选；正式study复核已通过，freeze于2026-10-12发布no_candidate / insufficient_evidence，本轮研究已停止、2026-10-13收尾验收通过，最终段未运行。研究ID：surge-precision-20261007-v1。机器合同：[research-contract.json](../../../../outputs/surge_peer_v2/surge-precision-20261007-v1/handoff/research-contract.json)。执行政策precision_noise_v1，规则依据[执行合同](surge-factor-precision-contract-20261007.md)。用户已授权新政策与其交易/统计连锁修改，真实长任务由用户执行、助手验收。
 
 ## 研究目的与证据边界
 
@@ -57,3 +57,7 @@
 ## 2026-10-10真实study验收及正式复核交接
 
 真实study约15小时21分钟完成。12965个study登记文件、864个唯一规则任务及23个源码文件身份匹配；748个NAV已知、116个未知，20个配方年度NAV缺证、4个年度门槛失败，3机制模型按合同跳过。选择重算为no_candidate，研究与freeze仍pending，不能启动final。详细收益、任务比较及验收边界见[study保存产物验收](../../../../outputs/surge_peer_v2/surge-precision-20261007-v1/reports/study-acceptance-20261010/report.md)。下一项review --scope study，预计十余小时，使用该验收目录run-review.ps1；正式复核通过后才freeze发布停止结果。上述audit/build/study交接为当时历史状态。
+
+## 2026-10-13正式停止结果验收
+
+正式study复核于2026-10-10 21:38:49完成，verification_passed=true、findings=[]；freeze于2026-10-12 18:31:26发布no_candidate / insufficient_evidence，无冻结配方。本次文件、父链、合同、27个源码身份及保存选择重算核验通过。本轮收尾完成，收益没有通过证据，最终段不适用；机器产物research_verdict=pending保持原样，停止以freeze字段为准。完整进度、收益与剩余输入问题见[收尾验收](surge-precision-acceptance-20261013.md)。本合同以上各日期交接记录说明当时状态。

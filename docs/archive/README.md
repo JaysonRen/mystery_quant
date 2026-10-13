@@ -26,3 +26,7 @@
 ## surge 历史材料与当前文档入口
 
 V1 历史文档集中于[surge-v1](surge-v1/README.md)。原 V2 停止合同及后续接口诊断见[V2 文档](../research/surge/v2/README.md)；新精度政策研究见[当前研究](../research/surge/precision/README.md)。平台规范和指南现按主题分类，完整目录见[文档导航](../README.md)。原 runtime-notes 文字原件保持原位置与内容，已有归档中的日期、旧路径和清理事实仍是历史记录。
+
+## 新精度政策研究停止（2026-10-13验收）
+
+surge-precision-20261007-v1完成真实研究、正式study复核及freeze，停止为no_candidate / insufficient_evidence；748个NAV已知、116个未知，20个配方缺证、4个年度门槛失败，最终段未运行。新政策未提供盈利证据；未知权益不补值，不据失败结果调门槛。完整结果与可复用经验见[收尾验收](../research/surge/precision/surge-precision-acceptance-20261013.md)。

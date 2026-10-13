@@ -6,7 +6,7 @@
 
 2026-10-06后续：登记资格纯诊断已实现，24项反例及212条保存记录核验通过；本轮标准全套检查已于2026-10-07验收：854项测试通过、四阶段退出码0。当前状态、结果和交接入口见[诊断合同](docs/research/surge/precision/surge-equity-eligibility-contract-20261006.md)。
 
-2026-10-07：用户确认的微小因子精度政策已作为显式执行接口实现；真实V2入口继续采用严格默认。固定容差、事件优先、累计漂移与长任务交接见[新执行合同](docs/research/surge/precision/surge-factor-precision-contract-20261007.md)。本轮标准全套检查已验收：889项pytest通过，四阶段退出码0；新政策真实回测尚未运行。 新研究合同及各阶段继承已接入，新编排900项全套检查已通过，2026-10-08真实audit保存产物验收通过（523个文件，覆盖gaps_recorded），2026-10-09真实build保存产物验收通过，2026-10-10真实study保存产物验收通过，无候选，下一步study只读复核，见[独立研究合同](docs/research/surge/precision/surge-precision-research-contract-20261007.md)。
+2026-10-07：用户确认的微小因子精度政策已作为显式执行接口实现；真实V2入口继续采用严格默认。固定容差、事件优先、累计漂移与长任务交接见[新执行合同](docs/research/surge/precision/surge-factor-precision-contract-20261007.md)。本轮标准全套检查已验收：889项pytest通过，四阶段退出码0；当时新政策真实回测尚未运行。 新研究合同及各阶段继承已接入，新编排900项全套检查已通过，2026-10-08真实audit保存产物验收通过（523个文件，覆盖gaps_recorded），2026-10-09真实build保存产物验收通过，2026-10-10真实study保存产物验收通过，无候选；正式study复核于10月10日通过，freeze于10月12日发布no_candidate / insufficient_evidence，本轮已停止，见[独立研究合同](docs/research/surge/precision/surge-precision-research-contract-20261007.md)。
 
 独立 V3 研究目前提供 `mystery-quant swing v3 plan --generation ID --cutoff YYYY-MM-DD`、`mystery-quant swing v3 diagnose --plan PLAN.json --research-run PATH`、`mystery-quant swing v3 prepare --plan PLAN.json` 和 `mystery-quant swing v3 pilot --plan PLAN.json`。计划绑定已有 generation 的观测市场日历；诊断核对规则账户现金及费用，未取得匹配的价格路径证据时标记缺失；prepare 按市场日制作gzip窄月度侧表；pilot 只执行首折拟合、两段校准和账户预算检查，不自动执行后两折。首折真实运行在校准B因入场不足停止，评价段及后两折未执行，详见[首折证据归档](docs/archive/swing-v3-first-fold-insufficient-evidence-20260925.md)与[V3 历史开发合同](docs/archive/mystery_quant_v3_development.md)。
 

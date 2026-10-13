@@ -59,8 +59,8 @@ Windows 原子替换对错误 5、32、33 最多尝试 8 次，间隔为 0.1、0
 
 ### 显式微小因子精度政策（2026-10-07）
 
-strategies.surge_v2_factor_policy实现precision_noise_v1，固定信号锚点、Decimal双容差和三位舍入一致，真实事件与参考价缺证优先。日线事件承载显式公司行为及相邻日参考价状态；dataset.execution_sessions只消费保存字段，未知清单不默认放行，日线字段不进入开盘决策。账户、标签、控制及复核共同采用显式政策身份，恢复不允许政策切换。现有真实V2编排保持strict_factor_v1默认；全套工程验收已通过（889项pytest，四阶段退出码0）；后续新合同与编排接入已完成并经900项标准检查验收，真实audit已完成并于2026-10-08通过保存产物验收，真实build已于2026-10-09通过保存产物验收，真实study于2026-10-10完成并通过保存产物验收，无候选，下一步交用户运行study只读复核。详见[执行合同](research/surge/precision/surge-factor-precision-contract-20261007.md)。
+strategies.surge_v2_factor_policy实现precision_noise_v1，固定信号锚点、Decimal双容差和三位舍入一致，真实事件与参考价缺证优先。日线事件承载显式公司行为及相邻日参考价状态；dataset.execution_sessions只消费保存字段，未知清单不默认放行，日线字段不进入开盘决策。账户、标签、控制及复核共同采用显式政策身份，恢复不允许政策切换。现有真实V2编排保持strict_factor_v1默认；全套工程验收已通过（889项pytest，四阶段退出码0）；后续新合同与编排接入已完成并经900项标准检查验收，真实audit已完成并于2026-10-08通过保存产物验收，真实build已于2026-10-09通过保存产物验收，真实study于2026-10-10完成并通过保存产物验收，无候选；正式study复核已通过，freeze于2026-10-12发布no_candidate / insufficient_evidence，本轮停止，最终段未运行。详见[执行合同](research/surge/precision/surge-factor-precision-contract-20261007.md)。
 
 ### 新政策独立研究编排（2026-10-07）
 
-surge-v2 audit新增显式--execution-contract，加载严格校验的新机器合同；build/study/review/freeze/final及final review继承已登记audit合同，原入口未传新合同仍为历史严格政策。合同包含固定精度规则、部分已知事件清单和公告内容SHA-256，策略及统计门槛保留，报告披露已见区间上的事后执行修订。合同哈希、政策和代码身份贯穿恢复与父链；阶段执行前拒绝篡改规则或清单。该接入已通过900项标准全套检查（四阶段退出码0），真实新ID audit于2026-10-07完成、2026-10-08保存产物验收通过（523个文件，覆盖gaps_recorded），build于2026-10-09完成并通过保存产物验收，study于2026-10-10完成并通过保存产物验收，无候选，正式study复核待运行；独立合同及长任务交接见[新研究合同](research/surge/precision/surge-precision-research-contract-20261007.md)。
+surge-v2 audit新增显式--execution-contract，加载严格校验的新机器合同；build/study/review/freeze/final及final review继承已登记audit合同，原入口未传新合同仍为历史严格政策。合同包含固定精度规则、部分已知事件清单和公告内容SHA-256，策略及统计门槛保留，报告披露已见区间上的事后执行修订。合同哈希、政策和代码身份贯穿恢复与父链；阶段执行前拒绝篡改规则或清单。该接入已通过900项标准全套检查（四阶段退出码0），真实新ID audit于2026-10-07完成、2026-10-08保存产物验收通过（523个文件，覆盖gaps_recorded），build于2026-10-09完成并通过保存产物验收，study于2026-10-10完成并通过保存产物验收，无候选，正式study复核已通过，freeze发布no_candidate / insufficient_evidence，本轮停止；独立合同及长任务交接见[新研究合同](research/surge/precision/surge-precision-research-contract-20261007.md)。

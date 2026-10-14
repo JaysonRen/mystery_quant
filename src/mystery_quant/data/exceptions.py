@@ -69,6 +69,7 @@ def classify_provider_exception(exc: BaseException) -> ProviderErrorCategory:
             "无权限",
             "未授权",
             "授权",
+            "积分不足",
         )
     ):
         return "permission"
@@ -82,7 +83,6 @@ def classify_provider_exception(exc: BaseException) -> ProviderErrorCategory:
             "频率",
             "限流",
             "请求过于频繁",
-            "积分不足",
         )
     ):
         return "rate_limit"

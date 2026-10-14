@@ -169,9 +169,9 @@ def run_surge_original(output_dir: Path, *, project_root: Path) -> dict[str, Any
         Script identities and output-file checksums; no engineering claims.
     """
     output_dir.mkdir(parents=True, exist_ok=False)
-    document = (project_root / "docs" / "surge-peer-v1-algorithm-audit.md").read_text(
-        encoding="utf-8"
-    )
+    document = (
+        project_root / "docs" / "archive" / "surge-v1" / "surge-peer-v1-algorithm-audit.md"
+    ).read_text(encoding="utf-8")
     scripts = {name: _audit_script(document, name) for name in _AUDIT_SHA}
     db_path = project_root / "data" / "market.duckdb"
     if not db_path.is_file():

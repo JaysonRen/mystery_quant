@@ -30,3 +30,9 @@ V1 历史文档集中于[surge-v1](surge-v1/README.md)。原 V2 停止合同及�
 ## 新精度政策研究停止（2026-10-13验收）
 
 surge-precision-20261007-v1完成真实研究、正式study复核及freeze，停止为no_candidate / insufficient_evidence；748个NAV已知、116个未知，20个配方缺证、4个年度门槛失败，最终段未运行。新政策未提供盈利证据；未知权益不补值，不据失败结果调门槛。完整结果与可复用经验见[收尾验收](../research/surge/precision/surge-precision-acceptance-20261013.md)。
+
+## 全面复盘与独立新机制（2026-10-13）
+
+[全面复盘](../research/adaptive-short/v1/retrospective-20261013.md)汇总旧实验、核对现存 surge 原件并分解代表交易成本；已删除的旧原件仍仅采用本目录归档数字。结论区分目标错配、毛收益不足、费用消耗和输入/样本缺证，不把放宽门槛解释为旧策略已成功。
+
+[adaptive-short V1](../research/adaptive-short/v1/README.md)另立短期相对回撤修复假设，最小 probe 已实现，完整工程验收与真实预检待执行。历史合同、原件和停止条件继续保留；新版不恢复旧失败实验，不把已见历史称为独立未见样本。

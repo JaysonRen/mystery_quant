@@ -402,5 +402,5 @@ def test_documented_default_date_has_no_obsolete_literal() -> None:
     ]
 
     assert offenders == []
-    audit = root / "docs" / "surge-peer-v1-algorithm-audit.md"
+    audit = root / "docs" / "archive" / "surge-v1" / "surge-peer-v1-algorithm-audit.md"
     assert "2026-08-21" in audit.read_text(encoding="utf-8")

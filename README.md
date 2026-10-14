@@ -2,6 +2,10 @@
 
 文档按主题分类，统一入口见[文档导航](docs/README.md)。
 
+2026-10-13：[adaptive-short V1](docs/research/adaptive-short/v1/README.md)首轮最小 probe 已实现：输入预检、冻结信号、独立开盘事件、历史费用、固定对照、月块恢复和停止报告。完整工程验收 960 项通过并核验；新 ID 真实预检正常完成，因权益覆盖证据不足停止为 `input_limited`，四年 probe 未启动。实际证据见[开发交付与作业交接](docs/research/adaptive-short/v1/adaptive-short-v1-implementation-20261013.md)，暂无新版历史收益结论；连续账户在取得继续证据后开发。
+
+2026-10-14：[权益小样本验收](docs/research/adaptive-short/v1/equity-input-acceptance-20261014.md)完成：997 项完整工程验收通过并核验；四股 Tushare 分红查询均成功，共 236 行、67 个已知事件，四个旧事件全部匹配。合并后 70 个已知事件、clear=0，新 ID 接入预检正常完成，仍为 `input_limited`，四年 probe 未启动。证据仅写 outputs；覆盖与现金/股份结算缺口仍需后续工作。
+
 2026-10-06：surge V2标签口径一致性修订已实现，86项计算测试通过；标准全套检查已完成并验收，789项测试通过。规则、脚本命令及旧研究身份边界见[标签一致性修订](docs/research/surge/v2/surge-v2-label-consistency-20261006.md)。
 
 2026-10-06后续：登记资格纯诊断已实现，24项反例及212条保存记录核验通过；本轮标准全套检查已于2026-10-07验收：854项测试通过、四阶段退出码0。当前状态、结果和交接入口见[诊断合同](docs/research/surge/precision/surge-equity-eligibility-contract-20261006.md)。
@@ -74,6 +78,24 @@ uv run --no-sync mystery-quant run
 自动数据可用日按北京时间与 SSE 日历解析：交易日严格晚于 `20:00:00` 才使用当天，恰好 20 点或之前用上一交易日；周末、节假日用最近交易日。显式结束日/配置结束日优先。因此交易日 20 点前执行根命令也可能进入训练分支。独立 `model train` 是显式训练操作。
 
 ## 独立命令
+
+adaptive-short V1 本轮先执行完整工程验收，后续真实预检由协作者在核验结果后运行；四年长作业由用户运行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\adaptive-short-v1-checks.ps1
+# 完整验收经核验且真实预检允许启动后，才运行这一条：
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\adaptive-short-v1-probe.ps1
+```
+
+当前作业冻结 ID `adaptive-short-20261013-v1-r2`；960 项完整工程验收和真实预检均已核验。预检结论为 `input_limited`，当前无需执行第二条长任务命令。旧 ID 的日期摘要失败原件保留。脚本拒绝跳过验收与预检，预检不允许启动时只显示停止结论；退出码零只表示停止报告完整。手动入口与产物口径见[交接说明](docs/research/adaptive-short/v1/adaptive-short-v1-implementation-20261013.md)。
+
+权益输入本轮使用新脚本（完整 pytest 为用户长作业）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\adaptive-short-equity-checks.ps1
+```
+
+本轮上述完整验收、固定证据 ID `adaptive-short-equity-20261014-v1` 的真实采集及新研究 ID `adaptive-short-20261014-v1-e1` 的接入预检均已完成核验，无需重复执行。详细命令与冻结边界见[开发补充](docs/research/adaptive-short/v1/equity-input-development-20261014.md)，当前结果和缺口见[权益小样本验收](docs/research/adaptive-short/v1/equity-input-acceptance-20261014.md)。旧 ID 不用新源码恢复，四年 probe 仍停止在输入不足。
 
 以下是操作参考，不要求顺序执行所有命令。正式同步、首次缓存构建和训练可能耗时很长，由用户手动运行。
 

@@ -43,7 +43,7 @@ line-length = 100
 src = ["src"]
 extend-exclude = [
     "docs/archive/mystery_quant_v3_development.md",
-    "docs/surge-peer-v1-algorithm-audit.md",
+    "docs/archive/surge-v1/surge-peer-v1-algorithm-audit.md",
 ]
 
 [tool.ruff.lint]

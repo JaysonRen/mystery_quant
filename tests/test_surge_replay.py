@@ -123,7 +123,9 @@ def test_original_script_hash_and_run_directory_guard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = Path(__file__).resolve().parents[1]
-    document = (root / "docs" / "surge-peer-v1-algorithm-audit.md").read_text(encoding="utf-8")
+    document = (
+        root / "docs" / "archive" / "surge-v1" / "surge-peer-v1-algorithm-audit.md"
+    ).read_text(encoding="utf-8")
     for name in ("rule-probe", "model-probe"):
         assert surge_replay._audit_script(document, name).startswith("\n")
     monkeypatch.chdir(tmp_path)
@@ -138,11 +140,12 @@ def test_original_replay_preserves_scripts_and_logs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = Path(__file__).resolve().parents[1]
-    (tmp_path / "docs").mkdir()
+    audit_path = Path("docs/archive/surge-v1/surge-peer-v1-algorithm-audit.md")
+    (tmp_path / audit_path).parent.mkdir(parents=True)
     (tmp_path / "data").mkdir()
     copyfile(
-        root / "docs" / "surge-peer-v1-algorithm-audit.md",
-        tmp_path / "docs" / "surge-peer-v1-algorithm-audit.md",
+        root / audit_path,
+        tmp_path / audit_path,
     )
     (tmp_path / "data" / "market.duckdb").write_bytes(b"fake read-only source")
     scripts: list[str] = []

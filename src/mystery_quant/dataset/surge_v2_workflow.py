@@ -28,6 +28,7 @@ from mystery_quant.dataset.artifacts import (
     write_frame,
     write_json,
 )
+from mystery_quant.dataset.artifacts import source_frame_hash as source_frame_hash
 from mystery_quant.dataset.surge_v2_quality import monthly_quality
 from mystery_quant.selection.surge_v2_contract import (
     SOURCE_FIELDS,
@@ -75,19 +76,6 @@ def _json_bytes(value: Any) -> bytes:
 
 def _digest(value: Any) -> str:
     return hashlib.sha256(_json_bytes(value)).hexdigest()
-
-
-def source_frame_hash(frame: pd.DataFrame, fields: tuple[str, ...], keys: tuple[str, ...]) -> str:
-    """Hash consumed columns as canonical UTF-8 JSON lines in stable key order."""
-    digest = hashlib.sha256()
-    for row in (
-        frame.sort_values(list(keys), kind="stable")
-        .loc[:, list(fields)]
-        .itertuples(index=False, name=None)
-    ):
-        digest.update(_json_bytes([canonical_value(value) for value in row]))
-        digest.update(b"\n")
-    return digest.hexdigest()
 
 
 def _read_json(path: Path) -> dict[str, Any]:

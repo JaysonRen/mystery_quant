@@ -1,10 +1,42 @@
 # mystery_quant
 
+2026-10-29：[收益驱动小账户 V1](docs/research/capital-growth/README.md)三批软件主体及[软件验收](docs/research/capital-growth/v1/acceptance-20261029.md)完成：Ruff、格式、Mypy通过，原全量1079项通过、唯一文档日期失败定向复验通过；原始失败记录保留，未重跑全套。输入/48列特征、9候选研究、人工账户、每日5+5和夜间入口已交付。真实同步、研究、配方登记和夜间实机验收尚未执行，无新收益结论；旧研究终态不变。下一步由用户手动启动compare，命令见[实现与运行说明](docs/research/capital-growth/v1/implementation-20261028.md)。
+
+2026-10-28：[项目复盘与低波动 V1 小账户归因](docs/research/low-vol/v1/retrospective-20261028.md)已交付，含中文报告、机器汇总、明细和可重复脚本。真实约束为 5万—10万元、3—5只股票；成本敏感性与名单持续性尚不足以支持持续持仓候选，建议换方向，V1 保持结束，不启动连续组合。未新增产品命令或真实运行任务。
+
+2026-10-23：[A 股低波动中期选股 V1](docs/research/low-vol/v1/development.md)已完成工程及真实保存产物验收：1038 项测试通过，48 月、3840 条事件核对通过。10bp 主方案费后事件均值 −0.12909%，月批次配对增益 +0.30745 个百分点；自身费后均值非正，V1 研究结束，不启动连续组合。详见[验收与停止决定](docs/research/low-vol/v1/acceptance-20261023.md)。以下命令保留用法，本轮无需重跑：
+
+```powershell
+.\scripts\low-vol-v1-probe.ps1 -PreflightOnly
+.\scripts\low-vol-v1-probe.ps1
+# 暂停或中断后使用同一 ResearchId
+.\scripts\low-vol-v1-probe.ps1 -Resume
+```
+
+2026-10-22：[adaptive-short V2 开发书](docs/research/adaptive-short/v2/adaptive-short-v2-development.md)第一、二批已验收：公告链路删除，1016 项 pytest 通过，真实动态研究 48 月完成。10bp 主策略费后事件均值 −1.89654%，日期配对增益 −0.08891%，可评价范围不支持继续；当前版本研究结束，不启动连续组合。结果、范围与脚本见[代码交付与运行验收](docs/research/adaptive-short/v2/implementation-20261022.md)。以下带日期的 V1 记录保留历史语境，旧命令与终态不升级为 V2。
+
+
+2026-10-21 内存接续验收：1261 项工程通过，310 份输入身份一致；38 月兼容通过，48/48 月已保存。新进程峰值约 826 MiB，来源内容复验完成 116/377 后时间触限；停止记录独立复核通过，累计约 119 分 7 秒。研究仍为 `budget_exceeded`，尚无完整经济结论；严格 probe 保持 `input_limited`。本任务不再恢复，无需重跑完整工程脚本。见[验收与下一步](docs/research/adaptive-short/v1/mechanism-memory-acceptance-20261021.md)。
+
+2026-10-19 正文补证验收：1179 项完整工程验收通过，292 份输入身份匹配。固定八份 PDF 与文本均取得，目标条款及每份原件页图已审阅；新增 9 次 HTTP，累计 20 次，保存产物独立复核通过。仍缺其余 136 份正文、边界前事项及全类型完整性证据，研究保持 `input_limited`，四年 probe 未启动。详见[正文补证验收与可行性决定](docs/research/adaptive-short/v1/equity-body-acceptance-20261019.md)，本轮无需重复完整工程检查。
+
+2026-10-18 审阅验收：1129 项完整工程验收通过，285 份输入与工作区一致；正式保存证据审阅及独立复核已完成。146 条索引全部可追溯，两份已知实施条款可核对，其余 144 条正文仍缺证。新增 HTTP/PDF 为零，研究保持 `input_limited`，四年 probe 未启动。结果与逐公告补证清单见[审阅验收](docs/research/adaptive-short/v1/equity-coverage-review-acceptance-20261018.md)，无需重复本轮完整检查。
+
+2026-10-18 后续：[网络核查与窗口采集恢复](docs/research/adaptive-short/v1/equity-public-coverage-recovery-20261018.md)已完成。新 ID 取回长安 80 条、江化微 66 条，共 6 页 146 条索引，两份目标均匹配；含旧失败与诊断累计 11 次调用，未改源码，无需重复完整测试。仍缺全类型权益覆盖，四年 probe 未启动；下一步见[有限窗口证据审阅任务书](docs/research/adaptive-short/v1/equity-coverage-review-development-20261018.md)。
+
+2026-10-18：[公开公告覆盖验收与停止记录](docs/research/adaptive-short/v1/equity-public-coverage-acceptance-20261018.md)。1092 项完整工程验收及 278 份输入身份已核验；正式窗口采集在长安第一页两次网络传输失败后停止，江化微未请求。累计 4 次调用、有效窗口页为 0，保持 `input_limited`，四年 probe 未启动；本轮无需再跑验收命令。
+
 文档按主题分类，统一入口见[文档导航](docs/README.md)。
+
+2026-10-15 后续：[公开公告覆盖交接](docs/research/adaptive-short/v1/equity-public-coverage-implementation-20261015.md)已交付 HTTP 错误识别修复、固定两股公开索引采集及 probe 覆盖包读取。当前凭据 anns_d 为 HTTP 403，取消其必需依赖；巨潮两份目标公告已真实匹配，正式窗口采集及完整工程验收待执行，四年 probe 未启动。
+
+2026-10-15 早先：[有限窗口权益来源核查](docs/research/adaptive-short/v1/equity-coverage-feasibility-20261015.md)保存首次零行零列响应并停止当时开发。后续复测识别出 HTTP 403，现已由上述公开公告任务替代；旧原件保留，四年 probe 未启动。
 
 2026-10-13：[adaptive-short V1](docs/research/adaptive-short/v1/README.md)首轮最小 probe 已实现：输入预检、冻结信号、独立开盘事件、历史费用、固定对照、月块恢复和停止报告。完整工程验收 960 项通过并核验；新 ID 真实预检正常完成，因权益覆盖证据不足停止为 `input_limited`，四年 probe 未启动。实际证据见[开发交付与作业交接](docs/research/adaptive-short/v1/adaptive-short-v1-implementation-20261013.md)，暂无新版历史收益结论；连续账户在取得继续证据后开发。
 
 2026-10-14：[权益小样本验收](docs/research/adaptive-short/v1/equity-input-acceptance-20261014.md)完成：997 项完整工程验收通过并核验；四股 Tushare 分红查询均成功，共 236 行、67 个已知事件，四个旧事件全部匹配。合并后 70 个已知事件、clear=0，新 ID 接入预检正常完成，仍为 `input_limited`，四年 probe 未启动。证据仅写 outputs；覆盖与现金/股份结算缺口仍需后续工作。
+
+2026-10-14 后续：[两例权益结算验收](docs/research/adaptive-short/v1/equity-settlement-acceptance-20261014.md)完成：1048 项完整工程验收通过并核验；保存来源与合成持仓共 24 行账本通过独立复核，现金/股份及日程一致。税款扣收缺证保留负债，研究仍为 input_limited；本阶段没有实际结算或策略收益结论。
 
 2026-10-06：surge V2标签口径一致性修订已实现，86项计算测试通过；标准全套检查已完成并验收，789项测试通过。规则、脚本命令及旧研究身份边界见[标签一致性修订](docs/research/surge/v2/surge-v2-label-consistency-20261006.md)。
 
@@ -27,6 +59,7 @@
 | 受控优化 | 显式启动两阶段 12 配方、3 折、36 trials；严格训练折分箱 |
 | 输出 | 收盘 Top50 相对排序候选；历史开盘门控 Top10 用于离线评价 |
 | 前瞻观察 | 冻结模型与两条固定规则，捕获当日排名，后续匹配标签；不自动晋级 |
+| adaptive-short V2 | 保存产物复核、复权代理动态事件、两成本与可恢复暂停已验收；动态结果不支持继续，结束此版本研究 |
 | `short_swing_v1` P2 | 规则数据集、规则选择、固定随机对照、独立研究和规则预测；不接入 `run` |
 
 截至 2026-09-11 文档核对，当前模型为 `20260911T053240446671Z-1203733a8c44`，已完成新训练语义的普通训练。数据集已增量更新；预测通过合同与历史前缀检查接受合法追加，不要求数据指纹永远与训练时相同。快照和指标集中记录在[模型验收与运行记录](docs/platform/model-correctness-observation-acceptance.md)，后续以实际状态文件和运行元数据为准。
@@ -54,6 +87,7 @@ uv sync --extra dev
 | `model_output_dir` | `outputs/models` |
 | `prediction_output_dir` | `outputs/predictions` |
 | `research_output_dir` | `outputs/research` |
+| `adaptive_short.*` | 两小时/1 GiB 告警，当前 RSS 2 GiB/磁盘余量 2 GiB 暂停；仅资源控制 |
 | `swing.*` | `short_swing_v1` 的严格嵌套配置；默认关闭，仅供独立 P2 规则命令使用 |
 | `initial_backfill_date` / `final_backfill_date` | 2016-01-01 / 空值时自动解析目标日 |
 | `request_interval_seconds` | 0.5 秒；`stk_factor_pro` 实际不低于 2 秒 |
@@ -79,23 +113,15 @@ uv run --no-sync mystery-quant run
 
 ## 独立命令
 
-adaptive-short V1 本轮先执行完整工程验收，后续真实预检由协作者在核验结果后运行；四年长作业由用户运行：
+adaptive-short 当前使用 V2。先按[交付页](docs/research/adaptive-short/v2/implementation-20261022.md)接续已有工程检查，再由用户手动运行四年动态研究：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\adaptive-short-v1-checks.ps1
-# 完整验收经核验且真实预检允许启动后，才运行这一条：
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\adaptive-short-v1-probe.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\adaptive-short-v2-probe.ps1
+# 暂停或人工中断后才接续；已完成目录拒绝覆盖
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\adaptive-short-v2-probe.ps1 -Resume
 ```
 
-当前作业冻结 ID `adaptive-short-20261013-v1-r2`；960 项完整工程验收和真实预检均已核验。预检结论为 `input_limited`，当前无需执行第二条长任务命令。旧 ID 的日期摘要失败原件保留。脚本拒绝跳过验收与预检，预检不允许启动时只显示停止结论；退出码零只表示停止报告完整。手动入口与产物口径见[交接说明](docs/research/adaptive-short/v1/adaptive-short-v1-implementation-20261013.md)。
-
-权益输入本轮使用新脚本（完整 pytest 为用户长作业）：
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\adaptive-short-equity-checks.ps1
-```
-
-本轮上述完整验收、固定证据 ID `adaptive-short-equity-20261014-v1` 的真实采集及新研究 ID `adaptive-short-20261014-v1-e1` 的接入预检均已完成核验，无需重复执行。详细命令与冻结边界见[开发补充](docs/research/adaptive-short/v1/equity-input-development-20261014.md)，当前结果和缺口见[权益小样本验收](docs/research/adaptive-short/v1/equity-input-acceptance-20261014.md)。旧 ID 不用新源码恢复，四年 probe 仍停止在输入不足。
+可选预检追加 `-PreflightOnly`；无公告输入可运行，收益为负也正常输出报告。`research adaptive-short review-saved --source-run <旧任务目录> --research-id <新ID>` 仅复核保存文件，不连接数据库或供应商。旧公告命令和 `--equity-*` 参数已删除，V1 手动任务已退休；历史原件见[研究索引](docs/research/adaptive-short/README.md)。
 
 以下是操作参考，不要求顺序执行所有命令。正式同步、首次缓存构建和训练可能耗时很长，由用户手动运行。
 

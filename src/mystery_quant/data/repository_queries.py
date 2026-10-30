@@ -22,6 +22,8 @@ def build_raw_range_query(
     start_date: date,
     end_date: date,
     ts_code: str | None = None,
+    *,
+    fields: tuple[str, ...] | None = None,
 ) -> QuerySpec:
     """Build a deterministic raw range query from the registered schema."""
     date_column = _date_column(schema)
@@ -30,9 +32,20 @@ def build_raw_range_query(
     if ts_code is not None:
         conditions.append(f"{quote_identifier('ts_code')} = ?")
         parameters.append(ts_code)
+    if fields is not None and (
+        not fields
+        or len(set(fields)) != len(fields)
+        or not set(fields).issubset(schema.column_names)
+    ):
+        raise ValueError("raw projection must contain unique registered fields")
+    selected = (
+        _selected_columns(schema)
+        if fields is None
+        else ", ".join(quote_identifier(name) for name in fields)
+    )
     return QuerySpec(
         sql=(
-            f"SELECT {_selected_columns(schema)} FROM {quote_table(schema.dataset)} "
+            f"SELECT {selected} FROM {quote_table(schema.dataset)} "
             f"WHERE {' AND '.join(conditions)} "
             f"ORDER BY {quote_identifier(date_column)}, {quote_identifier('ts_code')}"
         ),

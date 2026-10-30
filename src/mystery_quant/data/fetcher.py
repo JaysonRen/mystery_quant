@@ -31,8 +31,11 @@ from mystery_quant.data.exceptions import (
     SyncError,
     classify_provider_exception,
 )
-from mystery_quant.data.provider_client import TushareClient, create_tushare_client
-from mystery_quant.data.schemas import DIVIDEND_EVIDENCE_SCHEMA, get_table_schema
+from mystery_quant.data.provider_client import (
+    TushareClient,
+    create_tushare_client,
+)
+from mystery_quant.data.schemas import get_table_schema
 from mystery_quant.data.source_frames import normalize_source_frame
 
 
@@ -115,12 +118,6 @@ class TushareFetcher:
     def fetch_factor_pro(self, request: DateRequest) -> pd.DataFrame:
         """Fetch and normalize one factor-pro page."""
         return self._fetch_date(STOCK_FACTOR_PRO_DATASET, "stk_factor_pro", request)
-
-    def fetch_dividend_evidence(self, ts_code: str) -> pd.DataFrame:
-        """Preserve the response before normalization; no unsupported pagination."""
-        return self._call(
-            "dividend", ts_code=ts_code, fields=DIVIDEND_EVIDENCE_SCHEMA.request_fields
-        )
 
     def fetch_open_trade_dates(self, start_date: date, end_date: date) -> tuple[date, ...]:
         """Return SSE open dates for synchronization planning without persisting them."""

@@ -1,0 +1,70 @@
+{
+  "contract_id": "adaptive_short_equity_settlement_v1",
+  "revision": 1,
+  "samples": [
+    {
+      "ts_code": "000625.SZ",
+      "ex_date": "2019-07-26",
+      "record_date": "2019-07-25",
+      "pay_date": "2019-07-26",
+      "listing_date": null,
+      "gross_cash_per_share": "0.018",
+      "new_share_ratio": "0",
+      "transfer_tax_exempt": true,
+      "entry_date": "2019-07-24",
+      "sale_date": "2019-07-29",
+      "sessions": [
+        "2019-07-24",
+        "2019-07-25",
+        "2019-07-26",
+        "2019-07-29"
+      ],
+      "archive": "outputs/surge_peer_v2/surge-v2-20261003-095226-644c0491/reports/equity-evidence-20261006",
+      "pdf": "source-000625.SZ-2019-07-26.pdf",
+      "pdf_sha256": "1e7ee0161d00b2079f3e8af9a1c39c7caae50a8759d04a80032d9aa37307ee50",
+      "source_url": "https://disc.static.szse.cn/disc/disk02/finalpage/2019-07-20/c346354d-108c-41b3-9be4-eedcf119edba.PDF",
+      "annotation": "Issuer pp.1-2: gross cash, registration and A-share payment; single short retail lot; no transferred shares."
+    },
+    {
+      "ts_code": "603078.SH",
+      "ex_date": "2020-05-06",
+      "record_date": "2020-04-30",
+      "pay_date": "2020-05-06",
+      "listing_date": "2020-05-07",
+      "gross_cash_per_share": "0.1",
+      "new_share_ratio": "0.3",
+      "transfer_tax_exempt": true,
+      "entry_date": "2020-04-29",
+      "sale_date": "2020-05-07",
+      "sessions": [
+        "2020-04-29",
+        "2020-04-30",
+        "2020-05-06",
+        "2020-05-07"
+      ],
+      "archive": "outputs/surge_peer_v2/surge-v2-20261003-095226-644c0491/reports/equity-primary-supplement-20261006",
+      "pdf": "source-603078.SH-2020-05-06.pdf",
+      "pdf_sha256": "22960e102c231d4dd97730a28e813057cd87725b80469ac3f6e75040c824287d",
+      "source_url": "https://static.cninfo.com.cn/finalpage/2020-04-27/1207620809.PDF",
+      "annotation": "Issuer pp.1-3: cash, capital transfer, listing; capital derived from share premium explicitly exempt from transfer tax."
+    }
+  ],
+  "quantity": 1000,
+  "investor": "domestic_natural_person_unrestricted_a_share_single_lot",
+  "tax_rate": "0.2",
+  "tax_holding_period": "at_most_one_natural_month",
+  "cash_rounding": "per_lot_half_up_integer_cents",
+  "payment_phase": "published_date_close_schedule_proxy",
+  "listing_phase": "published_date_open_schedule_proxy",
+  "tax_debit_date": null,
+  "fractional_shares": "unresolved_no_rounding",
+  "supplier_calls": 0,
+  "seconds": 900,
+  "rss_bytes": 2147483648,
+  "output_bytes": 104857600,
+  "can_start_probe": false,
+  "settlement_verified": false,
+  "historical_signal_input": false,
+  "all_actions_complete": false,
+  "clear_records": []
+}

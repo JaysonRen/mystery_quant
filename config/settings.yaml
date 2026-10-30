@@ -19,6 +19,29 @@ model_output_dir: outputs/models
 prediction_output_dir: outputs/predictions
 research_output_dir: outputs/research
 research_export_batch_days: 20
+adaptive_short:
+  warn_seconds: 7200
+  pause_rss_bytes: 2147483648
+  warn_output_bytes: 1073741824
+  pause_disk_free_bytes: 2147483648
+low_vol:
+  warn_seconds: 7200
+  pause_rss_bytes: 2147483648
+  warn_output_bytes: 1073741824
+  pause_disk_free_bytes: 2147483648
+capital_growth:
+  output_root: outputs/capital_growth_v1
+  account_path:
+  registered_recipe:
+  batch_days: 20
+  nightly_start: '20:05'
+  heavy_stop: '07:30'
+  terminate_by: '07:40'
+  publish_by: '07:55'
+  warn_seconds: 7200
+  pause_rss_bytes: 2147483648
+  warn_output_bytes: 1073741824
+  pause_disk_free_bytes: 2147483648
 memory:
   reserve_mib: 512
   target_fraction: 0.20

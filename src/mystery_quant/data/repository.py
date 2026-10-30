@@ -19,7 +19,9 @@ from mystery_quant.constants import (
     STOCK_ST_DATASET,
     STOCK_SUSPEND_DATASET,
 )
+from mystery_quant.data.database_files import database_lock_path
 from mystery_quant.data.exceptions import DataError
+from mystery_quant.data.lock import SingleWriterLock
 from mystery_quant.data.repository_queries import (
     build_date_bounds_query,
     build_distinct_dates_query,
@@ -97,6 +99,10 @@ class DuckDBRepository:
         """
         self.storage = storage
 
+    def read_guard(self) -> SingleWriterLock:
+        """Exclude cooperating writers during a multi-query research scan."""
+        return SingleWriterLock(database_lock_path(self.storage.db_path))
+
     def get_source_identity(self) -> dict[str, object]:
         """Return non-sensitive file metadata for detecting changes during a scan.
 
@@ -134,6 +140,27 @@ class DuckDBRepository:
                 return connection.execute(query.sql, query.parameters).fetchdf()
             except Exception as exc:
                 raise DataError("raw repository query failed") from exc
+
+    def get_raw_fields(
+        self,
+        dataset: str,
+        start_date: date,
+        end_date: date,
+        fields: tuple[str, ...],
+        ts_code: str | None = None,
+    ) -> pd.DataFrame:
+        """Read only registered consumed columns, avoiding full technical-factor matrices."""
+        if start_date > end_date:
+            raise ValueError("start_date must not exceed end_date")
+        schema = _validate_raw_dataset(dataset)
+        query = build_raw_range_query(schema, start_date, end_date, ts_code, fields=fields)
+        if not self.storage.exists:
+            return pd.DataFrame(columns=list(fields))
+        with self.storage.connect(read_only=True) as connection:
+            try:
+                return connection.execute(query.sql, query.parameters).fetchdf()
+            except Exception as exc:
+                raise DataError("raw projected repository query failed") from exc
 
     def get_date_bounds(self, dataset: str) -> tuple[date | None, date | None]:
         """Return the observed date bounds for one raw dataset."""

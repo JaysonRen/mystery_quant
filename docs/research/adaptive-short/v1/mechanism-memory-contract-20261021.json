@@ -1,0 +1,35 @@
+{
+  "contract_id": "adaptive_short_mechanism_memory_20261021",
+  "research_id": "adaptive-short-mechanism-20261021-v1-m1",
+  "parent_id": "adaptive-short-mechanism-20261019-v1",
+  "total_diagnostic_seconds": 7200,
+  "independent_review_reserve_seconds": 60,
+  "combined_output_bytes": 1073741824,
+  "new_process_rss_bytes": 2147483648,
+  "parent_completed_months": 38,
+  "missing_months": [
+    "2024-03",
+    "2024-04",
+    "2024-05",
+    "2024-06",
+    "2024-07",
+    "2024-08",
+    "2024-09",
+    "2024-10",
+    "2024-11",
+    "2024-12"
+  ],
+  "changed_existing_code": [
+    "src/mystery_quant/cli/adaptive_short_workflows.py",
+    "src/mystery_quant/research/adaptive_short_mechanism.py"
+  ],
+  "added_code": [
+    "scripts/adaptive-short-mechanism-memory-checks.ps1",
+    "src/mystery_quant/dataset/adaptive_short_mechanism.py",
+    "src/mystery_quant/research/adaptive_short_mechanism_continuation.py"
+  ],
+  "http_calls": 0,
+  "economic_rules_changed": false,
+  "can_start_strict_probe": false,
+  "settlement_verified": false
+}

@@ -6,13 +6,14 @@ import csv
 import hashlib
 import io
 import json
+import math
 import os
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import numpy as np
 import pandas as pd
@@ -700,3 +701,38 @@ def replace_with_sharing_retry(source: Path, destination: Path) -> None:
             if not retry:
                 raise
             time.sleep(delays[attempt])
+
+
+def _canonical_source_value(value: Any) -> Any:
+    if value is None or bool(pd.isna(value)):
+        return None
+    if isinstance(value, (datetime, date, pd.Timestamp)):
+        return value.isoformat()
+    if isinstance(value, np.generic):
+        value = value.item()
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return value
+
+
+def source_frame_hash(frame: pd.DataFrame, fields: tuple[str, ...], keys: tuple[str, ...]) -> str:
+    """Hash consumed columns as canonical UTF-8 JSON lines in stable key order."""
+    digest = hashlib.sha256()
+    for row in (
+        frame.sort_values(list(keys), kind="stable")
+        .loc[:, list(fields)]
+        .itertuples(index=False, name=None)
+    ):
+        digest.update(
+            json.dumps(
+                [_canonical_source_value(value) for value in row],
+                ensure_ascii=False,
+                sort_keys=True,
+                allow_nan=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        )
+        digest.update(b"\n")
+    return digest.hexdigest()

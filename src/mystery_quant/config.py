@@ -286,6 +286,29 @@ class SwingV3Settings(_SwingModel):
     resources: SwingV3Resources = Field(default_factory=SwingV3Resources)
 
 
+class AdaptiveShortResources(BaseModel):
+    """Runtime controls for independent event research; these do not change strategy parameters."""
+
+    model_config = ConfigDict(extra="forbid")
+    warn_seconds: int = Field(default=7200, gt=0)
+    pause_rss_bytes: int = Field(default=2 * 1024**3, gt=0)
+    warn_output_bytes: int = Field(default=1024**3, gt=0)
+    pause_disk_free_bytes: int = Field(default=2 * 1024**3, ge=0)
+
+
+class CapitalGrowthSettings(AdaptiveShortResources):
+    """Operational settings only; versioned economics cannot be overridden here."""
+
+    output_root: Path = Path("outputs/capital_growth_v1")
+    account_path: Path | None = None
+    registered_recipe: Path | None = None
+    batch_days: int = Field(default=20, ge=1, le=20)
+    nightly_start: str = "20:05"
+    heavy_stop: str = "07:30"
+    terminate_by: str = "07:40"
+    publish_by: str = "07:55"
+
+
 class Settings(BaseSettings):
     """Configure raw-data, dataset, model, and research paths."""
 
@@ -300,6 +323,9 @@ class Settings(BaseSettings):
     research_output_dir: Path = Path("outputs/research")
     research_export_batch_days: int = 20
     memory: AdaptiveMemorySettings = Field(default_factory=AdaptiveMemorySettings)
+    adaptive_short: AdaptiveShortResources = Field(default_factory=AdaptiveShortResources)
+    low_vol: AdaptiveShortResources = Field(default_factory=AdaptiveShortResources)
+    capital_growth: CapitalGrowthSettings = Field(default_factory=CapitalGrowthSettings)
     swing: SwingSettings = Field(default_factory=SwingSettings)
     swing_v3: SwingV3Settings = Field(default_factory=SwingV3Settings)
     initial_backfill_date: date = DEFAULT_START_DATE

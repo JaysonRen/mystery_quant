@@ -3,18 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
 from datetime import date, timedelta
 from typing import Any
 
 import pandas as pd
 
-from mystery_quant.data.repository import DataRepository
+from mystery_quant.data.repository import DataRepository, DuckDBRepository
 from mystery_quant.data.schemas import get_table_schema
+from mystery_quant.dataset.artifacts import source_frame_hash
 from mystery_quant.dataset.surge_v2_events import build_surge_v2_execution_rows, execution_sessions
-from mystery_quant.dataset.surge_v2_workflow import source_frame_hash
 from mystery_quant.factors.adaptive_short import build_features, market_daily, market_features
-from mystery_quant.selection.adaptive_short_contract import SOURCE_FIELDS, EquityEvidence
+from mystery_quant.selection.adaptive_short_contract import SOURCE_FIELDS
 from mystery_quant.strategies.surge_v2_policy import SurgeV2Session
 
 
@@ -69,14 +68,22 @@ def read_raw(
     end: date,
     check: Callable[[], None],
     code: str | None = None,
+    *,
+    source_fields: dict[str, tuple[str, ...]] | None = None,
+    project_fields: bool = False,
 ) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame], list[dict[str, Any]]]:
-    """Read six bounded datasets and observation facts, fingerprinting consumed columns."""
+    """Read required bounded datasets and observation facts, fingerprinting consumed columns."""
     raw, observations, sources = {}, {}, []
-    for dataset, fields in SOURCE_FIELDS.items():
+    for dataset, fields in (SOURCE_FIELDS if source_fields is None else source_fields).items():
         check()
         schema = get_table_schema(dataset)
-        frame = repository.get_raw(dataset, start, end, code)
-        if tuple(frame.columns) != schema.column_names:
+        if project_fields and isinstance(repository, DuckDBRepository):
+            frame = repository.get_raw_fields(dataset, start, end, fields, code)
+            expected_columns = fields
+        else:
+            frame = repository.get_raw(dataset, start, end, code)
+            expected_columns = schema.column_names
+        if tuple(frame.columns) != expected_columns:
             raise ValueError("adaptive raw schema mismatch")
         # 登记和复核都摘要 repository 原始表示；计算用日期转换不改变来源身份。
         raw_sha256 = source_frame_hash(frame, fields, schema.key_columns)
@@ -157,6 +164,7 @@ def read_market(
                 "start": cursor.isoformat(),
                 "end": stop.isoformat(),
                 "fields": ("ts_code", "trade_date", "pct_chg"),
+                "rows": len(daily),
                 "sha256": source_frame_hash(
                     daily,
                     ("ts_code", "trade_date", "pct_chg"),
@@ -175,26 +183,18 @@ def make_sessions(
     raw: dict[str, pd.DataFrame],
     observations: dict[str, pd.DataFrame],
     calendar: tuple[date, ...],
-    evidence: EquityEvidence,
 ) -> dict[date, SurgeV2Session]:
-    """Reuse raw/open separation but replace implicit absent-event clearance explicitly."""
+    """Reuse raw/open separation; corporate action fields do not gate proxy research."""
     daily = raw["raw.stock_daily"]
     if daily.empty:
         return {}
     begin, end = daily.trade_date.min(), daily.trade_date.max()
     rows = build_surge_v2_execution_rows(raw, observations, begin, end)
     dates = tuple(day for day in calendar if begin <= day <= end)
-    result = {}
-    for session in execution_sessions([rows], dates, known_corporate_events=None):
-        # 缺清单不能放行；明确事实注入收盘证据，不改变已冻结开盘决策。
-        bars = {
-            code: replace(
-                bar, corporate_action_status=evidence.status(day=session.session_date, code=code)
-            )
-            for code, bar in session.bars.items()
-        }
-        result[session.session_date] = replace(session, bars=bars)
-    return result
+    return {
+        session.session_date: session
+        for session in execution_sessions([rows], dates, known_corporate_events=None)
+    }
 
 
 def month_features(

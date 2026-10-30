@@ -5,8 +5,10 @@ from __future__ import annotations
 import typer
 
 from mystery_quant.cli.adaptive_short_workflows import register_adaptive_short_commands
+from mystery_quant.cli.capital_growth_workflows import register_capital_growth_commands
 from mystery_quant.cli.data_workflows import register_data_workflow_commands
 from mystery_quant.cli.dataset_workflows import register_dataset_workflow_commands
+from mystery_quant.cli.low_vol_workflows import register_low_vol_commands
 from mystery_quant.cli.model_workflows import register_model_workflow_commands
 from mystery_quant.cli.platform_workflows import register_platform_workflow_command
 from mystery_quant.cli.presentation import configure_cli_logging
@@ -47,6 +49,8 @@ register_platform_workflow_command(app)
 register_research_commands(research_app)
 register_surge_v2_commands(research_app)
 register_adaptive_short_commands(research_app)
+register_low_vol_commands(research_app)
+register_capital_growth_commands(app, research_app)
 register_swing_workflow_commands(swing_app)
 register_reso_commands(reso_app)
 

@@ -1,0 +1,37 @@
+{
+  "clear_records": [],
+  "contract_id": "adaptive_short_equity_review_v1",
+  "historical_signal_input": false,
+  "missing_bodies": "not_reviewed_not_absence",
+  "new_http_calls": 0,
+  "new_pdf_downloads": 0,
+  "output_bytes": 104857600,
+  "parent_http_calls": 11,
+  "record_counts": [
+    80,
+    66
+  ],
+  "rss_bytes": 2147483648,
+  "samples": [
+    {
+      "code": "000625.SZ",
+      "end": "2019-07-30",
+      "holding_end": "2019-07-30",
+      "holding_start": "2019-07-24",
+      "org": "gssz0000625",
+      "start": "2019-01-01",
+      "target": "1206465137"
+    },
+    {
+      "code": "603078.SH",
+      "end": "2020-05-08",
+      "holding_end": "2020-05-08",
+      "holding_start": "2020-04-29",
+      "org": "9900030584",
+      "start": "2020-01-01",
+      "target": "1207620809"
+    }
+  ],
+  "seconds": 900,
+  "terms_usage": "issuer_transcriptions_and_simulated_obligations_only"
+}

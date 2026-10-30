@@ -106,59 +106,6 @@ def _raw_schema(
 
 
 # 仅用于文件证据，不进入 TABLE_SCHEMAS 或数据库建表与同步。
-DIVIDEND_FIELDS: Final = (
-    "ts_code",
-    "end_date",
-    "ann_date",
-    "div_proc",
-    "stk_div",
-    "stk_bo_rate",
-    "stk_co_rate",
-    "cash_div",
-    "cash_div_tax",
-    "record_date",
-    "ex_date",
-    "pay_date",
-    "div_listdate",
-    "imp_ann_date",
-    "base_date",
-    "base_share",
-)
-DIVIDEND_DATES: Final = (
-    "end_date",
-    "ann_date",
-    "record_date",
-    "ex_date",
-    "pay_date",
-    "div_listdate",
-    "imp_ann_date",
-    "base_date",
-)
-DIVIDEND_NUMBERS: Final = (
-    "stk_div",
-    "stk_bo_rate",
-    "stk_co_rate",
-    "cash_div",
-    "cash_div_tax",
-    "base_share",
-)
-DIVIDEND_EVIDENCE_SCHEMA: Final = TableSchema(
-    "evidence.dividend",
-    (
-        ColumnSpec("response_id", "VARCHAR", False),
-        ColumnSpec("row_index", "BIGINT", False),
-        *(
-            _column(name, date=name in DIVIDEND_DATES, numeric=name in DIVIDEND_NUMBERS)
-            for name in DIVIDEND_FIELDS
-        ),
-    ),
-    ("response_id", "row_index"),
-    DIVIDEND_FIELDS,
-    DIVIDEND_DATES,
-    DIVIDEND_NUMBERS,
-)
-
-
 _STOCK_BASIC_SOURCE_COLUMNS: Final[tuple[str, ...]] = (
     "ts_code",
     "symbol",

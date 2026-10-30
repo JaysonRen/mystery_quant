@@ -49,11 +49,13 @@ def replay(sessions=None, signals=None, intent=None, calendar=DAYS):
 def test_d5_time_exit_cash_and_no_intraday_high_profit():
     sessions = {day: annotated(day, high=1190, low=950) for day in DAYS[1:]}
     row, records = replay(sessions)
-    assert row["status"] == "resolved"
+    assert row["status"] == "proxy_computable"
     assert row["entry_date"] == DAYS[1] and row["exit_date"] == DAYS[5]
     assert row["holding_sessions"] == 5 and row["trigger_date"] == DAYS[4]
-    assert row["exit_reason"] == "time_d5_open" and row["net_cents"] < 0
-    assert row["gross_cents"] - row["impact_cents"] - row["cash_fees_cents"] == row["net_cents"]
+    assert row["exit_reason"] == "time_d5_open" and row["cost_adjusted_proxy"] < 0
+    assert row["price_repair_label"] - row["impact_ratio"] - row["cash_fee_ratio"] == pytest.approx(
+        row["cost_adjusted_proxy"]
+    )
     assert [record["opening_action"] for record in records] == [
         "buy",
         "none",
@@ -83,7 +85,7 @@ def test_d1_close_exit_waits_for_d2_open(trigger):
 def test_frozen_limit_and_quantity_survive_next_open_gaps():
     sessions = {day: annotated(day, open_price=1020) for day in DAYS[1:]}
     row, _ = replay(sessions)
-    assert row["status"] == "not_bought" and row["net_cents"] is None
+    assert row["status"] == "not_bought" and row["cost_adjusted_proxy"] is None
     sessions[DAYS[1]] = annotated(DAYS[1], open_price=950)
     row, records = replay(sessions)
     assert row["quantity"] == 1000 and records[0]["quantity"] == 1000
@@ -99,7 +101,7 @@ def test_blocked_d5_sell_is_retried_without_cancelling_exit(blocked):
         opening="blocked" if blocked == "suspension" else "clear",
     )
     row, _ = replay(sessions)
-    assert row["status"] == "resolved" and row["exit_date"] == DAYS[6]
+    assert row["status"] == "proxy_computable" and row["exit_date"] == DAYS[6]
     assert row["holding_sessions"] == 6 and row["blocked_days"] == 1
 
 
@@ -107,37 +109,36 @@ def test_exit_gap_is_realised_at_open_instead_of_stop_threshold():
     sessions = {day: annotated(day, close=950, low=900) for day in DAYS[1:]}
     sessions[DAYS[2]] = annotated(DAYS[2], open_price=920)
     row, records = replay(sessions)
-    assert row["status"] == "resolved" and records[-1]["price_cents"] == 919
-    assert row["gross_cents"] == -80_000
+    assert row["status"] == "proxy_computable" and records[-1]["price_cents"] == 919
+    assert row["price_repair_label"] == pytest.approx(-0.08)
 
 
 @pytest.mark.parametrize("corporate", ["unknown", "present"])
-def test_equal_factor_does_not_clear_missing_or_real_equity_obligation(corporate):
+def test_corporate_fields_do_not_gate_proxy_research(corporate):
     sessions = {day: annotated(day) for day in DAYS[1:]}
     first = sessions[DAYS[1]]
     sessions[DAYS[1]] = replace(
         first, bars={CODE: replace(first.bars[CODE], corporate_action_status=corporate)}
     )
-    row, records = replay(sessions)
-    assert row["status"] == "equity_unknown" and row["net_cents"] is None
-    assert row["exit_date"] is None
-    assert any(record.get("opening_reason") == "unresolved_share_obligation" for record in records)
+    row, _ = replay(sessions)
+    assert row["status"] == "proxy_computable"
+    assert "equity_evidence" not in row
 
 
-def test_sell_date_close_missing_evidence_preserves_fill_but_not_settled_profit():
+def test_sell_factor_missing_preserves_fill_but_not_return():
     sessions = {day: annotated(day) for day in DAYS[1:]}
     sessions[DAYS[5]] = replace(sessions[DAYS[5]], bars={})
     row, _ = replay(sessions)
-    assert row["status"] == "equity_unknown" and row["exit_cash_cents"] > 0
-    assert row["cash_net_cents"] < 0 and row["net_cents"] is None
+    assert row["status"] == "label_unknown" and row["exit_effective_cents"] > 0
+    assert row["cost_adjusted_proxy"] is None
 
 
 def test_missing_exit_quote_is_sticky_unknown_even_after_later_fill():
     sessions = {day: annotated(day) for day in DAYS[1:]}
     sessions[DAYS[5]] = replace(sessions[DAYS[5]], opens={})
     row, _ = replay(sessions)
-    assert row["status"] == "execution_unknown" and row["exit_date"] == DAYS[6]
-    assert row["net_cents"] is None
+    assert row["status"] == "exit_unknown" and row["exit_date"] == DAYS[6]
+    assert row["cost_adjusted_proxy"] is None
 
 
 def test_right_censor_and_known_block_are_distinct_terminal_states():
@@ -147,7 +148,7 @@ def test_right_censor_and_known_block_are_distinct_terminal_states():
         day: annotated(day, opening="blocked" if day == DAYS[5] else "clear") for day in DAYS[1:6]
     }
     row, _ = replay(sessions, calendar=DAYS[:6])
-    assert row["status"] == "blocked_exit"
+    assert row["status"] == "exit_blocked"
 
 
 def test_ungated_disables_weak_exit_but_retains_time_and_stop():
@@ -178,10 +179,10 @@ def test_historical_fee_boundary_uses_sell_date():
     buy_day, sell_day = date(2023, 8, 25), date(2023, 8, 28)
     days = (date(2023, 8, 24), buy_day, sell_day)
     signals = {day: (0.0, "neutral") for day in days}
-    _, records = replay(
+    row, _ = replay(
         {day: annotated(day) for day in days[1:]}, signals, order(signal_date=days[0]), days
     )
-    assert records[-1]["stamp"] == 500
+    assert row["sell_fee_components"]["stamp"] == 500
 
 
 def test_quantity_respects_full_fee_stop_risk_and_lot_granularity():
@@ -200,15 +201,38 @@ def test_exit_policy_missing_close_is_never_a_known_time_return():
     value = sessions[DAYS[2]]
     sessions[DAYS[2]] = replace(value, bars={CODE: replace(value.bars[CODE], close_cents=None)})
     row, _ = replay(sessions)
-    assert row["status"] == "execution_unknown"
+    assert row["status"] == "path_unknown"
 
 
-def test_current_register_absence_is_not_clear():
-    from mystery_quant.selection.adaptive_short_contract import EquityEvidence
+def test_factor_change_uses_comparable_stop_and_adjusted_return():
+    sessions = {day: annotated(day) for day in DAYS[1:]}
+    for day in DAYS[2:]:
+        sessions[day] = annotated(
+            day, open_price=500, close=500, high=550, low=450, factor=Decimal(2)
+        )
+    # 原价低于普通涨跌停边界，本例使用合成边界以隔离除权止损。
+    for day in DAYS[2:]:
+        value = sessions[day]
+        opened = value.opens[CODE]
+        sessions[day] = replace(
+            value,
+            opens={
+                CODE: replace(
+                    opened, event=replace(opened.event, down_limit_cents=400, up_limit_cents=600)
+                )
+            },
+        )
+    row, records = replay(sessions)
+    assert row["exit_date"] == DAYS[5] and row["exit_reason"] == "time_d5_open"
+    assert row["factor_changed"] and row["price_repair_label"] == 0
+    assert all("close_stop" not in record.get("exit_flags", []) for record in records)
+    assert row["cost_adjusted_proxy"] < 0
 
-    evidence = EquityEvidence(
-        present=frozenset({(DAYS[1], CODE)}), clear=frozenset({(DAYS[1], CODE), (DAYS[2], CODE)})
-    )
-    assert evidence.status(DAYS[1], CODE) == "present"
-    assert evidence.status(DAYS[2], CODE) == "clear"
-    assert evidence.status(DAYS[3], CODE) == "unknown"
+
+def test_unknown_close_before_first_exit_remains_unknown_after_recovery():
+    sessions = {day: annotated(day) for day in DAYS[1:]}
+    value = sessions[DAYS[1]]
+    sessions[DAYS[1]] = replace(value, bars={CODE: replace(value.bars[CODE], close_cents=None)})
+    row, _ = replay(sessions)
+    assert row["status"] == "path_unknown" and row["exit_date"] == DAYS[5]
+    assert row["cost_adjusted_proxy"] is None

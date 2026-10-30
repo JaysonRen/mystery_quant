@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 import pandas as pd
 
@@ -72,6 +72,51 @@ def cash_flow(
     return price * quantity + (1 if side == "buy" else -1) * sum(fees.values()), fees
 
 
+def proxy_costs(
+    entry_quote: int,
+    exit_quote: int,
+    entry_factor: Decimal,
+    exit_factor: Decimal,
+    entry_effective: int,
+    exit_effective: int,
+    quantity: int,
+    entry_day: date,
+    exit_day: date,
+) -> dict[str, Any]:
+    """Calculate adjusted-price return minus costs, using cents consistently.
+
+    Frozen quantity approximates costs across factor changes; this is not an
+    actual share/cash settlement or a compounded account return.
+    """
+    if any(value <= 0 for value in (entry_quote, exit_quote, quantity)) or any(
+        not value.is_finite() or value <= 0 for value in (entry_factor, exit_factor)
+    ):
+        raise ValueError("invalid proxy endpoints")
+    if entry_effective < entry_quote or exit_effective > exit_quote:
+        raise ValueError("proxy impact must be adverse")
+    _, buy = cash_flow(entry_effective, quantity, "buy", entry_day)
+    _, sell = cash_flow(exit_effective, quantity, "sell", exit_day)
+    nominal = entry_quote * quantity
+    gross = Decimal(exit_quote) * exit_factor / (Decimal(entry_quote) * entry_factor) - 1
+    impact = ((entry_effective - entry_quote) + (exit_quote - exit_effective)) * quantity
+    fees = sum(buy.values()) + sum(sell.values())
+    net = gross - Decimal(impact + fees) / nominal
+    return {
+        "entry_notional_cents": nominal,
+        "price_label_status": "known",
+        "price_repair_label": float(gross),
+        "impact_estimate_cents": impact,
+        "cash_fee_estimate_cents": fees,
+        "buy_fee_components": buy,
+        "sell_fee_components": sell,
+        "impact_ratio": float(Decimal(impact) / nominal),
+        "cash_fee_ratio": float(Decimal(fees) / nominal),
+        "cost_adjusted_proxy": float(net),
+        "event_proxy_pnl_yuan": float(net * nominal / 100),
+        "batch_proxy_contribution": float(net * nominal / INITIAL_CENTS),
+    }
+
+
 def quantity_at_close(
     limit: int, stop_ratio: Decimal, bp: int, day: date, cash: int, notional_cap: int, risk_cap: int
 ) -> int:
@@ -94,7 +139,7 @@ def quantity_at_close(
 
 def exit_flags(
     age: int,
-    close: int | None,
+    close: int | Decimal | None,
     entry: int,
     stop: Decimal,
     e3: float | None,

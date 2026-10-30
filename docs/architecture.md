@@ -1,6 +1,49 @@
 # mystery_quant 当前架构
 
-本文只描述现有边界，不把历史实验计划写成新需求。具体使用方式见 [README](../README.md)，代码规则见 [编码规范](coding-standard.md)，实验状态见 [知识索引](archive/README.md)。
+## 收益驱动小账户 V1 实现与软件验收边界（2026-10-29）
+
+[算法合同](research/capital-growth/v1/algorithm.md)和[开发合同](research/capital-growth/v1/development.md)已实现三批软件主体；[实现交接](research/capital-growth/v1/implementation-20261028.md)记录命令及验证边界。`dataset.capital_growth`经repository投影分块读取raw；`factors.capital_growth`计算48列、资格分母和市场统计；`model.capital_growth`拟合固定9候选，策略冻结计划，backtest独立保存5万/10万元Decimal权益和分币现金。研究编排、资源及保存统计位于research；人工CSV、每日5+5和时钟位于selection。工件原子写入outputs，模型包与完整日检查点验证后恢复。
+
+独立注册`research capital-growth study/review`与`capital-growth train/daily`，不接入根`run`。compare复核冻结唯一选择后才可evaluate；只有evaluate及复核支持时登记本研究配方，不替换平台指针。PowerShell入口只调用现有八表增量，写入完成后冻结信号和人工账户，再串行月度训练与日报；独立watchdog负责截止与本次受控进程。[软件验收](research/capital-growth/v1/acceptance-20261029.md)完成：原全量1079项通过、唯一文档日期失败定向复验通过，三项静态检查及299份源码/配置身份核对通过；保留原失败日志。下一步由用户手动启动compare；未执行真实研究、同步、登记、夜间实机验收或计划任务部署。
+
+新研究仅消费已有8张raw表，允许后续显式日更；不新增分钟行情或权限。复权模拟权益与真实现金/股数分开，15%回撤暂停需人工复核，20%为风险预算。下面低波动和adaptive-short的验收数字只适用于各自已结束版本，不构成本研究验收。
+
+## 低波动 V1 当前实现与验收范围（2026-10-23）
+
+最近完成的独立研究为[低波动中期选股 V1](research/low-vol/v1/development.md)，运行交接见[实现说明](research/low-vol/v1/implementation-20261022.md)。`research low-vol probe` 已实现预检、月块、恢复和中文报告；[验收记录](research/low-vol/v1/acceptance-20261023.md)确认 1038 项 pytest 通过，48 月、3840 条事件及费用、分母、配对可核对。10bp 主方案费后事件均值 −0.12909%，月批次配对增益 +0.30745 个百分点，按冻结规则结束 V1，不启动该研究连续组合。真实任务约 25.83 分钟、峰值约 453.32 MiB，无资源告警。adaptive-short V2 仍结束，不为新研究改写旧报告。
+
+`dataset.low_vol` 经 repository 缓存 127 日价格/因子/必要停牌窗口，T 状态独立读取；`factors.low_vol` 向量化计算相邻日波动率、流动性资格和排名；`strategies.low_vol` 冻结每名额 5000 元整数手；`backtest.low_vol` 评价 T+1/T+21 原始开盘和延期重试；`research.low_vol_probe` 按 48 月保存、验证和发布，`low_vol_statistics` 分开计算事件与共同月份结果。冻结规则在 `selection.low_vol_contract`，资源开关在配置 `low_vol`，不接入根 `run`。
+
+复用开盘约束、历史费用和复权代理，不读取公告或 daily_basic。共用内容身份与来源变动核查已从 V2 编排提取为 `research.provenance`，`dataset.adaptive_short.read_raw` 支持限定消费字段；V2 默认行为不变。每月仅为冻结股票构造执行对象，按需读取延期日期，不构建全市场多年执行对象。未知不补零；独立事件不命名为实盘策略或账户净值。连续组合及其他期限尚未开发。
+
+2026-10-28 [归因与小账户复盘](research/low-vol/v1/retrospective-20261028.md)仅通过 `outputs/` 中的独立脚本读取保存产物，复用费用与统计核验，不访问数据库、不新增产品接口或依赖。5万—10万元、3—5只股票的四个边界只检查信号时约束；持续持仓候选证据不足，未立项或实现连续组合。
+
+## V2 当前实现与验收边界（2026-10-22）
+
+[adaptive-short V2 开发书](research/adaptive-short/v2/adaptive-short-v2-development.md)是该研究最后版本规划。[代码交付](research/adaptive-short/v2/implementation-20261022.md)记录其接口、保存产物结果及用户手动任务；下文 V1 记录只解释历史。
+
+| 边界 | 当前实现 | 待完成 |
+| --- | --- | --- |
+| 公告权益 | 五个 CLI、公告/PDF/审阅/专用结算模块已删除，共享 HTTP 错误识别保留 | 不继续补公告 |
+| 研究 | 保存 48 月经济复核完成；probe 为原动态规则的复权代理；mechanism-diagnostic 只作固定端点评价，两者共用月块与统计；1016 项 pytest 与真实 48 月动态产物已验收 | 当前版本研究结束，无待跑验收任务 |
+| 来源与身份 | 首次消费摘要，发布核验产物；数据层 read_guard 排斥同步写入；元数据变化时复核消费范围 | 不宣称提供完整内容不变保证 |
+| 恢复 | 相关计算 AST、参数、日历和依赖版本绑定；文档、注释及报告措辞不阻断；完整块校验后复用 | 旧 V1 终态不能原地恢复 |
+| 资源 | 两小时和 1 GiB 仅告警；当前进程树 RSS 2 GiB、磁盘余量 2 GiB 触发安全边界暂停；真实研究约 74.14 分钟、峰值约 443.23 MiB | 峰值只报告；恢复对照依据离线测试，本次未另跑真实全历史对照 |
+| 经济结果 | 固定期限 10bp 主策略事件均值 −2.63698%；动态 10bp 为 −1.89654%、基线 −0.69823%，日期配对增益 −0.08891%，共同日期 959/970 | 动态结果不支持继续，第三批连续组合不启动；旧来源复验仍为 116/377 |
+
+`research.adaptive_short_probe` 统一预检、月块编排、恢复和发布；`backtest.adaptive_short_events` 负责动态退出，`backtest.adaptive_short_mechanism` 负责固定 D1/D5，`strategies.adaptive_short.proxy_costs` 共用费用代理。`research.adaptive_short_saved_review` 只读保存文件，使用独立新目录。消费切片的规范化内容摘要位于 `dataset.artifacts`，旧 surge 调用沿用相同接口与字节口径。
+
+新研究不要求公告、到账或扣税证明；缺价格/因子、路径未知、受阻和右删失仍保留。独立事件不计算账户净值或年化。软件完成、覆盖情况和经济方向分别报告；下方旧 1261 项验收不证明当前源码已通过完整检查。
+
+## V1 实现与验收记录
+
+2026-10-21 内存接续：dataset.adaptive_short_mechanism 在完整集合冻结信号后缩小执行输入，research.adaptive_short_mechanism 保存分阶段资源；research.adaptive_short_mechanism_continuation 校验父包与经济依赖、重冻旧候选/意图、只读复制旧块并补算固定剩余月份，发布前复验全部 raw 来源。1261 项工程通过，310 份输入身份一致；38 月兼容通过，48/48 月已保存。新进程峰值约 826 MiB，来源内容复验完成 116/377 后时间触限；停止记录独立复核通过，累计约 119 分 7 秒。研究仍为 `budget_exceeded`，尚无完整经济结论；严格 probe 保持 `input_limited`。本任务不再恢复，无需重跑完整工程脚本。见[验收与架构边界](research/adaptive-short/v1/mechanism-memory-acceptance-20261021.md)。
+
+2026-10-19 正文补证验收：data.provider_client/fetcher 请求固定来源 PDF、禁止自动跳转；data.equity_body_evidence 核对父来源和本地 pdftotext，research.adaptive_short_equity_body 编排八份采集、继承预算、恢复与原子发布，独立 CLI 为 equity-body-sample。1179 项完整验收、292 份身份和正式保存产物复核通过；八份 PDF/文本已取得，协作者目标条款审阅独立保存 verification，采集包仍保留原始待审状态。累计 20 次 HTTP，剩余 136 份及来源完整性缺口仍未知，无 clear、实际结清或 probe 放行；不接入历史特征或 run。见[正文验收与可行性决定](research/adaptive-short/v1/equity-body-acceptance-20261019.md)。
+
+2026-10-18 审阅验收：data.equity_review_evidence 校验覆盖包、全量待审队列、分红/结算和原 PDF，提供按股票、日期与七类权益的范围核验；research.adaptive_short_equity_review 编排两股块、累计预算、恢复和原子发布。独立 equity-review-sample 只读保存文件，零网络与 DuckDB；probe --equity-review 经数据层重验来源，绑定范围和缺口，不进入历史特征或买入意图。1129 项完整工程验收及 285 份身份已核验，正式保存证据审阅和实际文件消费接口复核通过；146 条记录中两例条款明确、144 条正文未审，覆盖与实际结清仍未知。没有运行新的真实 raw 预检或四年 probe，研究仍 input_limited，见[审阅验收](research/adaptive-short/v1/equity-coverage-review-acceptance-20261018.md)。
+
+上方 V2 节描述当前实现与验收范围，下方带日期的记录保留历史语境；历史实验计划不自动成为新需求。具体使用方式见 [README](../README.md)，代码规则见 [编码规范](coding-standard.md)，实验状态见 [知识索引](archive/README.md)。
 
 平台、指南和研究文档按主题组织，完整入口见 [文档导航](README.md)。
 
@@ -32,6 +75,16 @@ Tushare -> data.fetcher/provider_client -> data.raw_sync/pagination -> DuckDB ra
 `meta.sync_run` 记录运行和错误，`meta.sync_checkpoint` 保存进度，`meta.dataset_partition_observation` 保存每日分区观测。空响应不是伪造的 raw 行。数据库初始化、恢复和治理先在临时库完成，再校验并原子安装；备份在项目外。时点和供应商分页约束见 [编码规范](coding-standard.md)。
 
 ## 入口与产物
+
+2026-10-18 后续：网络诊断取得合法页，同一公开来源新 ID 取回两股 6 页、146 条完整窗口索引并经原页独立核验。产品代码和冻结合同未改，1092 项工程验收继续适用；外层沿革累计计入旧失败、诊断及此前资源，共 11 次调用。索引读取完成仍不生成 clear，生产全类型认证接入尚未实现。详见[恢复记录](research/adaptive-short/v1/equity-public-coverage-recovery-20261018.md)及[下一阶段任务书](research/adaptive-short/v1/equity-coverage-review-development-20261018.md)。
+
+2026-10-18：[公开公告覆盖验收](research/adaptive-short/v1/equity-public-coverage-acceptance-20261018.md)完成 1092 项完整测试和 278 份输入核验。固定窗口真实采集在长安第一页两次网络传输失败后正常发布 input_limited 停止报告，江化微未请求，累计含来源阶段 4 次调用、有效窗口页 0。保存产物及数据层读取/研究证据装配已核验，70 个已知事件、clear=0；未运行新完整预检或四年 probe。下述 2026-10-15“待执行”为交付时状态，冻结合同不改写。
+
+2026-10-15 后续：provider_client 改用实例级 SDK 协议请求校验，HTTP 403/429/5xx、应用错误和非法表不再伪装成功空响应，不修改 SDK 全局对象。data.fetcher/provider_client 另有固定两股公开公告请求，TableSchema 为独立文件证据注册，不加入八张 raw。research adaptive-short equity-coverage-sample 保存公开原页、分页审计、覆盖矩阵及恢复预算；来源门槛已匹配两份已知公告，正式窗口采集/完整验收尚待执行。probe --equity-coverage 只读数据层核验包，绑定事后证据及缺口，不进历史信号，真实局部证据不能启动全市场 probe。见[新版交接](research/adaptive-short/v1/equity-public-coverage-implementation-20261015.md)。
+
+2026-10-15 早先来源核查只执行一次 anns_d，当时响应零行零列、未开发覆盖功能。后续复测确认 HTTP 403 被 SDK 吞成空表，故已取消其必需依赖并由上述公开来源任务替代。旧原件与[核查记录](research/adaptive-short/v1/equity-coverage-feasibility-20261015.md)保留。
+
+- `research adaptive-short equity-settlement-sample` 独立核查两例保存权益来源与合成单批持仓。data.equity_settlement_evidence 校验供应商包及已登记 PDF，selection 冻结合同/代码/来源，strategies.adaptive_short_equity 定义条款与交易类型，backtest.adaptive_short_equity 纯计算登记资格、应收现金/股份、日终到账代理、上市可卖代理和税负；research 原子发布与累计预算恢复。产物仅在 outputs/adaptive_short_equity_settlement/<id>/sample，不读写 DuckDB、不请求供应商、不输入信号，不提供 NAV 或收益；税款缺证保留负债，clear 为空，实际 settlement_verified=false。1048 项完整验收及保存真实来源加合成持仓的 24 行账本独立复核均通过，研究仍为 input_limited，见[验收记录](research/adaptive-short/v1/equity-settlement-acceptance-20261014.md)。
 
 - `research adaptive-short equity-sample` 是独立文件权益证据入口：`data.fetcher/provider_client` 调用固定四股 `dividend`，`data.schemas` 单独登记证据字段，未加入活动库八张 raw 的建表/同步清单。research 编排累计 15 分钟/12 次/100 MiB 预算、原子发布和恢复；数据层 `data.equity_evidence` 保留并读取原始响应、验证完整清单、复算规范化与覆盖审计。产物仅在 `outputs/adaptive_short_equity/<id>/sample`。`probe --equity-input` 读取后合并旧部分登记并绑定清单身份，分开披露权益与日历缺口；不向因子、排序或开盘筛选提供事后公告，不生成 clear，不结算现金或股份。本轮 997 项完整工程验收、真实四股采集与新 ID 接入预检已核验；仍为 input_limited，四年 probe 未启动，见[验收记录](research/adaptive-short/v1/equity-input-acceptance-20261014.md)。冻结边界见[开发补充](research/adaptive-short/v1/equity-input-development-20261014.md)及[审计说明](research/adaptive-short/v1/equity-input-audit-20261014.md)。
 

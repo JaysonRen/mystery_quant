@@ -11,13 +11,9 @@ from typing import Any
 
 from mystery_quant.strategies.adaptive_short import (
     AdaptiveIntent,
-    cash_flow,
     effective_price,
     exit_flags,
-)
-from mystery_quant.strategies.surge_v2_factor_policy import (
-    PRECISION_FACTOR_POLICY,
-    assess_factor_evidence,
+    proxy_costs,
 )
 from mystery_quant.strategies.surge_v2_policy import SurgeV2Session
 
@@ -55,180 +51,173 @@ def replay_event(
     close_signals: dict[date, tuple[float | None, str]],
     check_budget: Callable[[], None] = lambda: None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Replay one frozen event through legal next-open fills and sticky equity evidence.
-
-    Opening actions precede the same date's bar evidence. An unknown discovered
-    after a sale preserves its cash fill, but prevents a settled return claim.
-    """
+    """Replay sticky next-open exits, retaining unknown paths and adjusted labels."""
     row: dict[str, Any] = {
         **asdict(intent),
         "status": "right_censored",
         "bought": False,
         "entry_date": None,
         "exit_date": None,
-        "net_cents": None,
-        "net_return": None,
-        "gross_cents": None,
-        "impact_cents": None,
-        "cash_fees_cents": None,
-        "execution_evidence": "daily_open_proxy",
-        "equity_evidence": "unknown",
         "trigger_date": None,
         "exit_reason": None,
+        "entry_reason": None,
         "holding_sessions": None,
         "blocked_days": 0,
         "execution_unknown": False,
-        "equity_unknown": False,
+        "path_unknown": False,
+        "entry_quote_cents": None,
+        "exit_quote_cents": None,
+        "entry_effective_cents": None,
+        "exit_effective_cents": None,
+        "entry_factor": None,
+        "exit_factor": None,
+        "factor_changed": None,
+        "factor_window_missing": False,
+        "cost_adjusted_proxy": None,
+        "batch_proxy_contribution": None,
+        "price_label_status": "unknown",
+        "price_repair_label": None,
+        "research_basis": "adjusted_price_proxy",
     }
     records: list[dict[str, Any]] = []
     offset = calendar.index(intent.signal_date) + 1
-    if offset >= len(calendar):
-        return row, records
-    buy_effective = buy_quote = spent = 0
-    fee_total = impact_total = 0
     pending = False
-    sold = False
-    assumed_noise = False
+    factors: list[Decimal] = []
+    entry_factor: Decimal | None = None
+    label_missing = False
     for age, day in enumerate(calendar[offset:]):
         check_budget()
         session = session_for(day)
+        bar = session.bars.get(intent.ts_code)
+        factor = bar.adj_factor if bar else None
+        if factor is None or not factor.is_finite() or factor <= 0:
+            factor = None
+            row["factor_window_missing"] = True
+        else:
+            factors.append(factor)
         record: dict[str, Any] = {
             "event_id": intent.event_id,
             "trade_date": day,
-            "opening_evidence_as_of": f"{day}T09:30:00+08:00",
             "age": age,
             "opening_action": "none",
+            "opening_evidence_as_of": f"{day}T09:30:00+08:00",
         }
-        side = "buy" if age == 0 else "sell" if pending and not sold else None
-        if side:
+        sold = False
+        if age == 0 or pending:
+            side = "buy" if age == 0 else "sell"
             reason, price = _opening(session, intent.ts_code, side, intent.cost_bp)
             record.update(opening_action=side, opening_reason=reason)
             if side == "buy":
+                row["entry_reason"] = reason
                 if price is None or price > intent.limit_cents:
-                    unknown = reason in ("opening_missing", "opening_unknown")
-                    row["status"] = "execution_unknown" if unknown else "not_bought"
-                    row["execution_unknown"] = unknown
-                    record["opening_reason"] = reason if price is None else "above_frozen_limit"
+                    row["status"] = (
+                        "entry_unknown"
+                        if reason in ("opening_missing", "opening_unknown")
+                        else "not_bought"
+                    )
+                    if price is not None:
+                        row["entry_reason"] = record["opening_reason"] = "above_frozen_limit"
                     records.append(record)
                     return row, records
-                buy_effective = price
-                opened = session.opens[intent.ts_code].event.open_cents
-                assert opened is not None
-                buy_quote = opened
-                spent, fees = cash_flow(price, intent.quantity, "buy", day)
-                fee_total += sum(fees.values())
-                impact_total += (price - buy_quote) * intent.quantity
                 row.update(
                     bought=True,
                     entry_date=day,
-                    buy_cash_cents=spent,
-                    cash_fees_cents=fee_total,
-                    impact_cents=impact_total,
+                    entry_effective_cents=price,
+                    entry_quote_cents=session.opens[intent.ts_code].event.open_cents,
+                    entry_factor=str(factor) if factor is not None else None,
                 )
-                record.update(
-                    price_cents=price,
-                    base_price_cents=buy_quote,
-                    quantity=intent.quantity,
-                    cash_cents=spent,
-                    **fees,
-                )
-            elif row["equity_unknown"]:
-                record["opening_reason"] = "unresolved_share_obligation"
-                row["blocked_days"] += 1
+                entry_factor = factor
+                label_missing = factor is None
             elif price is None:
                 row["blocked_days"] += 1
                 row["execution_unknown"] |= reason in ("opening_missing", "opening_unknown")
             else:
-                received, fees = cash_flow(price, intent.quantity, "sell", day)
-                opened = session.opens[intent.ts_code].event.open_cents
-                assert opened is not None
-                fee_total += sum(fees.values())
-                impact_total += (opened - price) * intent.quantity
-                gross = (opened - buy_quote) * intent.quantity
-                net = received - spent
-                if gross - impact_total - fee_total != net:
-                    raise ValueError("adaptive cash attribution does not reconcile")
                 row.update(
                     exit_date=day,
-                    exit_cash_cents=received,
-                    cash_net_cents=net,
-                    gross_cents=gross,
-                    impact_cents=impact_total,
-                    cash_fees_cents=fee_total,
+                    exit_effective_cents=price,
+                    exit_quote_cents=session.opens[intent.ts_code].event.open_cents,
+                    exit_factor=str(factor) if factor is not None else None,
                     holding_sessions=age + 1,
                 )
-                record.update(
-                    price_cents=price,
-                    base_price_cents=opened,
-                    quantity=intent.quantity,
-                    cash_cents=received,
-                    **fees,
-                )
+                label_missing |= factor is None
                 sold = True
-        bar = session.bars.get(intent.ts_code)
-        e3, state = close_signals.get(day, (None, "unknown"))
-        record.update(
-            bar_evidence_as_of=f"{day}T15:00:00+08:00",
-            close_cents=bar.close_cents if bar else None,
-            adj_factor=str(bar.adj_factor) if bar and bar.adj_factor is not None else None,
-            close_e3=e3 if e3 is not None and isfinite(e3) else None,
-            close_market_state=state,
-            stop_close_threshold=str(Decimal(buy_effective) * (1 - intent.stop_ratio)),
-        )
-        evidence = assess_factor_evidence(intent.factor_anchor, bar, PRECISION_FACTOR_POLICY)
-        assumed_noise |= evidence == "assumed_precision_noise"
-        row["equity_unknown"] |= evidence == "unknown"
-        record["factor_evidence"] = evidence
-        record["corporate_action_status"] = bar.corporate_action_status if bar else "unknown"
-        record["reference_price_status"] = bar.reference_price_status if bar else "unknown"
+            record.update(price_cents=price, quantity=intent.quantity)
         if not sold:
+            e3, state = close_signals.get(day, (None, "unknown"))
+            e3 = e3 if e3 is not None and isfinite(e3) else None
+            comparable = (
+                Decimal(bar.close_cents) * factor / entry_factor
+                if bar
+                and bar.has_valid_prices
+                and bar.close_cents is not None
+                and factor is not None
+                and entry_factor is not None
+                else None
+            )
+            # 时间退出优先且不依赖收盘证据；此前影响首次退出的缺失不可消失。
             if (
                 not pending
-                and not row["equity_unknown"]
+                and age < 3
                 and (
-                    bar is None
-                    or not bar.has_valid_prices
+                    comparable is None
                     or e3 is None
-                    or not isfinite(e3)
                     or (state == "unknown" and intent.variant != "ungated")
                 )
             ):
-                row["execution_unknown"] = True
-                record["close_policy_unknown"] = True
-            comparable = None
-            if not row["equity_unknown"] and bar and bar.has_valid_prices:
-                comparable = bar.close_cents
+                row["path_unknown"] = True
             flags = exit_flags(
                 age,
                 comparable,
-                buy_effective,
+                int(row["entry_effective_cents"]),
                 intent.stop_ratio,
-                e3 if e3 is not None and isfinite(e3) else None,
+                e3,
                 state,
                 intent.variant,
             )
-            record["exit_flags"] = list(flags)
+            record.update(
+                bar_evidence_as_of=f"{day}T15:00:00+08:00",
+                close_cents=bar.close_cents if bar else None,
+                comparable_close_cents=str(comparable) if comparable is not None else None,
+                adj_factor=str(factor) if factor is not None else None,
+                close_e3=e3,
+                close_market_state=state,
+                exit_flags=list(flags),
+            )
             if flags and not pending:
                 pending = True
                 row.update(trigger_date=day, exit_reason=flags[0])
         records.append(record)
         if sold:
             break
-    row["equity_evidence"] = (
-        "unknown"
-        if row["equity_unknown"]
-        else ("assumed_precision_noise" if assumed_noise else "explicit_clear_factor_unchanged")
+    row["factor_changed"] = (
+        len(set(factors)) > 1 if not row["factor_window_missing"] and factors else None
     )
-    if row["execution_unknown"]:
-        row["status"] = "execution_unknown"
-    elif row["equity_unknown"]:
-        row["status"] = "equity_unknown"
-    elif sold:
-        row.update(
-            status="resolved",
-            net_cents=row["cash_net_cents"],
-            net_return=float(Decimal(row["cash_net_cents"]) / Decimal(spent)),
-        )
+    if row["exit_date"] is not None:
+        if label_missing:
+            row["status"] = "label_unknown"
+        elif row["path_unknown"]:
+            row["status"] = "path_unknown"
+        elif row["execution_unknown"]:
+            row["status"] = "exit_unknown"
+        else:
+            row.update(
+                proxy_costs(
+                    row["entry_quote_cents"],
+                    row["exit_quote_cents"],
+                    Decimal(row["entry_factor"]),
+                    Decimal(row["exit_factor"]),
+                    row["entry_effective_cents"],
+                    row["exit_effective_cents"],
+                    intent.quantity,
+                    row["entry_date"],
+                    row["exit_date"],
+                )
+            )
+            row["status"] = "proxy_computable"
+    elif row["path_unknown"]:
+        row["status"] = "path_unknown"
+    elif row["execution_unknown"]:
+        row["status"] = "exit_unknown"
     elif pending and row["blocked_days"]:
-        row["status"] = "blocked_exit"
+        row["status"] = "exit_blocked"
     return row, records

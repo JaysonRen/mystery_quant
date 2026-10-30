@@ -1,0 +1,37 @@
+{
+  "attempts_per_page": 2,
+  "category_filter": "",
+  "clear_records": [],
+  "contract_id": "adaptive_short_public_coverage_v1",
+  "keyword_filter": "",
+  "max_calls": 26,
+  "output_bytes": 104857600,
+  "page_size": 30,
+  "pages_per_stock": 6,
+  "rss_bytes": 2147483648,
+  "samples": [
+    {
+      "code": "000625.SZ",
+      "end": "2019-07-30",
+      "holding_end": "2019-07-30",
+      "holding_start": "2019-07-24",
+      "org": "gssz0000625",
+      "start": "2019-01-01",
+      "target": "1206465137"
+    },
+    {
+      "code": "603078.SH",
+      "end": "2020-05-08",
+      "holding_end": "2020-05-08",
+      "holding_start": "2020-04-29",
+      "org": "9900030584",
+      "start": "2020-01-01",
+      "target": "1207620809"
+    }
+  ],
+  "seconds": 900,
+  "source": "cninfo_public_index",
+  "tax_policy": "preserve_outstanding_liabilities",
+  "timeout_seconds": 30,
+  "usage": "posthoc_index_not_absence_proof"
+}

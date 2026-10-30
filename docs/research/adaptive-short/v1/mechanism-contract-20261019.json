@@ -1,0 +1,42 @@
+{
+  "contract_id": "adaptive_short_mechanism_v1",
+  "years": [
+    2018,
+    2020,
+    2022,
+    2024
+  ],
+  "cutoff": "2026-09-10",
+  "cost_bp": [
+    10,
+    25
+  ],
+  "horizon": "signal_T_next_market_open_D1_to_D5_open",
+  "label": "open_D5_factor_D5_div_open_D1_factor_D1_minus_one",
+  "cost_denominator": "raw_D1_open_times_frozen_quantity",
+  "cost_adjustment": "adjusted_label_minus_impact_ratio_minus_cash_fee_ratio",
+  "variants": [
+    "strategy",
+    "liquidity",
+    "ungated"
+  ],
+  "statistics": {
+    "block_days": 20,
+    "resamples": 2000,
+    "seed": 20261013
+  },
+  "minimum_events": 100,
+  "minimum_entry_dates": 30,
+  "budgets": {
+    "preflight_seconds": 1800,
+    "diagnostic_seconds": 7200,
+    "rss_bytes": 2147483648,
+    "output_bytes": 1073741824
+  },
+  "http_calls": 0,
+  "prior_equity_lineage_http_calls": 20,
+  "settlement_verified": false,
+  "can_start_strict_probe": false,
+  "history_seen_before": true,
+  "dynamic_exit_evaluated": false
+}

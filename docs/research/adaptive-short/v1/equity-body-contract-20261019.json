@@ -1,0 +1,53 @@
+{
+  "attempts_per_document": 2,
+  "clear_records": [],
+  "contract_id": "adaptive_short_equity_body_v1",
+  "conversion_seconds": 20,
+  "historical_signal_input": false,
+  "human_review": "required_after_extraction",
+  "max_http_calls": 26,
+  "output_bytes": 104857600,
+  "parent_http_calls": 11,
+  "pdf_bytes": 8388608,
+  "redirects": false,
+  "remaining_unclassified": 136,
+  "rss_bytes": 2147483648,
+  "seconds": 900,
+  "source_host": "static.cninfo.com.cn",
+  "targets": [
+    [
+      "000625.SZ",
+      "1206068872"
+    ],
+    [
+      "000625.SZ",
+      "1206068877"
+    ],
+    [
+      "000625.SZ",
+      "1206267040"
+    ],
+    [
+      "603078.SH",
+      "1207318469"
+    ],
+    [
+      "603078.SH",
+      "1207318473"
+    ],
+    [
+      "603078.SH",
+      "1207318474"
+    ],
+    [
+      "603078.SH",
+      "1207440467"
+    ],
+    [
+      "603078.SH",
+      "1207365445"
+    ]
+  ],
+  "text_bytes": 8388608,
+  "timeout_seconds": 30
+}

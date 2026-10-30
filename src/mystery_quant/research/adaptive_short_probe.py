@@ -1,53 +1,61 @@
-"""Atomic, resumable four-year independent-event probe; never a portfolio result."""
+"""V2 monthly event research with explicit proxy scope and recoverable pauses."""
 
 from __future__ import annotations
 
-import gzip
-import hashlib
-import io
+import errno
 import json
-import os
-from collections.abc import Callable
+from contextlib import nullcontext, suppress
 from dataclasses import asdict
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 import pandas as pd
 
 from mystery_quant.backtest.adaptive_short_events import replay_event
+from mystery_quant.backtest.adaptive_short_mechanism import diagnostic_event
+from mystery_quant.config import AdaptiveShortResources
 from mystery_quant.data.lock import SingleWriterLock
 from mystery_quant.data.repository import DataRepository
-from mystery_quant.data.schemas import get_table_schema
 from mystery_quant.dataset.adaptive_short import (
     make_sessions,
     month_bounds,
     month_features,
-    read_raw,
+    read_market,
 )
-from mystery_quant.dataset.adaptive_short import read_market as read_market_inputs
-from mystery_quant.dataset.artifacts import file_fingerprint, replace_with_sharing_retry
-from mystery_quant.dataset.surge_v2_workflow import source_frame_hash
+from mystery_quant.dataset.artifacts import (
+    file_fingerprint,
+    replace_with_sharing_retry,
+)
+from mystery_quant.research.adaptive_short_mechanism_statistics import (
+    mechanism_summary,
+    report_text,
+)
 from mystery_quant.research.adaptive_short_runtime import (
     AdaptiveBudgetExceeded,
     StageBudget,
     atomic_json,
 )
-from mystery_quant.research.adaptive_short_statistics import summarize
+from mystery_quant.research.adaptive_short_saved_review import (
+    load_events,
+    read_json,
+    validate_proxy_events,
+    verify_files,
+)
+from mystery_quant.research.provenance import code_identity as code_identity
+from mystery_quant.research.provenance import verify_sources as _verify_sources
 from mystery_quant.selection.adaptive_short import freeze_candidates
 from mystery_quant.selection.adaptive_short_contract import (
     COSTS,
     CUTOFF,
     YEARS,
     AdaptiveIdentityError,
-    EquityEvidence,
     digest,
     frozen_contract,
-    load_registered_evidence,
     validate_id,
 )
-from mystery_quant.strategies.adaptive_short import freeze_intents
+from mystery_quant.strategies.adaptive_short import AdaptiveIntent, freeze_intents
 from mystery_quant.strategies.surge_v2_policy import SurgeV2Session
 from mystery_quant.utils.progress import ProgressCallback, ProgressUpdate
 
@@ -66,361 +74,278 @@ EVENT_COLUMNS = (
     "bought",
     "entry_date",
     "exit_date",
-    "buy_cash_cents",
-    "exit_cash_cents",
-    "cash_net_cents",
-    "net_cents",
-    "net_return",
-    "gross_cents",
-    "impact_cents",
-    "cash_fees_cents",
-    "execution_evidence",
-    "equity_evidence",
-    "trigger_date",
+    "entry_reason",
     "exit_reason",
+    "trigger_date",
     "holding_sessions",
     "blocked_days",
     "execution_unknown",
-    "equity_unknown",
+    "path_unknown",
+    "entry_quote_cents",
+    "exit_quote_cents",
+    "entry_effective_cents",
+    "exit_effective_cents",
+    "entry_factor",
+    "exit_factor",
+    "factor_changed",
+    "factor_window_missing",
+    "entry_notional_cents",
+    "price_label_status",
+    "price_repair_label",
+    "impact_estimate_cents",
+    "cash_fee_estimate_cents",
+    "buy_fee_components",
+    "sell_fee_components",
+    "impact_ratio",
+    "cash_fee_ratio",
+    "cost_adjusted_proxy",
+    "event_proxy_pnl_yuan",
+    "batch_proxy_contribution",
     "signal_state",
 )
 
 
-def code_identity(root: Path) -> dict[str, str]:
-    """Cover transitive source dependencies and dependency/configuration identities."""
-    files = sorted((root / "src").rglob("*.py"))
-    files += sorted(
-        path for path in (root / "scripts").rglob("*") if path.suffix in (".py", ".ps1")
-    )
-    files += [
-        root / name
-        for name in ("pyproject.toml", "uv.lock", "config/settings.yaml")
-        if (root / name).is_file()
-    ]
-    return {
-        path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in files
-    }
-
-
-def _json(path: Path) -> dict[str, Any]:
-    return dict(json.loads(path.read_text("utf-8")))
-
-
-def _csv(path: Path, frame: pd.DataFrame, budget: StageBudget | None = None) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if budget is not None:
-        budget.write_csv(path, frame)
-        return
-    with path.open("wb") as stream:
-        with (
-            gzip.GzipFile(filename="", fileobj=stream, mode="wb", mtime=0) as zipped,
-            io.TextIOWrapper(zipped, encoding="utf-8", newline="") as text,
-        ):
-            frame.to_csv(text, index=False, lineterminator="\n")
-        stream.flush()
-        os.fsync(stream.fileno())
-
-
-def _verify_sources(
-    repository: DataRepository, sources: list[dict[str, Any]], check: Callable[[], None]
-) -> None:
-    for source in sources:
-        check()
-        begin, end = date.fromisoformat(source["start"]), date.fromisoformat(source["end"])
-        frame = repository.get_raw(source["dataset"], begin, end, source.get("code"))
-        schema = get_table_schema(source["dataset"])
-        if (
-            source_frame_hash(frame, tuple(source["fields"]), schema.key_columns)
-            != source["sha256"]
-        ):
-            raise AdaptiveIdentityError("consumed source content changed")
-        if "observation_sha256" in source:
-            obs = repository.get_partition_observations(source["dataset"], begin, end)
-            if (
-                source_frame_hash(obs, tuple(obs.columns), ("dataset", "partition_date"))
-                != (source["observation_sha256"])
-            ):
-                raise AdaptiveIdentityError("consumed observation content changed")
-        check()
-
-
-def _verify_files(work: Path, files: dict[str, Any], check: Callable[[], None]) -> None:
-    for name, expected in files.items():
-        check()
-        path = work / name
-        if not path.is_file() or file_fingerprint(path) != expected:
-            raise AdaptiveIdentityError("completed adaptive block content changed")
-
-
 def _preflight(
-    repository: DataRepository,
-    calendar: tuple[date, ...],
-    evidence: EquityEvidence,
-    work: Path,
-    check: Callable[[], None],
-    budget: StageBudget,
+    repository: DataRepository, calendar: tuple[date, ...], work: Path, budget: StageBudget
 ) -> dict[str, Any]:
-    bounds: dict[str, Any] = {}
-    sources: list[dict[str, Any]] = []
-    sample_rows: dict[str, Any] = {}
-    for dataset in frozen_contract_source_fields():
-        check()
-        begin, end = repository.get_date_bounds(dataset)
-        bounds[dataset] = [begin.isoformat() if begin else None, end.isoformat() if end else None]
+    samples, sources = {}, []
+    any_window = False
     for year in YEARS:
         dates = [day for day in calendar if day.year == year]
-        if not dates:
-            sample_rows[str(year)] = {"market_dates": 0}
-            continue
-        prefix = [day for day in calendar if day < dates[0]][-61:]
-        raw, _, consumed = read_raw(repository, prefix[0] if prefix else dates[0], dates[0], check)
-        sources += consumed
-        sample_rows[str(year)] = {
-            "market_dates": len(dates),
-            "warmup_dates": len(prefix),
-            "raw_rows": {key: len(value) for key, value in raw.items()},
-        }
-    # 当前清单仅登记部分已知事件，没有任何逐日逐股无权益义务的肯定证据。
-    calendar_ready = all(
-        value.get("market_dates", 0) >= 30 and value.get("warmup_dates", 0) >= 61
-        for value in sample_rows.values()
+        prefix = [day for day in calendar if dates and day < dates[0]][-61:]
+        record: dict[str, Any] = {"market_dates": len(dates), "warmup_dates": len(prefix)}
+        if dates:
+            begin = prefix[0] if prefix else dates[0]
+            market, ms = read_market(repository, calendar, begin, dates[0], budget.check)
+            features, raw, _, ss = month_features(
+                repository, calendar, market, dates[0], dates[0], budget.check
+            )
+            sources.extend(ms + ss)
+            record["raw_rows"] = {name: len(frame) for name, frame in raw.items()}
+            record["qualification_counts"] = (
+                features.quality_reason.value_counts().to_dict() if len(features) else {}
+            )
+            any_window |= len(prefix) >= 61 and bool(len(features) and features.input_known.any())
+        samples[str(year)] = record
+    atomic_json(
+        work / "inputs.json", {"samples": samples, "scope": "first_day_samples_not_full_coverage"}
     )
-    ready = bool(evidence.clear) and calendar_ready
-    missing = ([] if evidence.clear else ["equity_coverage_insufficient"]) + (
-        [] if calendar_ready else ["calendar_warmup_insufficient"]
-    )
-    budget.write_json(work / "consumed-sources.json", {"sources": sources})
-    budget.write_json(
-        work / "inputs.json",
-        {
-            "bounds": bounds,
-            "samples": sample_rows,
-            "calendar_sha256": digest([day.isoformat() for day in calendar]),
-            "partial_event_register_count": len(evidence.present),
-            "explicit_clear_records": len(evidence.clear),
-            "equity_input_identity": evidence.identity,
-            "calendar_ready": calendar_ready,
-            "equity_coverage_ready": bool(evidence.clear),
-            "missing_input_reasons": missing,
-            "raw_amount_multiplier": 1000,
-            "current_metadata_not_used": True,
-            "legal_settlement_coverage_certified": False,
-            "sample_scope": "first_signal_day_and_61_day_prefix_per_year",
-        },
-    )
+    atomic_json(work / "consumed-sources.json", {"sources": sources})
     return {
-        "research_conclusion": "preflight_ready" if ready else "input_limited",
-        "can_start_probe": ready,
-        "coverage_status": "sampled_not_full_history",
-        "missing_input_reasons": missing,
-        "reason": "start_conditions_present_full_checks_in_probe"
-        if ready
-        else "missing_explicit_equity_clearance_or_calendar_warmup",
-        "recommendation_ready": False,
+        "research_conclusion": "preflight_ready" if any_window else "input_limited",
+        "can_start_probe": any_window,
+        "sample_coverage": samples,
     }
-
-
-def frozen_contract_source_fields() -> tuple[str, ...]:
-    """Expose just the six fixed dataset names without a configurable research surface."""
-    from mystery_quant.selection.adaptive_short_contract import SOURCE_FIELDS
-
-    return tuple(SOURCE_FIELDS)
 
 
 def _compute_month(
     repository: DataRepository,
     calendar: tuple[date, ...],
-    evidence: EquityEvidence,
+    market: pd.DataFrame,
     start: date,
     end: date,
     directory: Path,
-    check: Callable[[], None],
-    global_market: pd.DataFrame | None = None,
-    budget: StageBudget | None = None,
+    budget: StageBudget,
+    mode: str,
 ) -> dict[str, Any]:
-    dates = tuple(day for day in calendar if start <= day <= end)
-    after = [day for day in calendar if day > end][:5]
-    horizon = after[-1] if after else end
-    prefix = [day for day in calendar if day < start][-61:]
-    begin = prefix[0] if prefix else start
-    if global_market is None:
-        market, market_sources = read_market_inputs(repository, calendar, begin, horizon, check)
-    else:
-        market, market_sources = global_market, []
-    features, raw, obs, sources = month_features(
-        repository, calendar, market, start, horizon, check
-    )
-    sources += market_sources
-    if features.empty:
-        features = pd.DataFrame(
-            columns=[
-                "signal_date",
-                "ts_code",
-                "qualified",
-                "e3",
-                "e20_prev",
-                "liquidity_previous20",
-                "quality_reason",
-            ]
+    days = tuple(day for day in calendar if start <= day <= end)
+    suffix = [day for day in calendar if day > end][:5]
+    horizon = suffix[-1] if suffix else end
+    if days:
+        features, raw, observations, sources = month_features(
+            repository, calendar, market, start, horizon, budget.check
         )
-    signals = features.loc[features.signal_date.between(start, end)].copy()
-    candidates = freeze_candidates(signals)
-    intents = [intent for bp in COSTS for intent in freeze_intents(candidates, bp)]
-    sessions = make_sessions(raw, obs, calendar, evidence)
-    close_rows = features
-    suffix_cache: dict[tuple[str, str], tuple[dict[date, SurgeV2Session], pd.DataFrame]] = {}
+    else:
+        features, raw, observations, sources = pd.DataFrame(), {}, {}, []
+    signals = (
+        features.loc[features.signal_date.between(start, end)].copy()
+        if len(features)
+        else pd.DataFrame()
+    )
+    candidates = freeze_candidates(signals) if len(signals) else pd.DataFrame()
+    intents = (
+        [intent for bp in COSTS for intent in freeze_intents(candidates, bp)]
+        if len(candidates)
+        else []
+    )
+    unknown = (
+        set(signals.loc[signals.quality_reason.eq("input_unknown"), "signal_date"])
+        if len(signals)
+        else set(days)
+    )
+    observed = set(signals.signal_date) if len(signals) else set()
+    unknown.update(day for day in days if day not in observed)
+    if len(signals):
+        known_by_date = signals.groupby("signal_date").input_known.any()
+        unknown.update(known_by_date.index[~known_by_date])
+    codes = {intent.ts_code for intent in intents}
+    active_days = {
+        day
+        for intent in intents
+        for day in calendar[calendar.index(intent.signal_date) + 1 :]
+        if day <= horizon
+    }
+    # 全市场冻结候选后再缩小执行对象范围，避免为全市场历史创建对象。
+    narrow = {
+        name: frame.loc[frame.ts_code.isin(codes) & frame.trade_date.isin(active_days)].copy()
+        for name, frame in raw.items()
+    }
+    sessions = make_sessions(narrow, observations, calendar) if intents else {}
+    close_lookup = (
+        {
+            (r.ts_code, r.signal_date): (
+                None if pd.isna(r.e3) else float(cast(Any, r.e3)),
+                str(r.state),
+            )
+            for r in features.loc[features.ts_code.isin(codes)].itertuples(name="Feature")
+        }
+        if len(features)
+        else {}
+    )
+    state_lookup = (
+        {(r.ts_code, r.signal_date): str(r.state) for r in candidates.itertuples()}
+        if len(candidates)
+        else {}
+    )
+    del features, raw, observations, narrow
+    budget.check()
+    suffix_cache: dict[tuple[str, str], dict[date, SurgeV2Session]] = {}
 
     def session_for(code: str, day: date) -> SurgeV2Session:
-        nonlocal close_rows
-        if day in sessions:
-            return sessions[day]
+        if day <= horizon:
+            return sessions.get(day, SurgeV2Session(day, {}, {}))
         key = (code, day.strftime("%Y-%m"))
         if key not in suffix_cache:
-            check()
             lo, hi = month_bounds(day, CUTOFF)
-            previous = [value for value in calendar if value < lo][-61:]
-            first = previous[0] if previous else lo
-            m, ms = read_market_inputs(repository, calendar, first, hi, check)
-            f, r, o, ss = month_features(repository, calendar, m, lo, hi, check, code)
-            sources.extend(ss + ms)
-            suffix_cache[key] = make_sessions(r, o, calendar, evidence), f
-            close_rows = pd.concat([close_rows, f], ignore_index=True).drop_duplicates(
-                ["signal_date", "ts_code"], keep="first"
-            )
-        return suffix_cache[key][0].get(day, SurgeV2Session(day, {}, {}))
+            prefix = [value for value in calendar if value < lo][-61:]
+            begin = prefix[0] if prefix else lo
+            m, ms = read_market(repository, calendar, begin, hi, budget.check)
+            f, r, o, ss = month_features(repository, calendar, m, lo, hi, budget.check, code)
+            sources.extend(ms + ss)
+            suffix_cache[key] = make_sessions(r, o, calendar)
+            if len(suffix_cache) > 8:
+                suffix_cache.pop(next(iter(suffix_cache)))
+            if len(f):
+                close_lookup.update(
+                    {
+                        (code, item.signal_date): (
+                            None if pd.isna(item.e3) else float(cast(Any, item.e3)),
+                            str(item.state),
+                        )
+                        for item in f.itertuples()
+                    }
+                )
+        return suffix_cache[key].get(day, SurgeV2Session(day, {}, {}))
+
+    class CloseLookup(dict[date, tuple[float | None, str]]):
+        def __init__(self, code: str) -> None:
+            super().__init__()
+            self.code = code
+
+        def get(self, key: date, default: Any = None) -> Any:
+            return close_lookup.get((self.code, key), default)
 
     events, execution = [], []
+    positions = {day: i for i, day in enumerate(calendar)}
     for intent in intents:
-        check()
+        budget.check()
 
         def get_session(day: date, code: str = intent.ts_code) -> SurgeV2Session:
             return session_for(code, day)
 
-        class CloseLookup(dict[date, tuple[float | None, str]]):
-            def get(self, key: date, default: Any = None, code: str = intent.ts_code) -> Any:
-                frame = close_rows.loc[close_rows.signal_date.eq(key) & close_rows.ts_code.eq(code)]
-                if frame.empty:
-                    return default
-                row = frame.iloc[0]
-                return (None if pd.isna(row.e3) else float(row.e3), str(row.state))
-
-        event, records = replay_event(intent, calendar, get_session, CloseLookup(), check)
-        event["signal_state"] = str(
-            candidates.loc[
-                candidates.signal_date.eq(intent.signal_date)
-                & candidates.ts_code.eq(intent.ts_code)
-                & candidates.variant.eq(intent.variant),
-                "state",
-            ].iloc[0]
-        )
+        if mode == "fixed_d1_d5":
+            event = diagnostic_event(intent, calendar, sessions, calendar_positions=positions)
+        else:
+            event, records = replay_event(
+                intent,
+                calendar,
+                get_session,
+                CloseLookup(intent.ts_code),
+                budget.check,
+            )
+            execution.extend(records)
+        event["signal_state"] = state_lookup[(intent.ts_code, intent.signal_date)]
         events.append(event)
-        execution.extend(records)
-    check()
     directory.mkdir(parents=True)
-
-    def save(name: str, frame: pd.DataFrame) -> None:
-        _csv(directory / name, frame, budget)
-
-    save("features.csv.gz", signals)
-    save("market-state.csv.gz", market.loc[market.trade_date.between(start, end)])
-    save("signals.csv.gz", candidates)
-    save(
-        "intents.csv.gz",
+    budget.write_csv(
+        directory / "events.csv.gz", pd.DataFrame(events).reindex(columns=EVENT_COLUMNS)
+    )
+    budget.write_csv(
+        directory / "intents.csv.gz",
         pd.DataFrame(
-            [asdict(value) for value in intents],
-            columns=list(asdict(intents[0])) if intents else list(EVENT_COLUMNS[:10]),
+            [asdict(i) for i in intents], columns=list(AdaptiveIntent.__dataclass_fields__)
         ),
     )
-    save(
-        "execution.csv.gz",
+    budget.write_csv(
+        directory / "execution.csv.gz",
         pd.DataFrame(
             execution,
-            columns=sorted({key for record in execution for key in record})
+            columns=sorted({k for r in execution for k in r})
             if execution
             else ["event_id", "trade_date"],
         ),
     )
-    event_frame = pd.DataFrame(events).reindex(columns=EVENT_COLUMNS)
-    save("events.csv.gz", event_frame)
-    labels = event_frame[
-        ["event_id", "signal_date", "exit_date", "status", "net_return", "equity_evidence"]
-    ].copy()
-    labels["mature_as_of"] = labels.exit_date.where(labels.status.eq("resolved"))
-    labels["planned_d5_exit_date"] = [
-        calendar[calendar.index(day) + 5] if calendar.index(day) + 5 < len(calendar) else None
-        for day in labels.signal_date
-    ]
-    save("labels.csv.gz", labels)
-    save(
-        "costs.csv.gz",
-        event_frame[
-            [
-                "event_id",
-                "gross_cents",
-                "impact_cents",
-                "cash_fees_cents",
-                "cash_net_cents",
-                "net_cents",
-            ]
-        ],
+    budget.write_csv(directory / "signals.csv.gz", candidates)
+    budget.write_csv(
+        directory / "quality.csv.gz",
+        signals[["signal_date", "ts_code", "quality_reason"]]
+        if len(signals)
+        else pd.DataFrame(columns=["signal_date", "ts_code", "quality_reason"]),
     )
-    unknown = set(signals.loc[signals.quality_reason.eq("input_unknown"), "signal_date"])
-    for day in dates:
-        if not signals.signal_date.eq(day).any():
-            unknown.add(day)
-    metadata = {
+    return {
         "sources": sources,
-        "unknown_dates": [day.isoformat() for day in sorted(unknown)],
-        "signal_dates": [day.isoformat() for day in dates],
+        "unknown_dates": [d.isoformat() for d in sorted(unknown)],
+        "signal_dates": [d.isoformat() for d in days],
         "events": len(events),
+        "selection_quality_counts": signals.quality_reason.value_counts().to_dict()
+        if len(signals)
+        else {},
     }
-    if budget is None:
-        atomic_json(directory / "block.json", metadata)
-    else:
-        budget.write_json(directory / "block.json", metadata)
-    check()
-    return metadata
+
+
+def _consumed(work: Path) -> list[dict[str, Any]]:
+    checkpoint = work / "checkpoint.json"
+    if not checkpoint.exists():
+        path = work / "consumed-sources.json"
+        return read_json(path)["sources"] if path.exists() else []
+    state = read_json(checkpoint)
+    return list(state.get("market", {}).get("sources", [])) + [
+        source for block in state["blocks"].values() for source in block["sources"]
+    ]
 
 
 def _probe(
     repository: DataRepository,
     calendar: tuple[date, ...],
-    evidence: EquityEvidence,
     work: Path,
     identity: dict[str, Any],
-    check: Callable[[], None],
-    progress: ProgressCallback | None,
     budget: StageBudget,
+    progress: ProgressCallback | None,
+    mode: str,
 ) -> dict[str, Any]:
     checkpoint = work / "checkpoint.json"
-    state = _json(checkpoint) if checkpoint.exists() else {"identity": identity, "blocks": {}}
+    state = read_json(checkpoint) if checkpoint.exists() else {"identity": identity, "blocks": {}}
     if state["identity"] != identity:
-        raise AdaptiveIdentityError("probe checkpoint identity changed")
-    prior_usage = state.get("resources", {})
-    if budget.prior < prior_usage.get("elapsed_seconds", 0):
-        raise AdaptiveIdentityError("probe resource history was reduced")
+        raise AdaptiveIdentityError("probe checkpoint computation identity changed")
+    if budget.prior + 0.001 < state.get("resources", {}).get("elapsed_seconds", 0):
+        raise AdaptiveIdentityError("probe resource history missing or reduced")
     cache = work / "market-cache.csv.gz"
     if "market" not in state:
         before = [day for day in calendar if day < date(YEARS[0], 1, 1)][-61:]
         tail = [day for day in calendar if day > date(YEARS[-1], 12, 31)][:5]
         begin = before[0] if before else date(YEARS[0], 1, 1)
         horizon = tail[-1] if tail else date(YEARS[-1], 12, 31)
-        global_market, sources = read_market_inputs(repository, calendar, begin, horizon, check)
-        temporary = cache.with_name("market-cache-" + uuid4().hex + ".csv.gz")
-        _csv(temporary, global_market, budget)
-        replace_with_sharing_retry(temporary, cache)
+        market, sources = read_market(repository, calendar, begin, horizon, budget.check)
+        budget.write_csv(cache, market)
         state["market"] = {"files": {cache.name: file_fingerprint(cache)}, "sources": sources}
         state["resources"] = budget.snapshot()
         budget.write_json(checkpoint, state)
     else:
-        _verify_files(work, state["market"]["files"], check)
-        _verify_sources(repository, state["market"]["sources"], check)
-        global_market = pd.read_csv(cache, float_precision="round_trip")
-        global_market["trade_date"] = pd.to_datetime(global_market.trade_date).dt.date
+        verify_files(work, state["market"]["files"])
+        market = pd.read_csv(cache, float_precision="round_trip")
+        market["trade_date"] = pd.to_datetime(market.trade_date).dt.date
     for name, block in state["blocks"].items():
-        _verify_files(work / "blocks" / name, block["files"], check)
-        _verify_sources(repository, block["sources"], check)
+        verify_files(work / "blocks" / name, block["files"])
     tasks = [
         (date(year, month, 1), month_bounds(date(year, month, 1), CUTOFF)[1])
         for year in YEARS
@@ -430,142 +355,86 @@ def _probe(
         name = start.strftime("%Y-%m")
         if name not in state["blocks"]:
             partial = work / ("partial-" + name + "-" + uuid4().hex)
-            metadata = _compute_month(
-                repository, calendar, evidence, start, end, partial, check, global_market, budget
-            )
+            block = _compute_month(repository, calendar, market, start, end, partial, budget, mode)
             destination = work / "blocks" / name
             destination.parent.mkdir(exist_ok=True)
-            # 未登记的完整块也需重新核对，不以目录存在冒充可跳过检查点。
             if destination.exists():
                 replace_with_sharing_retry(
                     destination, work / ("orphan-" + name + "-" + uuid4().hex)
                 )
             replace_with_sharing_retry(partial, destination)
-            metadata["files"] = {
-                path.name: file_fingerprint(path) for path in destination.iterdir()
-            }
-            state["blocks"][name] = metadata
+            block["files"] = {p.name: file_fingerprint(p) for p in destination.iterdir()}
+            state["blocks"][name] = block
             state["resources"] = budget.snapshot()
             budget.write_json(checkpoint, state)
         if progress:
             progress(
-                ProgressUpdate("adaptive-short", "probe", index + 1, len(tasks), "month", name)
+                ProgressUpdate("adaptive-short-v2", mode, index + 1, len(tasks), "month", name)
             )
     frames: list[pd.DataFrame] = []
-    all_sources: list[dict[str, Any]] = list(state["market"]["sources"])
-    unknown_dates: set[date] = set()
     dates: list[date] = []
-    for name, block in state["blocks"].items():
-        check()
-        frame = pd.read_csv(work / "blocks" / name / "events.csv.gz", float_precision="round_trip")
-        for column in ("signal_date", "entry_date", "exit_date"):
-            frame[column] = pd.to_datetime(frame[column], errors="raise").dt.date
+    unknown: set[date] = set()
+    for name, block in sorted(state["blocks"].items()):
+        budget.check()
+        verify_files(work / "blocks" / name, block["files"])
+        frame = load_events(work / "blocks" / name / "events.csv.gz")
+        if len(frame) != block["events"]:
+            raise AdaptiveIdentityError("month event count mismatch")
         frames.append(frame)
-        all_sources.extend(block["sources"])
-        unknown_dates.update(date.fromisoformat(value) for value in block["unknown_dates"])
-        dates.extend(date.fromisoformat(value) for value in block["signal_dates"])
+        dates.extend(date.fromisoformat(d) for d in block["signal_dates"])
+        unknown.update(date.fromisoformat(d) for d in block["unknown_dates"])
     events = pd.concat(frames, ignore_index=True)
-    if events.event_id.duplicated().any():
-        raise ValueError("adaptive duplicate event identity")
-    resolved = events.loc[events.status.eq("resolved")]
-    if (
-        not (resolved.gross_cents - resolved.impact_cents - resolved.cash_fees_cents)
-        .eq(resolved.net_cents)
-        .all()
-    ):
-        raise ValueError("adaptive aggregate cash attribution mismatch")
-    metrics = summarize(events, tuple(sorted(set(dates))), unknown_dates)
-    _csv(work / "date-batches.csv.gz", pd.DataFrame(metrics.pop("date_batches")), budget)
+    validate_proxy_events(events)
+    metrics = mechanism_summary(events, tuple(sorted(dates)), unknown)
+    metrics["selection_quality_by_month"] = {
+        name: block.get("selection_quality_counts", {}) for name, block in state["blocks"].items()
+    }
+    metrics.update(research_mode=mode, dynamic_exit_evaluated=mode == "dynamic_exit")
+    budget.write_csv(work / "date-batches.csv.gz", pd.DataFrame(metrics.pop("date_batches")))
     budget.write_json(work / "metrics.json", metrics)
-    budget.write_json(work / "consumed-sources.json", {"sources": all_sources})
-    _verify_sources(repository, all_sources, check)
-    for name, block in state["blocks"].items():
-        _verify_files(work / "blocks" / name, block["files"], check)
+    budget.write_json(
+        work / "consumed-sources.json",
+        {"sources": _consumed(work), "raw_revalidated_at_publish": False},
+    )
     return {
         "research_conclusion": metrics["research_conclusion"],
-        "can_start_probe": False,
-        "recommendation_ready": False,
-        "continuous_account_implemented": False,
-        "cash_attribution_verified": True,
-        "cost_sets_compared": {
-            "identical_intents": set(
-                events.loc[events.cost_bp.eq(10), "event_id"].str.rsplit("-", n=1).str[0]
-            )
-            == set(events.loc[events.cost_bp.eq(25), "event_id"].str.rsplit("-", n=1).str[0]),
-            "difference_is_not_pure_fee_attribution": True,
-            "identical_fills_and_quantities": events.loc[
-                events.cost_bp.eq(10),
-                [
-                    "signal_date",
-                    "ts_code",
-                    "variant",
-                    "quantity",
-                    "entry_date",
-                    "exit_date",
-                    "status",
-                ],
-            ]
-            .sort_values(["signal_date", "ts_code", "variant"])
-            .reset_index(drop=True)
-            .equals(
-                events.loc[
-                    events.cost_bp.eq(25),
-                    [
-                        "signal_date",
-                        "ts_code",
-                        "variant",
-                        "quantity",
-                        "entry_date",
-                        "exit_date",
-                        "status",
-                    ],
-                ]
-                .sort_values(["signal_date", "ts_code", "variant"])
-                .reset_index(drop=True)
-            ),
-        },
-        "history_seen_before": True,
+        "coverage": metrics["coverage"],
+        "months": len(state["blocks"]),
     }
 
 
 def _publish(
-    work: Path,
-    destination: Path,
-    decision: dict[str, Any],
-    stage: str,
-    budget: StageBudget,
-    check: Callable[[], None],
+    work: Path, destination: Path, decision: dict[str, Any], budget: StageBudget, mode: str
 ) -> dict[str, Any]:
-    save = (
-        atomic_json if decision["research_conclusion"] == "budget_exceeded" else budget.write_json
-    )
     decision.update(
         execution_status="completed",
-        stage=stage,
+        research_mode=mode,
+        research_basis="adjusted_price_proxy",
+        contract_version="adaptive_short_v2",
         resources=budget.snapshot(),
-        exit_zero_is_not_strategy_pass=True,
     )
-    save(work / "decision.json", decision)
-    (work / "report.md").write_text(
-        f"# adaptive-short V1 {stage}\n\n结论: {decision['research_conclusion']}。\n\n"
-        "本轮为已见历史上的日线开盘代理、独立事件诊断; 不代表连续账户或可交易结论。\n"
-        "完整费用与未知状态保留; 退出码零只表示停止报告完整。\n",
-        encoding="utf-8",
+    budget.write_json(work / "decision.json", decision)
+    sources = {
+        "raw_revalidated_at_publish": False,
+        "input_content_hashed_on_consumption": True,
+        "metadata_is_content_proof": False,
+        "source_change_checks": decision.get("source_change_checks", []),
+    }
+    metrics_path = work / "metrics.json"
+    text = (
+        report_text(read_json(metrics_path), mode, sources)
+        if metrics_path.exists()
+        else "# adaptive-short V2 预检\n\n" + json.dumps(decision, ensure_ascii=False, indent=2)
     )
+    (work / "report.md").write_text(text, "utf-8")
+    budget.check()
     manifest = {}
-    stopped = decision["research_conclusion"] == "budget_exceeded"
-    # 触限后只发布小型停止原件，不再扫描或摘要未完成的大产物。
-    files = [work / "decision.json", work / "report.md"] if stopped else work.rglob("*")
-    for path in files:
+    for path in work.rglob("*"):
         if path.is_file() and path.name != "manifest.json":
-            check()
+            budget.check()
             manifest[path.relative_to(work).as_posix()] = file_fingerprint(path)
-            check()
-    decision["resources"] = budget.snapshot()
-    save(work / "decision.json", decision)
-    manifest["decision.json"] = file_fingerprint(work / "decision.json")
-    save(work / "manifest.json", {"files": manifest, "partial_artifacts_verified": not stopped})
-    check()
+    budget.write_json(work / "manifest.json", {"files": manifest})
+    budget.check()
     replace_with_sharing_retry(work, destination)
     return {**decision, "output_dir": str(destination)}
 
@@ -578,127 +447,143 @@ def run_adaptive_short(
     preflight_only: bool = False,
     resume: bool = False,
     progress: ProgressCallback | None = None,
-    evidence: EquityEvidence | None = None,
-    equity_input: Path | None = None,
+    resources: AdaptiveShortResources | None = None,
+    research_mode: str = "dynamic_exit",
 ) -> dict[str, Any]:
-    """Freeze identity and atomically publish a preflight or a bounded independent probe.
-
-    Explicit evidence injection is for offline fixtures; the CLI always consumes
-    the existing partial historical register. Completed stages refuse overwrite.
-    """
+    """Run V2 without announcements; old V1 workspaces cannot be resumed in place."""
     validate_id(research_id)
-    if evidence is not None and equity_input is not None:
-        raise AdaptiveIdentityError("fixture evidence and equity input are mutually exclusive")
-    root = project_root / "outputs" / "adaptive_short_v1" / research_id
-    root.mkdir(parents=True, exist_ok=True)
+    if research_mode not in ("dynamic_exit", "fixed_d1_d5"):
+        raise ValueError("invalid adaptive research mode")
+    root = project_root / "outputs/adaptive_short_v2" / research_id
     stage = "preflight" if preflight_only else "probe"
     work, destination = root / ".work" / stage, root / stage
-    with SingleWriterLock(root / "research.lock"):
-        if destination.exists():
-            raise AdaptiveIdentityError("completed adaptive stage refuses overwrite")
-        if work.exists() and not resume:
-            raise AdaptiveIdentityError("incomplete adaptive stage requires resume")
-        if resume and not work.exists():
-            raise AdaptiveIdentityError("no adaptive stage checkpoint to resume")
+    if resume and not work.exists():
+        raise AdaptiveIdentityError("no V2 workspace to resume; V1 cannot resume in place")
+    guard = getattr(repository, "read_guard", nullcontext)
+    with SingleWriterLock(root / "research.lock"), guard():
+        if destination.exists() or (work.exists() and not resume):
+            raise AdaptiveIdentityError(
+                "completed stage refuses overwrite or incomplete stage requires resume"
+            )
         if resume and not (root / ".work" / f"{stage}-resources.json").is_file():
-            raise AdaptiveIdentityError("adaptive stage resource history missing")
+            raise AdaptiveIdentityError("resume resource history missing")
         work.mkdir(parents=True, exist_ok=True)
-        budget = StageBudget(root, stage, 1800 if preflight_only else 7200)
-        decision: dict[str, Any]
+        settings = resources or AdaptiveShortResources()
+        budget = StageBudget(
+            root,
+            stage,
+            settings.warn_seconds,
+            output_bytes=settings.warn_output_bytes,
+            rss_bytes=settings.pause_rss_bytes,
+            disk_free_bytes=settings.pause_disk_free_bytes,
+        )
         try:
             with budget:
-                supplied = (
-                    evidence
-                    if evidence is not None
-                    else load_registered_evidence(project_root, equity_input)
-                )
-                contract = frozen_contract(project_root, supplied)
                 calendar = repository.get_trading_dates(end_date=CUTOFF)
-                if not calendar or tuple(sorted(set(calendar))) != calendar:
-                    raise ValueError("adaptive calendar empty or unordered")
-                get_identity = getattr(repository, "get_source_identity", None)
+                if tuple(sorted(set(calendar))) != calendar:
+                    raise ValueError("adaptive calendar unordered or duplicated")
+                contract = frozen_contract()
                 identity = {
                     "contract": digest(contract),
                     "code": code_identity(project_root),
-                    "calendar": digest([day.isoformat() for day in calendar]),
-                    "source_metadata_hint": get_identity() if get_identity else None,
+                    "calendar": digest([d.isoformat() for d in calendar]),
+                    "mode": research_mode,
                 }
+                get_hint = getattr(repository, "get_source_identity", lambda: None)
+                hint = get_hint()
                 frozen = root / "contract.json"
-                payload = {"contract": contract, "identity": identity}
-                handoff = root / "handoff" / "frozen-request.json"
-                if handoff.is_file():
-                    requested = _json(handoff)
-                    if (
-                        digest(requested["contract"]) != identity["contract"]
-                        or requested["code"] != identity["code"]
-                        or requested["research_id"] != research_id
-                    ):
-                        raise AdaptiveIdentityError("adaptive frozen handoff changed")
-                if frozen.exists() and _json(frozen) != json.loads(json.dumps(payload)):
-                    raise AdaptiveIdentityError("frozen adaptive contract identity changed")
-                if not frozen.exists():
-                    budget.write_json(frozen, payload)
-                budget.write_json(work / "contract.json", payload)
-                budget.check()
-                if preflight_only:
-                    decision = _preflight(
-                        repository, calendar, supplied, work, budget.check, budget
-                    )
-                    _verify_sources(
-                        repository, _json(work / "consumed-sources.json")["sources"], budget.check
-                    )
-                else:
-                    prior = root / "preflight" / "decision.json"
-                    if prior.is_file():
-                        _verify_files(
-                            root / "preflight",
-                            _json(root / "preflight" / "manifest.json")["files"],
-                            budget.check,
+                changes = []
+                if frozen.exists():
+                    previous = read_json(frozen)
+                    if previous["identity"] != identity:
+                        raise AdaptiveIdentityError("V2 computation identity changed")
+                    if previous["source_metadata_hint"] != hint:
+                        sources = _consumed(work)
+                        prior = root / "preflight/consumed-sources.json"
+                        if prior.exists():
+                            sources += read_json(prior)["sources"]
+                        _verify_sources(repository, sources, budget)
+                        changes.append(
+                            {
+                                "scope": "previous_consumed_slices",
+                                "slices": len(sources),
+                                "unchanged": True,
+                            }
                         )
-                    if not prior.is_file() or not _json(prior).get("can_start_probe"):
-                        raise AdaptiveIdentityError("probe requires a ready completed preflight")
-                    _verify_sources(
-                        repository,
-                        _json(root / "preflight" / "consumed-sources.json")["sources"],
-                        budget.check,
-                    )
-                    decision = _probe(
-                        repository,
-                        calendar,
-                        supplied,
-                        work,
-                        identity,
-                        budget.check,
-                        progress,
-                        budget,
-                    )
-                if identity["code"] != code_identity(project_root):
-                    raise AdaptiveIdentityError("adaptive source code changed during stage")
-                if digest(frozen_contract(project_root, supplied)) != identity["contract"]:
-                    raise AdaptiveIdentityError("adaptive documents changed during stage")
-                if (
-                    evidence is None
-                    and load_registered_evidence(project_root, equity_input).to_dict()
-                    != supplied.to_dict()
-                ):
-                    raise AdaptiveIdentityError("adaptive equity input changed during stage")
-                if get_identity and get_identity() != identity["source_metadata_hint"]:
-                    raise AdaptiveIdentityError("adaptive database identity changed during stage")
-                budget.check()
-                return _publish(work, destination, decision, stage, budget, budget.check)
-        except (KeyboardInterrupt, AdaptiveBudgetExceeded) as exc:
-            if budget.failure:
-                raise OSError("resource observation failed") from None
-            if not budget.reason and not isinstance(exc, AdaptiveBudgetExceeded):
-                atomic_json(
-                    root / ".work" / f"{stage}-interruption.json",
-                    {"execution_status": "interrupted", "resources": budget.snapshot()},
+                budget.write_json(
+                    frozen,
+                    {"contract": contract, "identity": identity, "source_metadata_hint": hint},
                 )
+                if preflight_only:
+                    decision = _preflight(repository, calendar, work, budget)
+                else:
+                    # 预检是可选的快速检查，不作为零缺失或样本数放行闸门。
+                    decision = _probe(
+                        repository, calendar, work, identity, budget, progress, research_mode
+                    )
+                if code_identity(project_root) != identity["code"]:
+                    raise AdaptiveIdentityError("computation code changed during run")
+                end_hint = get_hint()
+                if end_hint != hint:
+                    sources = _consumed(work)
+                    _verify_sources(repository, sources, budget)
+                    if get_hint() != end_hint:
+                        raise AdaptiveBudgetExceeded("source_changed_during_verification")
+                    changes.append(
+                        {
+                            "scope": "current_consumed_slices",
+                            "slices": len(sources),
+                            "unchanged": True,
+                        }
+                    )
+                    budget.write_json(
+                        frozen,
+                        {
+                            "contract": contract,
+                            "identity": identity,
+                            "source_metadata_hint": end_hint,
+                        },
+                    )
+                decision["source_change_checks"] = changes
+                return _publish(work, destination, decision, budget, research_mode)
+        except (KeyboardInterrupt, AdaptiveBudgetExceeded, OSError) as exc:
+            if (
+                isinstance(exc, OSError)
+                and exc.errno not in (errno.ENOSPC, errno.EDQUOT)
+                and getattr(exc, "winerror", None) not in (39, 112)
+            ):
+                with suppress(OSError):
+                    atomic_json(
+                        work / "failure.json",
+                        {
+                            "execution_status": "failed",
+                            "completed_output_published": False,
+                        },
+                    )
                 raise
+            status = "interrupted" if isinstance(exc, KeyboardInterrupt) else "paused"
+            state_path = work / "checkpoint.json"
+            blocks = len(read_json(state_path)["blocks"]) if state_path.exists() else 0
             decision = {
-                "research_conclusion": "budget_exceeded",
-                "can_start_probe": False,
-                "recommendation_ready": False,
-                "budget_reason": budget.reason,
+                "execution_status": status,
+                "research_basis": "adjusted_price_proxy",
+                "research_mode": research_mode,
+                "research_conclusion": "not_evaluated",
+                "reason": "disk_write_failed"
+                if isinstance(exc, OSError)
+                else str(exc)
+                if isinstance(exc, AdaptiveBudgetExceeded)
+                else "manual_interrupt",
+                "completed_months": blocks,
+                "resources": budget.snapshot(),
             }
-        return _publish(work, destination, decision, stage, budget, lambda: None)
+            with suppress(OSError):
+                atomic_json(work / "decision.json", decision)
+            return {**decision, "output_dir": str(work)}
+        except (ValueError, TypeError, KeyError, RuntimeError):
+            with suppress(OSError):
+                atomic_json(
+                    work / "failure.json",
+                    {"execution_status": "failed", "completed_output_published": False},
+                )
+            raise

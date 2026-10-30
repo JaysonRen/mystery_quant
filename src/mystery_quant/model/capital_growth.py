@@ -5,7 +5,9 @@ from __future__ import annotations
 import ast
 import importlib
 import tempfile
+from collections import OrderedDict
 from collections.abc import Callable, Iterator
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from importlib.metadata import version
@@ -25,6 +27,7 @@ from mystery_quant.dataset.capital_growth_artifacts import (
     write_csv,
     write_json,
 )
+from mystery_quant.dataset.capital_growth_cache import GrowthTrainingCache
 from mystery_quant.selection.capital_growth_contract import (
     BINARY,
     FEATURES,
@@ -59,6 +62,7 @@ PARAMETERS: dict[str, Any] = {
     "verbosity": -1,
 }
 CONTINUOUS = np.array([name not in BINARY for name in FEATURES])
+LEGACY_MODEL_IMPLEMENTATION = "11bad40c6d99246585cd95be5e0339757b30ce1162519eeeb443090f170de351"
 
 
 def implementation_identity() -> str:
@@ -131,8 +135,71 @@ def date_weights(dates: pd.Series) -> NDArray[np.float64]:
 class GrowthTrainingData:
     """Stream authoritative feature/label blocks with eligibility and known-date filtering."""
 
-    def __init__(self, blocks: Path, check: Callable[[], None] = lambda: None) -> None:
+    def __init__(
+        self,
+        blocks: Path,
+        check: Callable[[], None] = lambda: None,
+        *,
+        cache_root: Path | None = None,
+        cache_bytes: int = 1024**3,
+    ) -> None:
         self.blocks, self.check = blocks, check
+        self.runtime = getattr(check, "__self__", None)
+        self.count_cache: OrderedDict[str, dict[date, int]] = OrderedDict()
+        self.cache = (
+            GrowthTrainingCache(
+                blocks,
+                cache_root or blocks.parent / ".training-cache",
+                cache_bytes,
+                check,
+                getattr(self.runtime, "count", lambda name, amount: None),
+            )
+            if cache_bytes
+            else None
+        )
+
+    def close(self) -> None:
+        """Close disposable mapped files before publishing a stage."""
+        if self.cache:
+            self.cache.close()
+        self.count_cache.clear()
+
+    def date_counts(self, days: tuple[date, ...], horizon: int, before: date) -> dict[date, int]:
+        """Reuse mature date denominators across Ridge/LightGBM on the identical dated fold."""
+        key = digest(
+            {
+                "days": [d.isoformat() for d in days],
+                "horizon": horizon,
+                "before": before.isoformat(),
+                "inputs": {
+                    m: file_hash(self.blocks / m / "input/manifest.json")
+                    for m in sorted({d.strftime("%Y-%m") for d in days})
+                },
+            }
+        )
+        if key in self.count_cache:
+            self.count_cache.move_to_end(key)
+            getattr(self.runtime, "count", lambda name: None)("training_count_hits")
+            return dict(self.count_cache[key])
+        counts: dict[date, int] = {}
+        for frame in self.frames(days, horizon, before):
+            good = frame.loc[np.isfinite(frame.price_return)]
+            counts.update(good.groupby("signal_date").size().to_dict())
+        self.count_cache[key] = counts
+        while len(self.count_cache) > 3:
+            self.count_cache.popitem(last=False)
+        return dict(counts)
+
+    def context(self, **values: Any) -> None:
+        """Expose model-head progress to an optional resource observer."""
+        callback = getattr(self.runtime, "set_context", None)
+        if callback:
+            callback(**values)
+
+    def phase(self, name: str) -> Any:
+        """Use the optional observer without imposing it on offline training sources."""
+        callback = getattr(self.runtime, "phase", None)
+        return callback(name) if callback else nullcontext()
 
     def frames(
         self, days: tuple[date, ...], horizon: int, known_before: date
@@ -141,6 +208,12 @@ class GrowthTrainingData:
         allowed = set(days)
         for month in sorted({d.strftime("%Y-%m") for d in days}):
             self.check()
+            if self.cache:
+                with self.phase("training_input"):
+                    frame = self.cache.frame(month, days, horizon, known_before)
+                yield frame
+                del frame
+                continue
             root = self.blocks / month / "input"
             features = read_csv(root / "features.csv.gz")
             validate_features(features)
@@ -269,10 +342,14 @@ def _fit_numeric(
     known_before: date,
     scratch: Path,
 ) -> None:
+    count_dates = getattr(data, "date_counts", None)
     counts: dict[date, int] = {}
-    for frame in data.frames(days, horizon, known_before):
-        good = frame.loc[np.isfinite(frame.price_return)]
-        counts.update(good.groupby("signal_date").size().to_dict())
+    if count_dates:
+        counts = count_dates(days, horizon, known_before)
+    else:
+        for frame in data.frames(days, horizon, known_before):
+            good = frame.loc[np.isfinite(frame.price_return)]
+            counts.update(good.groupby("signal_date").size().to_dict())
     if len(counts) < 504:
         raise GrowthFitUnavailable("fewer than 504 known training dates")
     n = sum(counts.values())
@@ -350,6 +427,8 @@ def _fit_numeric(
                 )
                 dataset.construct()
                 for objective in ("regression_l2", "quantile"):
+                    context = getattr(data, "context", lambda **values: None)
+                    context(model_head=objective)
                     data.check()
                     parameters = {**PARAMETERS, "objective": objective}
                     if objective == "quantile":
@@ -460,9 +539,14 @@ def fit_month(
         "implementation_identity": implementation_identity(),
     }
     model = GrowthModel(recipe_id, digest(metadata)[:32], metadata)
+    phase = getattr(data, "phase", lambda name: nullcontext())
     if route in ("ridge", "lgbm"):
-        _fit_numeric(model, data, split["training"], horizon, calibration_days[0], directory.parent)
-    evidence = _calibrate(model, data.frames(calibration_days, horizon, first))
+        with phase("fit"):
+            _fit_numeric(
+                model, data, split["training"], horizon, calibration_days[0], directory.parent
+            )
+    with phase("calibration"):
+        evidence = _calibrate(model, data.frames(calibration_days, horizon, first))
     data.check()
     if directory.exists():
         raise GrowthError("model directory already exists")
@@ -495,13 +579,24 @@ def fit_month(
     return model
 
 
-def load_model(directory: Path, *, recipe_id: str | None = None) -> GrowthModel:
+def load_model(
+    directory: Path,
+    *,
+    recipe_id: str | None = None,
+    compatible_implementations: tuple[str, ...] = (),
+) -> GrowthModel:
     """Reject half-written or incompatible model packages before loading native weights."""
     verify(directory)
     payload = read_json(directory / "model.json")
     metadata = payload["metadata"]
+    if any(value != LEGACY_MODEL_IMPLEMENTATION for value in compatible_implementations):
+        raise GrowthError("unregistered model compatibility identity")
     if (
-        metadata.get("implementation_identity") != implementation_identity()
+        metadata.get("implementation_identity")
+        not in (
+            implementation_identity(),
+            *compatible_implementations,
+        )
         or payload["model_id"]
         != digest(
             {

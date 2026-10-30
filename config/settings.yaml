@@ -39,7 +39,8 @@ capital_growth:
   terminate_by: '07:40'
   publish_by: '07:55'
   warn_seconds: 7200
-  pause_rss_bytes: 2147483648
+  pause_rss_bytes: 6442450944
+  training_cache_bytes: 1073741824
   warn_output_bytes: 1073741824
   pause_disk_free_bytes: 2147483648
 memory:

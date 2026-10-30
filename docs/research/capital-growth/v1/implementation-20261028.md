@@ -4,7 +4,7 @@
 
 ## 当前交付状态
 
-三批软件主体及2026-10-29[软件验收](acceptance-20261029.md)已完成：Ruff、格式、Mypy通过，原全量1079项通过、唯一文档日期失败定向复验通过；原始失败报告保留，没有重跑全套。真实供应商覆盖、真实研究经济决定、翻倍挑战目标均尚未验证。没有执行活动库同步、回补、真实训练或研究，没有登记真实配方、注册计划任务、提交或推送。观察模式可用性由合成数据验证，尚未验证实际账户与真实夜间运行。
+三批软件主体及2026-10-29[软件验收](acceptance-20261029.md)已完成，原全量1079项通过及唯一文档失败定向复验记录保留。用户随后启动真实compare，已保存647/970个交易日（66.70%）和391个模型包，最后完整日2022-08-31；因2 GiB内存上限暂停。当前修复、缓存优化、新全量检查及显式恢复方法以2026-10-30[运行时升级说明](runtime-upgrade-20261030.md)为准，原验收不能替代新功能验收。没有正式经济决定、翻倍挑战结论或真实配方登记；观察模式仅由合成数据验证，实际账户与夜间实机尚未验收。
 
 | 能力 | 实现与验证边界 |
 | --- | --- |
@@ -36,7 +36,7 @@ uv run --no-sync mystery-quant capital-growth daily --as-of YYYY-MM-DD --account
 
 ## 先完成全量软件检查
 
-本轮检查已完成并按失败修复规则验收，见[验收记录](acceptance-20261029.md)。下面保留检查方法供后续功能修改使用；不要再次接续本轮已完成的原失败目录，当前下一步是真实compare交接。
+2026-10-29的检查已按失败修复规则验收，见[验收记录](acceptance-20261029.md)。2026-10-30运行时功能修改需要新的检查目录及全量pytest；下面保留检查方法，不再次接续已完成的旧目录。
 
 已知仓库全量 pytest 历史耗时超过 10 分钟，应由用户启动。开发者先执行以下三项短检查并保存源码身份、日志和退出码：
 
@@ -54,21 +54,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/capital-growth-check
 
 ## 真实研究：逐阶段人工启动
 
-下面预留的新 ID 为 `cg-v1-20261029-real-01`；如果对应目录已存在且不是本次运行，改用新 ID。预计超过 10 分钟的 study、review、train 均由用户启动，开发者读取输出后继续复核。本次不预先承诺全历史耗时。
+本次已有运行ID为 `cg-v1-20261029-real-01`，必须恢复原进度。预计超过10分钟的study、review、train均由用户启动，开发者读取输出后继续复核；不预先承诺全历史耗时。
 
-全量软件检查通过后，用户在项目根目录运行比较：
+本轮新全量软件检查通过后，用户在项目根目录显式升级恢复：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/capital-growth-study.ps1 -ResearchId cg-v1-20261029-real-01 -Stage compare
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/capital-growth-study.ps1 -ResearchId cg-v1-20261029-real-01 -Stage compare -Resume -UpgradeRuntime
 ```
 
-正式输出 `outputs/capital_growth_v1/research/cg-v1-20261029-real-01/compare/`；未完成产物在同 ID 的 `.work/compare/`。退出码 75 为资源/时限暂停，130 为人工中断；解决原因后恢复：
+正式输出 `outputs/capital_growth_v1/research/cg-v1-20261029-real-01/compare/`；未完成产物在同ID的`.work/compare/`。退出码75为资源/时限暂停，130为人工中断。`runtime-upgrade.json`已成功发布后，可普通恢复；否则继续使用上面的显式升级命令：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/capital-growth-study.ps1 -ResearchId cg-v1-20261029-real-01 -Stage compare -Resume
 ```
 
-恢复绑定合同、相关计算 AST、依赖、消费数据和日历；完整交易日前缀及模型包校验后复用。半写模型原件保留到诊断目录再重算，正式结果拒绝覆盖。源码或已消费来源冲突需要处理原因，不能删掉冲突后冒充原运行。
+恢复绑定合同、相关计算AST、依赖、消费数据和日历；完整交易日前缀及模型包校验后复用。仅登记旧身份可以显式升级，保留原identity与完整日，新增升级记录供review验证两段身份；不得泛化忽略身份。半写模型原件保留到诊断目录再重算，正式结果拒绝覆盖。源码或已消费来源冲突需要处理原因，不能删掉冲突后冒充原运行。
 
 compare 完成后交回输出目录。review 仅消费保存产物，不调用供应商、不重新训练、不回放账户；预计较长时由用户启动：
 
@@ -126,6 +126,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/capital-growth-night
 本次状态位于 `runtime/night-<唯一ID>/`，含 `plan.json`、各阶段 stdout/stderr/退出码、子进程登记、`published.json` 或 `worker-failed.json` 及 watchdog 结果。监控同时查看退出码和 `deadline_status`；迟发报告仍标 `missed_deadline`，不能以成功写文件掩盖超时。Windows 计划任务注册属于后续明确部署，本批不执行。
 
 ## 验证记录与结论口径
+
+2026-10-30本轮功能修改与验证单独记录在[暂停修复说明](runtime-upgrade-20261030.md)，下面两段保留原软件验收事实，不代表当前源码已经通过新全量pytest。
 
 2026-10-28 固定源码检查目录为 `outputs/verification/capital-growth-v1/20261028-155109-a0abc0ee/`：Ruff、格式检查（391 文件）和 Mypy（209 源文件）通过。此前64项新增及相关短测试通过（120.80秒），19项现有CLI/数据集接口回归通过（3.19秒）；四个PowerShell入口通过语法检查。
 

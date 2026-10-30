@@ -300,6 +300,8 @@ class CapitalGrowthSettings(AdaptiveShortResources):
     """Operational settings only; versioned economics cannot be overridden here."""
 
     output_root: Path = Path("outputs/capital_growth_v1")
+    pause_rss_bytes: int = Field(default=6 * 1024**3, gt=0)
+    training_cache_bytes: int = Field(default=1024**3, ge=0)
     account_path: Path | None = None
     registered_recipe: Path | None = None
     batch_days: int = Field(default=20, ge=1, le=20)

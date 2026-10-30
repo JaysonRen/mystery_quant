@@ -1,6 +1,6 @@
 # mystery_quant
 
-2026-10-29：[收益驱动小账户 V1](docs/research/capital-growth/README.md)三批软件主体及[软件验收](docs/research/capital-growth/v1/acceptance-20261029.md)完成：Ruff、格式、Mypy通过，原全量1079项通过、唯一文档日期失败定向复验通过；原始失败记录保留，未重跑全套。输入/48列特征、9候选研究、人工账户、每日5+5和夜间入口已交付。真实同步、研究、配方登记和夜间实机验收尚未执行，无新收益结论；旧研究终态不变。下一步由用户手动启动compare，命令见[实现与运行说明](docs/research/capital-growth/v1/implementation-20261028.md)。
+2026-10-30：[收益驱动小账户 V1](docs/research/capital-growth/README.md)真实compare因2 GiB内存上限暂停，已保存647/970个交易日（66.70%）、391个模型包，最后完整日为2022-08-31。本轮修复退出码误报，预算改为进程树6 GiB、数值缓存1 GiB，增加缓存、公共计算复用及显式运行时升级；验证与恢复命令见[暂停修复说明](docs/research/capital-growth/v1/runtime-upgrade-20261030.md)。2026-10-29[软件验收](docs/research/capital-growth/v1/acceptance-20261029.md)保留为历史记录，本轮功能变更需新全量pytest。真实compare尚未完成，经济决定、翻倍挑战和夜间实机运行未验收。
 
 2026-10-28：[项目复盘与低波动 V1 小账户归因](docs/research/low-vol/v1/retrospective-20261028.md)已交付，含中文报告、机器汇总、明细和可重复脚本。真实约束为 5万—10万元、3—5只股票；成本敏感性与名单持续性尚不足以支持持续持仓候选，建议换方向，V1 保持结束，不启动连续组合。未新增产品命令或真实运行任务。
 

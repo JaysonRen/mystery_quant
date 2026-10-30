@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import gc
 import gzip
 from contextlib import ExitStack, nullcontext
 from dataclasses import asdict
@@ -50,6 +51,13 @@ from mystery_quant.model.capital_growth import (
     monthly_split,
     validate_features,
 )
+from mystery_quant.research.capital_growth_compat import (
+    publish_upgrade,
+    runtime_identity,
+    validate_day_epoch,
+    validate_model,
+    validate_retained,
+)
 from mystery_quant.research.capital_growth_runtime import GrowthPaused, GrowthRuntime
 from mystery_quant.research.capital_growth_statistics import (
     account_metrics,
@@ -78,6 +86,7 @@ from mystery_quant.strategies.capital_growth import (
     fees,
     freeze_plan,
     rank_candidates,
+    reference_quantities,
     round_money,
 )
 
@@ -174,6 +183,7 @@ def _prepare_inputs(
     progress: bool,
 ) -> None:
     for month in sorted({d.strftime("%Y-%m") for d in calendar}):
+        runtime.set_context(month=month, model_recipe=None, model_head=None)
         directory = work / "blocks" / month / "input"
         if (directory / "manifest.json").is_file():
             verify(directory)
@@ -334,6 +344,7 @@ def run_study(
     stage: str = "compare",
     *,
     resume: bool = False,
+    upgrade_runtime: bool = False,
     settings: CapitalGrowthSettings | None = None,
     progress: bool = True,
 ) -> dict[str, Any]:
@@ -364,7 +375,10 @@ def run_study(
                 "manifest_sha256": file_hash(research / "compare/manifest.json"),
             }
         runtime = GrowthRuntime(work, resources)
+        sealed_days = sorted(p.parent.name for p in (work / "days").glob("*/manifest.json"))
+        runtime.set_context(last_complete_day=sealed_days[-1] if sealed_days else None)
         reader: GrowthInputs | None = None
+        training: GrowthTrainingData | None = None
         try:
             guard = getattr(repository, "read_guard", None)
             with guard() if callable(guard) else nullcontext():
@@ -374,16 +388,21 @@ def run_study(
                 dates = tuple(d for d in calendar if d >= begin)
                 if not dates:
                     raise GrowthError("stage has no observed market dates")
-                identity = {
+                current_identity: dict[str, Any] = {
                     "contract": GrowthContract().payload(),
                     "code": computation_identity(project),
                     "calendar": [d.isoformat() for d in calendar],
                     "stage": stage,
                     "parent": parent,
                 }
-                if resume and read_json(work / "identity.json") != identity:
-                    raise GrowthError("stage computation identity changed")
-                write_json(work / "identity.json", identity)
+                identity, upgrade_record, pending_upgrade = runtime_identity(
+                    work,
+                    current_identity,
+                    resume,
+                    upgrade_runtime,
+                )
+                if not resume:
+                    write_json(work / "identity.json", identity)
                 contract_path = research / "contract.json"
                 if (
                     contract_path.exists()
@@ -392,15 +411,17 @@ def run_study(
                     raise GrowthError("research contract changed")
                 write_json(contract_path, GrowthContract().payload())
                 raw_identity = _raw_identity(repository)
-                if (work / "source-metadata.json").exists() and read_json(
-                    work / "source-metadata.json"
-                ) != raw_identity:
+                if pending_upgrade or (
+                    (work / "source-metadata.json").exists()
+                    and read_json(work / "source-metadata.json") != raw_identity
+                ):
                     saved = (
                         read_json(work / "consumed-sources.json")["sources"]
                         if (work / "consumed-sources.json").exists()
                         else []
                     )
-                    verify_consumed(repository, _all_sources(work, saved), runtime)
+                    with runtime.phase("source_verification"):
+                        verify_consumed(repository, _all_sources(work, saved), runtime)
                 write_json(work / "source-metadata.json", raw_identity)
                 write_csv(
                     work / "calendar.csv",
@@ -412,7 +433,9 @@ def run_study(
                     ),
                 )
                 reader = GrowthInputs(repository, calendar, end, runtime.check)
-                _prepare_inputs(reader, work, calendar, resources.batch_days, runtime, progress)
+                with runtime.phase("input"):
+                    _prepare_inputs(reader, work, calendar, resources.batch_days, runtime, progress)
+                sources = {digest(s): s for s in _all_sources(work, reader.sources)}
                 tasks = _account_tasks(stage, winner)
                 states = {
                     _key(t): GrowthAccountState(t[1], t[1], t[1], last_nav_cents=t[1])
@@ -421,6 +444,7 @@ def run_study(
                 pending: dict[str, dict[str, GrowthPlan]] = {_key(t): {} for t in tasks}
                 previous_hash, completed = None, set()
                 for path in sorted((work / "days").glob("*/payload.json")):
+                    runtime.check()
                     directory = path.parent
                     if not (directory / "manifest.json").exists():
                         continue
@@ -431,6 +455,9 @@ def run_study(
                     ):
                         raise GrowthError("daily checkpoint chain mismatch")
                     previous_hash = file_hash(path)
+                    validate_day_epoch(
+                        saved, upgrade_record, current_identity["code"], previous_hash
+                    )
                     completed.add(date.fromisoformat(saved["session_date"]))
                     states = {key: restore_state(value) for key, value in saved["states"].items()}
                     pending = {
@@ -443,8 +470,31 @@ def run_study(
                     }
                 if completed and completed != set(dates[: len(completed)]):
                     raise GrowthError("completed day prefix has gaps")
+                runtime.set_context(
+                    last_complete_day=max(completed).isoformat() if completed else None
+                )
+                if pending_upgrade:
+                    with runtime.phase("upgrade_verification"):
+                        upgrade_record = publish_upgrade(
+                            work,
+                            identity,
+                            current_identity,
+                            completed,
+                            previous_hash,
+                            runtime.check,
+                        )
+                if upgrade_record:
+                    boundary = upgrade_record["last_complete_day"]
+                    if boundary and date.fromisoformat(boundary) not in completed:
+                        raise GrowthError("runtime upgrade boundary is missing")
+                    validate_retained(work, upgrade_record, runtime.check)
                 splits: list[dict[str, Any]] = []
-                training = GrowthTrainingData(work / "blocks", runtime.check)
+                training = GrowthTrainingData(
+                    work / "blocks",
+                    runtime.check,
+                    cache_root=research / ".cache" / stage,
+                    cache_bytes=resources.training_cache_bytes,
+                )
                 for month in sorted({d.strftime("%Y-%m") for d in dates}):
                     days = month_dates(dates, month)
                     block = work / "blocks" / month
@@ -456,6 +506,7 @@ def run_study(
                     )
                     if set(days).issubset(completed):
                         continue
+                    runtime.set_context(month=month, model_recipe=None, model_head=None)
                     runtime.check()
                     if progress:
                         logger.info("capital-growth replay_month={} accounts={}", month, len(tasks))
@@ -470,6 +521,7 @@ def run_study(
                     )
                     predictions, fit_states = [], {}
                     for recipe in dict.fromkeys(task[0] for task in tasks):
+                        runtime.set_context(model_recipe=recipe, model_head=None)
                         runtime.check()
                         model_dir = work / "models" / month / recipe
                         unavailable = model_dir.parent / f"{recipe}-unavailable.json"
@@ -486,10 +538,17 @@ def run_study(
                             fit_states[recipe] = read_json(unavailable)
                             continue
                         try:
-                            model = (
-                                load_model(model_dir, recipe_id=recipe)
-                                if model_dir.exists()
-                                else fit_month(
+                            if model_dir.exists():
+                                with runtime.phase("model_verification"):
+                                    compatible = validate_model(model_dir, identity, upgrade_record)
+                                    model = load_model(
+                                        model_dir,
+                                        recipe_id=recipe,
+                                        compatible_implementations=compatible,
+                                    )
+                                runtime.count("model_packages_reused")
+                            else:
+                                model = fit_month(
                                     training,
                                     calendar,
                                     days[0],
@@ -497,8 +556,9 @@ def run_study(
                                     model_dir,
                                     digest(identity),
                                 )
-                            )
-                            predictions.append(model.predict(eligible[[*KEYS, *FEATURES]]))
+                                runtime.count("model_packages_fitted")
+                            with runtime.phase("prediction"):
+                                predictions.append(model.predict(eligible[[*KEYS, *FEATURES]]))
                             fit_states[recipe] = {"status": "available", "model_id": model.model_id}
                             del model
                         except (GrowthFitUnavailable, np.linalg.LinAlgError) as exc:
@@ -507,6 +567,8 @@ def run_study(
                                 "reason": type(exc).__name__,
                             }
                             write_json(unavailable, fit_states[recipe])
+                        finally:
+                            gc.collect()
                     prediction = (
                         pd.concat(predictions, ignore_index=True)
                         if predictions
@@ -521,11 +583,15 @@ def run_study(
                             ],
                         )
                     )
+                    del predictions, eligible
                     write_csv(block / "predictions.csv.gz", prediction)
                     write_json(block / "model-status.json", fit_states)
                     for day in days:
                         if day in completed:
                             continue
+                        runtime.set_context(
+                            session_date=day.isoformat(), model_recipe=None, model_head=None
+                        )
                         runtime.check()
                         i = calendar.index(day)
                         today = signals.loc[signals.signal_date.eq(day)].merge(
@@ -545,6 +611,21 @@ def run_study(
                             "execution": [],
                             "rankings": {},
                         }
+                        if upgrade_record:
+                            payload["runtime_code"] = digest(current_identity["code"])
+                        day_predictions = prediction.loc[prediction.signal_date.eq(day)]
+                        merged_predictions = {}
+                        for saved_recipe, pred in day_predictions.groupby("recipe_id", sort=False):
+                            recipe = str(saved_recipe)
+                            merged = today.merge(
+                                pred.drop(columns=["recipe_id", "horizon"], errors="ignore"),
+                                on=list(KEYS),
+                                how="left",
+                                validate="one_to_one",
+                            )
+                            merged["horizon"] = recipe_parts(str(recipe))[1]
+                            merged_predictions[recipe] = merged
+                        references: dict[tuple[int, str], pd.DataFrame] = {}
                         events_by_phase: dict[str, Any] = {}
                         codes = set().union(
                             *(
@@ -571,31 +652,44 @@ def run_study(
                                     True,
                                     "monthly_model_unavailable",
                                 )
-                            for phase in ("open", "close"):
-                                match_window(
-                                    state,
-                                    due,
-                                    events_by_phase[phase],
-                                    scenario,
-                                    i,
-                                    ledger,
-                                    day,
-                                    phase,
+                            with runtime.phase("replay"):
+                                for phase in ("open", "close"):
+                                    match_window(
+                                        state,
+                                        due,
+                                        events_by_phase[phase],
+                                        scenario,
+                                        i,
+                                        ledger,
+                                        day,
+                                        phase,
+                                    )
+                                mark_close(state, today, day, i, ledger, scenario)
+                            if recipe not in merged_predictions:
+                                merged = today.merge(
+                                    prediction.iloc[:0].drop(
+                                        columns=["recipe_id", "horizon"], errors="ignore"
+                                    ),
+                                    on=list(KEYS),
+                                    how="left",
+                                    validate="one_to_one",
                                 )
-                            mark_close(state, today, day, i, ledger, scenario)
-                            pred = prediction.loc[
-                                prediction.signal_date.eq(day) & prediction.recipe_id.eq(recipe)
-                            ]
-                            merged = today.merge(
-                                pred.drop(columns=["recipe_id", "horizon"], errors="ignore"),
-                                on=list(KEYS),
-                                how="left",
-                                validate="one_to_one",
-                            )
-                            merged["horizon"] = recipe_parts(recipe)[1]
-                            ranked = rank_candidates(
-                                merged, state.last_nav_cents or capital, day, scenario
-                            )
+                                merged["horizon"] = recipe_parts(recipe)[1]
+                                merged_predictions[recipe] = merged
+                            merged = merged_predictions[recipe]
+                            nav = state.last_nav_cents or capital
+                            reference_key = nav, scenario
+                            with runtime.phase("ranking"):
+                                if reference_key not in references:
+                                    references[reference_key] = reference_quantities(
+                                        today, nav, day, scenario
+                                    )
+                                    runtime.count("quantity_cache_misses")
+                                else:
+                                    runtime.count("quantity_cache_hits")
+                                ranked = rank_candidates(
+                                    merged, nav, day, scenario, reference=references[reference_key]
+                                )
                             audit = ranked.loc[
                                 ranked["rank"].le(10).fillna(False)
                                 | ranked.ts_code.isin(state.positions)
@@ -638,16 +732,22 @@ def run_study(
                             write_json(
                                 directory / "consumed-sources.json", {"sources": payload["sources"]}
                             )
-                        write_json(directory / "payload.json", payload)
-                        seal(directory)
+                        with runtime.phase("save"):
+                            write_json(directory / "payload.json", payload)
+                            seal(directory)
                         previous_hash = file_hash(directory / "payload.json")
                         completed.add(day)
+                        runtime.set_context(last_complete_day=day.isoformat())
                         if payload["sources"]:
+                            sources.update((digest(s), s) for s in payload["sources"])
                             write_json(
                                 work / "consumed-sources.json",
-                                {"sources": _all_sources(work, reader.sources)},
+                                {"sources": list(sources.values())},
                             )
                         runtime.check()
+                    del prediction, features, quality, signals
+                    gc.collect()
+                training.close()
                 write_csv(work / "splits.csv", pd.DataFrame(splits))
                 _export_accounts(work, tasks, runtime)
                 metrics = _summarize(work, tasks, dates, runtime)
@@ -659,9 +759,7 @@ def run_study(
                 write_csv(work / "metrics.csv", metrics)
                 write_json(work / "selection.json", selection)
                 _comparisons(work, tasks, runtime)
-                write_json(
-                    work / "consumed-sources.json", {"sources": _all_sources(work, reader.sources)}
-                )
+                write_json(work / "consumed-sources.json", {"sources": list(sources.values())})
                 write_text(work / "report.md", report_text(selection, metrics, stage))
                 runtime.result("completed")
                 seal(work)
@@ -670,10 +768,18 @@ def run_study(
                 return dict(execution_status="completed", output_dir=str(formal), **selection)
         except (GrowthPaused, KeyboardInterrupt, MemoryError) as exc:
             status = "interrupted" if isinstance(exc, KeyboardInterrupt) else "paused"
-            return {**runtime.result(status, type(exc).__name__), "output_dir": str(work)}
+            return {
+                **runtime.result(
+                    status, str(exc) if isinstance(exc, GrowthPaused) else type(exc).__name__
+                ),
+                "output_dir": str(work),
+            }
         except (GrowthError, OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
             runtime.result("failed", type(exc).__name__)
             raise
+        finally:
+            if training:
+                training.close()
 
 
 def _validate_account(root: Path, capital: int, scenario: str) -> None:
@@ -819,8 +925,10 @@ def review_study(
             identity = read_json(root / "identity.json")
             if identity["contract"] != GrowthContract().payload():
                 raise GrowthError("saved contract incompatible")
-            if identity["code"] != computation_identity(project):
-                raise GrowthError("saved computation identity incompatible")
+            current_identity = {**identity, "code": computation_identity(project)}
+            _, upgrade_record, _ = runtime_identity(root, current_identity, True, False)
+            if upgrade_record:
+                validate_retained(root, upgrade_record, runtime.check)
             winner = None
             if stage == "evaluate":
                 parent, verification = reviewed_stage(research, "compare")
@@ -897,9 +1005,17 @@ def review_study(
                 if set(payload["states"]) != {_key(t) for t in tasks}:
                     raise GrowthError("saved account matrix incomplete")
                 previous_hash = file_hash(day_root / "payload.json")
+                validate_day_epoch(payload, upgrade_record, current_identity["code"], previous_hash)
+            if (
+                upgrade_record
+                and upgrade_record["last_complete_day"]
+                and date.fromisoformat(upgrade_record["last_complete_day"]) not in dates
+            ):
+                raise GrowthError("saved runtime upgrade boundary is missing")
             for path in sorted((root / "models").glob("*/*/model.json")):
                 package = read_json(path)
                 verify(path.parent)
+                validate_model(path.parent, identity, upgrade_record)
                 first = date.fromisoformat(package["metadata"]["evaluation_start"])
                 split = monthly_split(calendar, first)
                 if package["metadata"]["split"] != {
@@ -993,7 +1109,12 @@ def review_study(
             return dict(execution_status="completed", output_dir=str(destination), **verification)
         except (GrowthPaused, KeyboardInterrupt) as exc:
             status = "interrupted" if isinstance(exc, KeyboardInterrupt) else "paused"
-            return {**runtime.result(status, type(exc).__name__), "output_dir": str(destination)}
+            return {
+                **runtime.result(
+                    status, str(exc) if isinstance(exc, GrowthPaused) else type(exc).__name__
+                ),
+                "output_dir": str(destination),
+            }
         except (GrowthError, OSError, ValueError, AssertionError, KeyError) as exc:
             write_json(
                 destination / "failure.json", {"error_type": type(exc).__name__, "passed": False}

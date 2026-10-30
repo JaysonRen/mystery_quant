@@ -1,6 +1,6 @@
 # 文档导航
 
-2026-10-29 最新验收：[收益驱动小账户 V1 软件验收](research/capital-growth/v1/acceptance-20261029.md)完成，原全量1079项通过、唯一文档日期失败定向复验通过，三项静态检查通过；保留原始失败记录。三批主体按[算法](research/capital-growth/v1/algorithm.md)与[开发合同](research/capital-growth/v1/development.md)实现，下一步由用户启动真实compare，详见[运行交接](research/capital-growth/v1/implementation-20261028.md)。真实覆盖、经济决定及夜间实机运行尚未验证。
+2026-10-30 最新开发：[收益驱动小账户 V1 暂停修复、性能与升级恢复](research/capital-growth/v1/runtime-upgrade-20261030.md)。真实compare保存647/970日（66.70%）后因2 GiB暂停，本轮增加6 GiB预算、1 GiB缓存和显式升级恢复；新全量pytest和真实恢复由用户启动。2026-10-29[软件验收](research/capital-growth/v1/acceptance-20261029.md)是变更前的历史记录；经济决定、挑战目标及夜间实机尚未验收。
 
 2026-10-28完成：[项目复盘与低波动 V1 小账户归因](research/low-vol/v1/retrospective-20261028.md)。保存产物成本、集中度、比较分母及“5万—10万元 × 3只/5只”信号时适配核对完成；结论为“证据不足，建议换方向”，不立项低波动持续持仓或连续组合，旧研究结论不改写。
 
@@ -28,7 +28,7 @@
 | --- | --- | --- |
 | platform/ | 数据层、数据集、模型合同与验收 | [平台文档](platform/README.md) |
 | guides/ | 环境迁移与操作指南 | [使用指南](guides/README.md) |
-| research/capital-growth/ | 收益驱动小账户V1合同、实现与人工运行交接；真实研究待运行 | [小账户收益研究](research/capital-growth/README.md) |
+| research/capital-growth/ | 收益驱动小账户V1合同、实现、暂停修复与恢复交接；真实compare暂停 | [小账户收益研究](research/capital-growth/README.md) |
 | research/surge/ | surge V2 与新精度政策研究 | [surge 研究](research/surge/README.md) |
 | research/low-vol/ | 独立低波动中期选股 V1、冻结规则与手动运行 | [低波动研究](research/low-vol/README.md) |
 | research/adaptive-short/ | V2 最新开发书、V1 实现与历史验收、全实验复盘 | [adaptive-short 研究](research/adaptive-short/README.md) |

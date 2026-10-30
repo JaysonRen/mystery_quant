@@ -242,14 +242,22 @@ def train_recipe(
                         "code": code_identity(project, "mystery_quant.model.capital_growth"),
                     }
                 )
-                model = fit_month(
-                    GrowthTrainingData(work / "blocks", runtime.check),
-                    calendar,
-                    first,
-                    recipe["recipe_id"],
-                    work / "model",
-                    input_identity,
+                training = GrowthTrainingData(
+                    work / "blocks",
+                    runtime.check,
+                    cache_bytes=resources.training_cache_bytes,
                 )
+                try:
+                    model = fit_month(
+                        training,
+                        calendar,
+                        first,
+                        recipe["recipe_id"],
+                        work / "model",
+                        input_identity,
+                    )
+                finally:
+                    training.close()
                 write_json(work / "model/registration.json", {"recipe_sha256": recipe["sha256"]})
                 seal(work / "model")
                 destination = output / "models" / model.model_id
@@ -272,7 +280,12 @@ def train_recipe(
                 return cast(dict[str, Any], clean(result))
         except (GrowthPaused, KeyboardInterrupt, MemoryError) as exc:
             status = "interrupted" if isinstance(exc, KeyboardInterrupt) else "paused"
-            return {**runtime.result(status, type(exc).__name__), "output_dir": str(work)}
+            return {
+                **runtime.result(
+                    status, str(exc) if isinstance(exc, GrowthPaused) else type(exc).__name__
+                ),
+                "output_dir": str(work),
+            }
 
 
 def _real_policy(

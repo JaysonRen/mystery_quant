@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from datetime import date
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
+from functools import lru_cache
 from typing import Any, TypeGuard
 
 import pandas as pd
@@ -34,14 +35,24 @@ def effective_price(quote: int, side: str, scenario: str) -> int:
     )
 
 
+@lru_cache(maxsize=8)
+def _fee_schedule(commission: int, transfer: int, stamp: int) -> FeeSchedule:
+    """Share immutable rate configurations without retaining individual transaction amounts."""
+    return FeeSchedule(
+        commission_ppm=commission,
+        minimum_commission_cents=500,
+        transfer_ppm=transfer,
+        sell_stamp_ppm=stamp,
+        impact_ppm=0,
+    )
+
+
 def fees(notional: int, side: str, day: date, scenario: str = "base") -> dict[str, int]:
     """Use the shared amount-based fees with explicit historical rates and zero impact."""
-    schedule = FeeSchedule(
-        commission_ppm=300 if scenario == "commission3" else 100,
-        minimum_commission_cents=500,
-        transfer_ppm=20 if day < date(2022, 4, 29) else 10,
-        sell_stamp_ppm=1000 if day < date(2023, 8, 28) else 500,
-        impact_ppm=0,
+    schedule = _fee_schedule(
+        300 if scenario == "commission3" else 100,
+        20 if day < date(2022, 4, 29) else 10,
+        1000 if day < date(2023, 8, 28) else 500,
     )
     if side not in ("buy", "sell"):
         raise ValueError("invalid side")
@@ -110,43 +121,65 @@ def roundtrip_cost(q: int, close: int, day: date, scenario: str) -> float:
     return (buy - sell) / (q * close)
 
 
-def rank_candidates(frame: pd.DataFrame, nav: int, day: date, scenario: str) -> pd.DataFrame:
-    """Compute independent reference quantities before spending any actual cash."""
+def reference_quantities(frame: pd.DataFrame, nav: int, day: date, scenario: str) -> pd.DataFrame:
+    """Size the common dated quotes independently of model forecasts or actual account cash."""
     rows = []
-    for source in frame.to_dict("records"):
-        row = dict(source)
-        close = (
-            round_money(Decimal(str(row["close"])) * 100) if valid_number(row.get("close")) else 0
-        )
-        distance = (
-            stop_distance(float(row["atr20_ratio"]))
-            if valid_number(row.get("atr20_ratio"))
-            else 0.12
-        )
+    for code, quote, atr, eligible in zip(
+        frame.ts_code,
+        frame.get("close", pd.Series(None, index=frame.index)),
+        frame.get("atr20_ratio", pd.Series(None, index=frame.index)),
+        frame.get("eligible", pd.Series(False, index=frame.index)),
+        strict=True,
+    ):
+        close = round_money(Decimal(str(quote)) * 100) if valid_number(quote) else 0
+        distance = stop_distance(float(atr)) if valid_number(atr) else 0.12
         limit = (close * 102) // 100
         q = (
-            quantity_for_budget(
-                row["ts_code"], limit, nav, nav, nav // 100, distance, day, scenario
-            )
-            if bool(row.get("eligible", False))
+            quantity_for_budget(code, limit, nav, nav, nav // 100, distance, day, scenario)
+            if bool(eligible)
             else 0
         )
         cost = roundtrip_cost(q, close, day, scenario)
-        expected, downside = row.get("expected_return"), row.get("q10_return")
-        net = float(expected) - cost if valid_number(expected) and valid_number(cost) else math.nan
-        score = net - 0.25 * max(0, -float(downside)) if valid_number(downside) else math.nan
-        row.update(
-            reference_quantity=q,
-            reference_cost=cost,
-            net_edge=net,
-            score=score,
-            limit_cents=limit,
-            close_cents=close,
-            stop_distance=distance,
+        rows.append(
+            dict(
+                ts_code=code,
+                reference_quantity=q,
+                reference_cost=cost,
+                limit_cents=limit,
+                close_cents=close,
+                stop_distance=distance,
+            )
         )
-        rows.append(row)
-    result = pd.DataFrame(rows)
-    if result.empty:
+    result = pd.DataFrame(
+        rows,
+        columns=[
+            "ts_code",
+            "reference_quantity",
+            "reference_cost",
+            "limit_cents",
+            "close_cents",
+            "stop_distance",
+        ],
+    )
+    result.attrs["budget_identity"] = (nav, day, scenario)
+    result.attrs["quotes"] = (
+        frame.reindex(columns=["ts_code", "close", "atr20_ratio", "eligible"])
+        .reset_index(drop=True)
+        .copy()
+    )
+    return result
+
+
+def rank_candidates(
+    frame: pd.DataFrame,
+    nav: int,
+    day: date,
+    scenario: str,
+    *,
+    reference: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """Rank forecasts using exactly matching quote, account NAV and fee scenario inputs."""
+    if frame.empty:
         return pd.DataFrame(
             columns=[
                 *frame.columns,
@@ -160,6 +193,34 @@ def rank_candidates(frame: pd.DataFrame, nav: int, day: date, scenario: str) -> 
                 "stop_distance",
             ]
         )
+    reference = (
+        reference if reference is not None else reference_quantities(frame, nav, day, scenario)
+    )
+    if reference.attrs.get("budget_identity") != (nav, day, scenario) or tuple(
+        reference.ts_code
+    ) != tuple(frame.ts_code):
+        raise ValueError("reference quantity input identity mismatch")
+    if not reference.attrs["quotes"].equals(
+        frame.reindex(columns=["ts_code", "close", "atr20_ratio", "eligible"]).reset_index(
+            drop=True
+        )
+    ):
+        raise ValueError("reference quantity quotes changed")
+    result = frame.reset_index(drop=True).copy()
+    result["reference_quantity"] = reference.reference_quantity.to_numpy()
+    result["reference_cost"] = reference.reference_cost.to_numpy()
+    expected = pd.to_numeric(
+        result.get("expected_return", pd.Series(float("nan"), index=result.index)), errors="coerce"
+    )
+    downside = pd.to_numeric(
+        result.get("q10_return", pd.Series(float("nan"), index=result.index)), errors="coerce"
+    )
+    result["net_edge"] = expected - result.reference_cost
+    result.loc[~expected.map(valid_number), "net_edge"] = math.nan
+    result["score"] = result.net_edge - 0.25 * (-downside).clip(lower=0)
+    result.loc[~downside.map(valid_number), "score"] = math.nan
+    for name in ("limit_cents", "close_cents", "stop_distance"):
+        result[name] = reference[name].to_numpy()
     result["rank"] = pd.Series(pd.NA, index=result.index, dtype="Int64")
     good = result.reference_quantity.gt(0) & result.score.notna()
     order = result.loc[good].sort_values(["score", "ts_code"], ascending=[False, True]).index
@@ -216,7 +277,7 @@ def freeze_plan(
     )
     cap = base_cap * coefficient
     top = set(ranked.loc[ranked["rank"].le(10).fillna(False), "ts_code"])
-    lookup = ranked.set_index("ts_code").to_dict("index")
+    lookup = ranked.loc[ranked.ts_code.isin(state.positions)].set_index("ts_code").to_dict("index")
     exits = {code: list(reasons) for code, reasons in state.exit_queue.items()}
     risks: dict[str, int | None] = {}
     values: dict[str, int] = {}

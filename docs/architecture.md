@@ -1,10 +1,12 @@
 # mystery_quant 当前架构
 
-## 收益驱动小账户 V1 实现与软件验收边界（2026-10-29）
+## 收益驱动小账户 V1 实现与软件验收边界（2026-10-30）
 
 [算法合同](research/capital-growth/v1/algorithm.md)和[开发合同](research/capital-growth/v1/development.md)已实现三批软件主体；[实现交接](research/capital-growth/v1/implementation-20261028.md)记录命令及验证边界。`dataset.capital_growth`经repository投影分块读取raw；`factors.capital_growth`计算48列、资格分母和市场统计；`model.capital_growth`拟合固定9候选，策略冻结计划，backtest独立保存5万/10万元Decimal权益和分币现金。研究编排、资源及保存统计位于research；人工CSV、每日5+5和时钟位于selection。工件原子写入outputs，模型包与完整日检查点验证后恢复。
 
-独立注册`research capital-growth study/review`与`capital-growth train/daily`，不接入根`run`。compare复核冻结唯一选择后才可evaluate；只有evaluate及复核支持时登记本研究配方，不替换平台指针。PowerShell入口只调用现有八表增量，写入完成后冻结信号和人工账户，再串行月度训练与日报；独立watchdog负责截止与本次受控进程。[软件验收](research/capital-growth/v1/acceptance-20261029.md)完成：原全量1079项通过、唯一文档日期失败定向复验通过，三项静态检查及299份源码/配置身份核对通过；保留原失败日志。下一步由用户手动启动compare；未执行真实研究、同步、登记、夜间实机验收或计划任务部署。
+独立注册`research capital-growth study/review`与`capital-growth train/daily`，不接入根`run`。compare复核冻结唯一选择后才可evaluate；只有evaluate及复核支持时登记本研究配方，不替换平台指针。PowerShell入口只调用现有八表增量，写入完成后冻结信号和人工账户，再串行月度训练与日报；独立watchdog负责截止与本次受控进程。2026-10-29[软件验收](research/capital-growth/v1/acceptance-20261029.md)记录保留；用户真实compare已完成647/970日、391个模型包后资源暂停，未形成经济结论。
+
+2026-10-30[运行时修复](research/capital-growth/v1/runtime-upgrade-20261030.md)新增`dataset.capital_growth_cache`的float64月块/mmap缓存（权威CSV不变，内存映射及保留磁盘块限额1 GiB），仅capital-growth进程树RSS预算改为6 GiB。`research.capital_growth_compat`只登记本次旧计算身份；显式升级保留原identity、日链和模型，新增绑定输入/模型清单和切换边界的记录，复核验证两段身份。模型仍串行、每头4线程，费用及数量复用不改变经济合同。阶段耗时、命中与资源写入运行产物；本轮全量pytest和真实恢复待用户启动，尚未同步、登记、部署计划任务或完成夜间实机验收。
 
 新研究仅消费已有8张raw表，允许后续显式日更；不新增分钟行情或权限。复权模拟权益与真实现金/股数分开，15%回撤暂停需人工复核，20%为风险预算。下面低波动和adaptive-short的验收数字只适用于各自已结束版本，不构成本研究验收。
 

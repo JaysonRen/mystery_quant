@@ -91,14 +91,20 @@ def _invoke(
             write_json(destination, result)
         typer.echo(
             f"capital-growth execution_status={result['execution_status']} "
-            f"output={result.get('output_dir', result.get('model_dir', ''))}"
+            f"output={result.get('output_dir', result.get('model_dir', ''))} "
+            f"reason={result.get('reason') or 'none'} "
+            f"last_complete_day={result.get('last_complete_day') or 'none'}"
         )
         if result["execution_status"] == "paused":
             raise typer.Exit(75)
         if result["execution_status"] == "interrupted":
             raise typer.Exit(130)
-    except GrowthPaused:
-        typer.echo("capital-growth execution_status=paused", err=True)
+        if result["execution_status"] == "failed":
+            raise typer.Exit(1)
+    except typer.Exit:
+        raise
+    except GrowthPaused as exc:
+        typer.echo(f"capital-growth execution_status=paused reason={exc}", err=True)
         raise typer.Exit(75) from None
     except GrowthError:
         typer.echo("capital-growth error=identity_or_input_conflict", err=True)
@@ -125,6 +131,7 @@ def register_capital_growth_commands(app: typer.Typer, research_app: typer.Typer
         research_id: Annotated[str, typer.Option("--research-id")],
         stage: Annotated[str, typer.Option("--stage")] = "compare",
         resume: bool = typer.Option(False, "--resume"),
+        upgrade_runtime: bool = typer.Option(False, "--upgrade-runtime"),
         log_file: Annotated[Path | None, typer.Option("--log-file")] = None,
         progress: bool = typer.Option(True, "--progress/--no-progress"),
     ) -> None:
@@ -139,6 +146,7 @@ def register_capital_growth_commands(app: typer.Typer, research_app: typer.Typer
                 validate_id(research_id),
                 stage,
                 resume=resume,
+                upgrade_runtime=upgrade_runtime,
                 settings=get_settings().capital_growth,
                 progress=progress,
             )
